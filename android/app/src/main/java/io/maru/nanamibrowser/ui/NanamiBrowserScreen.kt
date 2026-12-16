@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
@@ -272,6 +273,61 @@ private fun escapeJs(s: String): String =
         .replace("\n", "\\n")
         .replace("\r", "")
 
+private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
+    if (wv == null || url.isNullOrBlank()) return
+    val host = NanamiCore.formatHost(url).lowercase()
+    if (!host.endsWith("bing.com")) return
+
+    val js = """(() => {
+        if (!document.getElementById('nanami-bing-clean')) {
+            const st = document.createElement('style');
+            st.id = 'nanami-bing-clean';
+            st.textContent = `
+                #b_upsell, .b_upsell, .b_appUpsell, #b_app_upsell, #b_mobileUpsell, .b_mobUpsell,
+                #bnp_container, .bnp_rich_div, #b_notificationContainer_bop, #b_openInApp, .b_openInApp,
+                #bingAppInterstitial, .b_bingAppPromo, .rms_app_banner, .b_appBanner, .b_msg_popup,
+                [id*="AppUpsell" i], [class*="AppUpsell" i], [data-tag*="AppUpsell" i],
+                [id*="bingApp" i], [class*="bingApp" i], [class*="app_upsell" i], [id*="app_upsell" i] {
+                    display: none !important;
+                    visibility: hidden !important;
+                    pointer-events: none !important;
+                }
+            `;
+            (document.head || document.documentElement).appendChild(st);
+        }
+        const dismissBingUpsell = () => {
+            const candidates = document.querySelectorAll('div, section, aside, dialog, [role="dialog"], [role="alertdialog"]');
+            for (const el of candidates) {
+                if (!el || el.offsetParent === null) continue;
+                const style = window.getComputedStyle(el);
+                const pos = style.position;
+                if (pos !== 'fixed' && pos !== 'sticky' && el.getAttribute('role') !== 'dialog' && el.getAttribute('role') !== 'alertdialog') continue;
+                const txt = (el.innerText || '').toLowerCase();
+                if (txt.length > 600) continue;
+                if (txt.includes('bing app') || txt.includes('continue in bing') || txt.includes('open in app') || txt.includes('get the app')) {
+                    const btns = el.querySelectorAll('a, button, [role="button"]');
+                    for (const b of btns) {
+                        const bt = (b.innerText || b.getAttribute('aria-label') || '').toLowerCase().trim();
+                        if (bt.includes('browser') || bt.includes('stay on web') || bt.includes('continue on web') || bt.includes('not now') || bt.includes('no thanks') || bt === 'close') {
+                            try { b.click(); } catch (_) {}
+                            break;
+                        }
+                    }
+                    el.style.setProperty('display', 'none', 'important');
+                    if (document.documentElement) document.documentElement.style.overflow = '';
+                    if (document.body) document.body.style.overflow = '';
+                }
+            }
+        };
+        dismissBingUpsell();
+        if (!window.__nanamiBingObs) {
+            window.__nanamiBingObs = new MutationObserver(() => dismissBingUpsell());
+            window.__nanamiBingObs.observe(document.documentElement || document.body, { childList: true, subtree: true });
+        }
+    })();"""
+    wv.evaluateJavascript(js, null)
+}
+
 private fun injectScriptsIntoWebView(wv: WebView?, url: String, scripts: List<UserScriptItem>) {
     if (wv == null || url.isBlank() || url == "about:blank" || url.startsWith("data:")) return
     for (s in scripts) {
@@ -425,6 +481,7 @@ fun NanamiBrowserScreen(
     var blockedOnPage by remember { mutableIntStateOf(0) }
     var devicePresetIdx by remember { mutableIntStateOf(0) }
     var browserPresetIdx by remember { mutableIntStateOf(0) }
+    var desktopSiteMode by remember { mutableStateOf(false) }
     var lanSyncEnabled by remember { mutableStateOf(true) }
     var updateStatus by remember { mutableStateOf(BuildConfig.BUILD_LABEL) }
     var pendingUpdateUrl by remember { mutableStateOf<String?>(null) }
@@ -448,6 +505,16 @@ fun NanamiBrowserScreen(
         blockedOnPage = 0
         onTitleChanged("Nanami Browser")
         wv?.loadDataWithBaseURL("about:blank", buildStartPageHtml(isTablet), "text/html", "UTF-8", null)
+    }
+
+    fun applyEffectiveUserAgent(reloadPage: Boolean) {
+        val effDevice = if (desktopSiteMode) 1 else devicePresetIdx
+        webViewRef?.settings?.apply {
+            userAgentString = composeUserAgent(effDevice, browserPresetIdx)
+            useWideViewPort = true
+            loadWithOverviewMode = true
+        }
+        if (reloadPage && !isStartPage) webViewRef?.reload()
     }
 
     fun navigate(url: String) {
@@ -630,6 +697,11 @@ fun NanamiBrowserScreen(
                                     canGoForward = view?.canGoForward() == true
                                 }
 
+                                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                    super.onPageCommitVisible(view, url)
+                                    injectBingAppUpsellBlocker(view, url)
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     isLoading = false
                                     canGoBack = view?.canGoBack() == true
@@ -641,6 +713,7 @@ fun NanamiBrowserScreen(
                                         historyList.add(0, title to url)
                                         if (historyList.size > 100) historyList.removeAt(historyList.lastIndex)
                                         NanamiCore.syncAnnounce(url, title)
+                                        injectBingAppUpsellBlocker(view, url)
                                         injectScriptsIntoWebView(view, url, userScripts)
                                     }
                                 }
@@ -703,6 +776,7 @@ fun NanamiBrowserScreen(
                     canGoBack = canGoBack,
                     canGoForward = canGoForward,
                     isLoading = isLoading,
+                    desktopSiteMode = desktopSiteMode,
                     hasRunningScripts = runningScriptsCount > 0,
                     onDismiss = { mobileRailOpen = false },
                     onHome = {
@@ -726,6 +800,11 @@ fun NanamiBrowserScreen(
                         if (isLoading) webViewRef?.stopLoading()
                         else if (isStartPage) loadStartPage(webViewRef)
                         else webViewRef?.reload()
+                    },
+                    onToggleDesktopSite = {
+                        mobileRailOpen = false
+                        desktopSiteMode = !desktopSiteMode
+                        applyEffectiveUserAgent(reloadPage = true)
                     },
                     onNewWindow = {
                         mobileRailOpen = false
@@ -946,14 +1025,34 @@ fun NanamiBrowserScreen(
                     }
                     item {
                         Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        desktopSiteMode = !desktopSiteMode
+                                        applyEffectiveUserAgent(reloadPage = true)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Desktop site", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(if (desktopSiteMode) "Requesting desktop pages" else "Requesting mobile pages", color = TextMuted, fontSize = 11.sp)
+                                }
+                                OneUiSwitch(checked = desktopSiteMode, onCheckedChange = {
+                                    desktopSiteMode = it
+                                    applyEffectiveUserAgent(reloadPage = true)
+                                })
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
                             OneUiSettingsRow(
                                 title = "Change user agent",
                                 subtitle = DEVICE_PRESETS[devicePresetIdx],
                                 accentSubtitle = true
                             ) {
+                                desktopSiteMode = false
                                 devicePresetIdx = (devicePresetIdx + 1) % DEVICE_PRESETS.size
-                                webViewRef?.settings?.userAgentString = composeUserAgent(devicePresetIdx, browserPresetIdx)
-                                if (!isStartPage) webViewRef?.reload()
+                                applyEffectiveUserAgent(reloadPage = true)
                             }
                             Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
                             OneUiSettingsRow(
@@ -962,8 +1061,7 @@ fun NanamiBrowserScreen(
                                 accentSubtitle = true
                             ) {
                                 browserPresetIdx = (browserPresetIdx + 1) % BROWSER_PRESETS.size
-                                webViewRef?.settings?.userAgentString = composeUserAgent(devicePresetIdx, browserPresetIdx)
-                                if (!isStartPage) webViewRef?.reload()
+                                applyEffectiveUserAgent(reloadPage = true)
                             }
                         }
                     }
@@ -1025,6 +1123,7 @@ private fun MobileGridMenuOverlay(
     canGoBack: Boolean,
     canGoForward: Boolean,
     isLoading: Boolean,
+    desktopSiteMode: Boolean,
     hasRunningScripts: Boolean,
     onDismiss: () -> Unit,
     onHome: () -> Unit,
@@ -1032,6 +1131,7 @@ private fun MobileGridMenuOverlay(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
+    onToggleDesktopSite: () -> Unit,
     onNewWindow: () -> Unit,
     onOpenDrawer: (ActiveDrawer) -> Unit
 ) {
@@ -1054,11 +1154,11 @@ private fun MobileGridMenuOverlay(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Address Bar pill + Nanami Home badge
+            // Top Address Bar pill + Nanami Home badge + New Window button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -1097,9 +1197,20 @@ private fun MobileGridMenuOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .clickable(onClick = onNewWindow),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Add, "New Window", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                }
             }
 
-            // Row 1: Navigation controls
+            // Row 1: Navigation & Desktop Site
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MobileGridTile(Icons.AutoMirrored.Rounded.ArrowBack, "Back", enabled = canGoBack, accent = false, modifier = Modifier.weight(1f), onClick = onBack)
                 MobileGridTile(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", enabled = canGoForward, accent = false, modifier = Modifier.weight(1f), onClick = onForward)
@@ -1111,7 +1222,7 @@ private fun MobileGridMenuOverlay(
                     modifier = Modifier.weight(1f),
                     onClick = onReloadOrStop
                 )
-                MobileGridTile(Icons.Rounded.Add, "New Win", enabled = true, accent = false, modifier = Modifier.weight(1f), onClick = onNewWindow)
+                MobileGridTile(Icons.Rounded.DesktopWindows, "Desktop", enabled = true, accent = desktopSiteMode, modifier = Modifier.weight(1f), onClick = onToggleDesktopSite)
             }
 
             // Row 2: Browser tools & panels
