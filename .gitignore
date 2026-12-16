@@ -1,0 +1,32 @@
+# Rust
+core/target/
+**/target/
+
+# Windows desktop build outputs
+desktop/build/
+desktop/packages/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.res
+*.exp
+*.lib
+
+# Android / Gradle
+android/.gradle/
+android/.idea/
+android/local.properties
+android/app/build/
+android/build/
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log

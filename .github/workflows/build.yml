@@ -1,0 +1,143 @@
+name: Build Nanami Browser
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-core:
+    name: Test Rust Core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run nanami-core unit tests
+        run: cargo test --manifest-path core/Cargo.toml
+
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    needs: [ test-core ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build nanami_core.dll (Rust)
+        run: cargo build --release --manifest-path core/Cargo.toml
+
+      - name: Download Microsoft.Web.WebView2 SDK
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop/packages/webview2, desktop/build | Out-Null
+          $nupkg = "desktop/packages/webview2.zip"
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile $nupkg
+          Expand-Archive -Path $nupkg -DestinationPath desktop/packages/webview2 -Force
+
+      - name: Setup MSVC x64 Developer Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile NanamiBrowser.exe (Win32 C++20 + WebView2)
+        shell: cmd
+        run: |
+          rc /nologo /fo desktop\build\app.res desktop\resources\app.rc
+          cl /nologo /std:c++20 /O2 /W3 /EHsc /MT /DUNICODE /D_UNICODE /utf-8 ^
+            /I desktop\packages\webview2\build\native\include ^
+            /Fo:desktop\build\ ^
+            /Fe:desktop\build\NanamiBrowser.exe ^
+            desktop\src\main.cpp ^
+            desktop\src\core_bridge.cpp ^
+            desktop\src\default_browser.cpp ^
+            desktop\src\spotlight.cpp ^
+            desktop\build\app.res ^
+            /link /SUBSYSTEM:WINDOWS ^
+            desktop\packages\webview2\build\native\x64\WebView2LoaderStatic.lib ^
+            user32.lib gdi32.lib gdiplus.lib dwmapi.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib advapi32.lib version.lib uuid.lib
+
+      - name: Package portable Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\NanamiBrowser | Out-Null
+          Copy-Item desktop\build\NanamiBrowser.exe dist\NanamiBrowser\
+          Copy-Item core\target\release\nanami_core.dll dist\NanamiBrowser\
+          Get-ChildItem dist\NanamiBrowser | Format-Table Name, Length
+          Compress-Archive -Path dist\NanamiBrowser\* -DestinationPath NanamiBrowser-win64.zip -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NanamiBrowser-win64
+          path: NanamiBrowser-win64.zip
+
+  build-android:
+    name: Build Android arm64 APK
+    runs-on: ubuntu-latest
+    needs: [ test-core ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: taiki-e/install-action@cargo-ndk
+
+      - name: Build libnanami_core.so (arm64-v8a, 16KB aligned)
+        shell: bash
+        run: |
+          NDK_VER=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VER"
+          echo "Using NDK: $ANDROID_NDK_HOME"
+          cd core
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
+          ls -lh ../android/app/src/main/jniLibs/arm64-v8a/libnanami_core.so
+
+      - name: Build Android APK
+        shell: bash
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../NanamiBrowser-android-arm64.apk
+          ls -lh ../NanamiBrowser-android-arm64.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NanamiBrowser-android-arm64
+          path: NanamiBrowser-android-arm64.apk
+
+  release:
+    name: Publish Rolling Release
+    runs-on: ubuntu-latest
+    needs: [ build-windows, build-android ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish v0.1.0-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh release-assets/
+          if gh release view v0.1.0-latest >/dev/null 2>&1; then
+            gh release upload v0.1.0-latest release-assets/* --clobber
+          else
+            gh release create v0.1.0-latest release-assets/* \
+              --title "Nanami Browser v0.1.0" \
+              --notes "Minimal personal browser for Windows (Win32 + WebView2) and Android (Kotlin + WebView) powered by shared Rust nanami-core."
+          fi
