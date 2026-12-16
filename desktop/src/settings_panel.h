@@ -10,13 +10,14 @@
 enum class SettingsItemId {
     None = -1,
     Close = 0,
-    CycleDeviceUa = 1,
-    CycleBrowserAs = 2,
-    SetDefaultBrowser = 3,
-    ToggleAgentBridge = 4,
-    CheckUpdates = 5,
-    InstallRotator = 6,
-    NewWindow = 7
+    ToggleMobileSite = 1,
+    CycleDeviceUa = 2,
+    CycleBrowserAs = 3,
+    SetDefaultBrowser = 4,
+    ToggleAgentBridge = 5,
+    CheckUpdates = 6,
+    InstallRotator = 7,
+    NewWindow = 8
 };
 
 // Samsung One UI inspired Settings slideout with grouped rounded cards.
@@ -29,8 +30,8 @@ public:
     ~SettingsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled, const std::wstring& buildLabel);
-    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled);
+    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, const std::wstring& buildLabel);
+    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled);
     void Hide();
     bool IsVisible() const;
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
@@ -73,6 +74,7 @@ private:
     std::wstring m_deviceName = L"My PC (Windows)";
     std::wstring m_browserName = L"Nanami Browser";
     std::wstring m_buildLabel = L"Rotator 2-01";
+    bool m_mobileSiteMode = false;
     bool m_agentBridgeEnabled = true;
 
     HFONT m_headerFont = nullptr;

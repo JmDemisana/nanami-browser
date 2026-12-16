@@ -142,33 +142,40 @@ void SettingsPanel::ComputeLayout() {
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int pad = Scale(14);
-    int rowH = Scale(52);
+    int rowH = Scale(48);
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
 
     m_rows.clear();
 
-    // Group 0: Identity (Device User Agent + Broadcast Browser As)
-    int g0Top = Scale(72);
-    m_group0Rect = { pad, g0Top, w - pad, g0Top + rowH * 2 };
+    // Group 0: Identity (Mobile Site toggle + Device User Agent + Broadcast Browser As)
+    int g0Top = Scale(68);
+    m_group0Rect = { pad, g0Top, w - pad, g0Top + rowH * 3 };
+    m_rows.push_back({
+        SettingsItemId::ToggleMobileSite,
+        L"Mobile site",
+        m_mobileSiteMode ? L"Requesting mobile pages" : L"Requesting desktop pages",
+        m_mobileSiteMode, 0, true, false,
+        { pad, g0Top, w - pad, g0Top + rowH }
+    });
     m_rows.push_back({
         SettingsItemId::CycleDeviceUa,
         L"Change user agent",
         m_deviceName,
-        true, 0, true, false,
-        { pad, g0Top, w - pad, g0Top + rowH }
+        true, 0, false, false,
+        { pad, g0Top + rowH, w - pad, g0Top + rowH * 2 }
     });
     m_rows.push_back({
         SettingsItemId::CycleBrowserAs,
         L"Broadcast browser as",
         m_browserName,
         true, 0, false, true,
-        { pad, g0Top + rowH, w - pad, g0Top + rowH * 2 }
+        { pad, g0Top + rowH * 2, w - pad, g0Top + rowH * 3 }
     });
 
-    // Group 1: General (Default Browser + Allow Antigravity + Check for Updates (Stable) + Install Latest Rotator + New Window)
-    int g1Top = m_group0Rect.bottom + Scale(28);
+    // Group 1: General (Default Browser + Allow Antigravity + Check for Updates + Install Latest Rotator + New Window)
+    int g1Top = m_group0Rect.bottom + Scale(24);
     m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 5 };
     m_rows.push_back({
         SettingsItemId::SetDefaultBrowser,
@@ -207,7 +214,7 @@ void SettingsPanel::ComputeLayout() {
     });
 }
 
-void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled, const std::wstring& buildLabel) {
+void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, const std::wstring& buildLabel) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -215,6 +222,7 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     }
     m_deviceName = deviceName;
     m_browserName = browserName;
+    m_mobileSiteMode = mobileSiteMode;
     m_agentBridgeEnabled = agentBridgeEnabled;
     m_buildLabel = buildLabel;
     m_isHiding = false;
@@ -227,9 +235,10 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled) {
+void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled) {
     m_deviceName = deviceName;
     m_browserName = browserName;
+    m_mobileSiteMode = mobileSiteMode;
     m_agentBridgeEnabled = agentBridgeEnabled;
     if (IsVisible()) {
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -325,23 +334,25 @@ void SettingsPanel::Paint(HDC screenDc) {
             FillRect(hdc, &div, m_divBrush);
         }
 
-        int rightPad = (row.id == SettingsItemId::ToggleAgentBridge) ? Scale(62) : Scale(34);
-        RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(10), row.rect.right - rightPad, row.rect.top + Scale(30) };
+        bool isSwitch = (row.id == SettingsItemId::ToggleAgentBridge || row.id == SettingsItemId::ToggleMobileSite);
+        int rightPad = isSwitch ? Scale(62) : Scale(34);
+        RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(7), row.rect.right - rightPad, row.rect.top + Scale(25) };
         SelectObject(hdc, m_titleFont);
         SetTextColor(hdc, kTextPrimary);
         DrawTextW(hdc, row.title.c_str(), -1, &rTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(30), row.rect.right - rightPad, row.rect.bottom - Scale(8) };
+        RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(25), row.rect.right - rightPad, row.rect.bottom - Scale(6) };
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, row.accentSubtitle ? kOneUiBlue : kTextMuted);
         DrawTextW(hdc, row.subtitle.c_str(), -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        if (row.id == SettingsItemId::ToggleAgentBridge) {
+        if (isSwitch) {
+            bool onState = (row.id == SettingsItemId::ToggleMobileSite) ? m_mobileSiteMode : m_agentBridgeEnabled;
             int swW = Scale(38);
             int swH = Scale(22);
             int swX = row.rect.right - Scale(14) - swW;
             int swY = row.rect.top + ((row.rect.bottom - row.rect.top) - swH) / 2;
-            DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, m_agentBridgeEnabled, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
+            DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, onState, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
         } else {
             RECT chevRc{ row.rect.right - Scale(28), row.rect.top, row.rect.right - Scale(10), row.rect.bottom };
             SelectObject(hdc, m_smallIconFont);
@@ -415,7 +426,7 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             SettingsItemId hit = HitTest(x, y);
             if (hit == SettingsItemId::Close) {
                 Hide();
-            } else if (hit == SettingsItemId::CycleDeviceUa || hit == SettingsItemId::CycleBrowserAs || hit == SettingsItemId::ToggleAgentBridge) {
+            } else if (hit == SettingsItemId::ToggleMobileSite || hit == SettingsItemId::CycleDeviceUa || hit == SettingsItemId::CycleBrowserAs || hit == SettingsItemId::ToggleAgentBridge) {
                 if (m_onAction) m_onAction(hit);
             } else if (hit != SettingsItemId::None) {
                 Hide();

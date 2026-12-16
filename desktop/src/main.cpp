@@ -442,6 +442,8 @@ public:
             [this](SettingsItemId item) {
                 if (item == SettingsItemId::SetDefaultBrowser) {
                     OpenDefaultAppsSettings(m_hwnd);
+                } else if (item == SettingsItemId::ToggleMobileSite) {
+                    ToggleMobileSiteMode();
                 } else if (item == SettingsItemId::CycleDeviceUa) {
                     CycleDevicePreset();
                 } else if (item == SettingsItemId::CycleBrowserAs) {
@@ -745,7 +747,8 @@ private:
         if (SUCCEEDED(m_webview->get_Settings(&settings)) && settings) {
             ICoreWebView2Settings2* settings2 = nullptr;
             if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings2))) && settings2) {
-                std::wstring ua = ComposeUserAgent(m_devicePresetIndex, m_browserPresetIndex);
+                int effDevice = m_mobileSiteMode ? 4 : m_devicePresetIndex;
+                std::wstring ua = ComposeUserAgent(effDevice, m_browserPresetIndex);
                 settings2->put_UserAgent(ua.c_str());
                 settings2->Release();
             }
@@ -753,12 +756,25 @@ private:
         }
     }
 
+    void ToggleMobileSiteMode() {
+        m_mobileSiteMode = !m_mobileSiteMode;
+        ApplyUserAgentToWebView();
+        if (m_settings) {
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled);
+        }
+        if (!m_isStartPage && m_webview) {
+            if (m_isShowingErrorPage && !m_lastFailedUrl.empty()) NavigateTo(m_lastFailedUrl);
+            else m_webview->Reload();
+        }
+    }
+
     void CycleDevicePreset() {
+        m_mobileSiteMode = false;
         m_devicePresetIndex = (m_devicePresetIndex + 1) % GetDevicePresetCount();
         SaveDevicePresetIndex(m_devicePresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_agentBridgeEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -768,7 +784,7 @@ private:
         SaveBrowserPresetIndex(m_browserPresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_agentBridgeEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -785,7 +801,7 @@ private:
             }
         }
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_agentBridgeEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled);
         }
         if (m_agentBridgeEnabled && m_prompt) {
             if (m_settings && m_settings->IsVisible()) m_settings->Hide();
@@ -2443,6 +2459,7 @@ private:
                         RailWidth(),
                         GetDevicePresetName(m_devicePresetIndex),
                         GetBrowserPresetName(m_browserPresetIndex),
+                        m_mobileSiteMode,
                         m_agentBridgeEnabled,
                         GetInstalledBuildLabel()
                     );
@@ -2904,6 +2921,7 @@ private:
     int m_browserPresetIndex = 0;
     int m_blockedOnPage = 0;
     bool m_lanSyncEnabled = true;
+    bool m_mobileSiteMode = false;
     bool m_agentBridgeEnabled = true;
     bool m_updatingFilters = false;
     bool m_isTranslated = false;
