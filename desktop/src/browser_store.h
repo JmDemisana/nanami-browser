@@ -47,6 +47,7 @@ bool LoadLanSyncEnabled();
 void SaveLanSyncEnabled(bool enabled);
 bool LoadAgentBridgeEnabled();
 void SaveAgentBridgeEnabled(bool enabled);
+bool InstallAntigravitySkillForUser();
 
 // Window size, position & maximized state persistence
 struct SavedWindowState {

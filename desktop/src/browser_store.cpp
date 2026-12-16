@@ -694,6 +694,72 @@ void SaveAgentBridgeEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Bridge", L"AntigravityEnabled", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool InstallAntigravitySkillForUser() {
+    PWSTR profileDir = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profileDir)) || !profileDir) {
+        return false;
+    }
+    std::wstring home(profileDir);
+    CoTaskMemFree(profileDir);
+
+    static const char kSkillMd[] =
+        "---\n"
+        "name: nanami-browser\n"
+        "description: >-\n"
+        "  Control the user's live Nanami Browser window on Windows when asked to browse,\n"
+        "  navigate, read, click, fill, or inspect webpages in Nanami Browser via its\n"
+        "  opt-in local loopback bridge.\n"
+        "---\n\n"
+        "# Nanami Browser Local Control Skill\n\n"
+        "Use this skill whenever the user asks you to control, read, or inspect a live webpage inside **Nanami Browser**.\n\n"
+        "## How to Connect\n"
+        "1. Nanami Browser must be open with **Settings -> Allow Antigravity control** turned on.\n"
+        "2. Read `$env:LOCALAPPDATA\\NanamiBrowser\\bridge.json` to get `port` and `token`.\n"
+        "3. Send requests to `http://127.0.0.1:<port>/<endpoint>` with header `X-Nanami-Token: <token>`.\n\n"
+        "## PowerShell Helper Pattern\n"
+        "```powershell\n"
+        "$b = Get-Content \"$env:LOCALAPPDATA\\NanamiBrowser\\bridge.json\" | ConvertFrom-Json\n"
+        "$h = @{ 'X-Nanami-Token' = $b.token }\n"
+        "Invoke-RestMethod -Uri \"http://127.0.0.1:$($b.port)/status\" -Headers $h\n"
+        "Invoke-RestMethod -Method Post -Uri \"http://127.0.0.1:$($b.port)/navigate\" -Headers $h -Body 'https://example.com'\n"
+        "Invoke-RestMethod -Method Post -Uri \"http://127.0.0.1:$($b.port)/eval\" -Headers $h -Body 'document.title'\n"
+        "Invoke-RestMethod -Uri \"http://127.0.0.1:$($b.port)/screenshot\" -Headers $h\n"
+        "```\n\n"
+        "## Available Endpoints\n"
+        "- `GET /status` - active URL, title, loading state, blocked count\n"
+        "- `POST /navigate` - open a URL or search query (raw text body)\n"
+        "- `POST /eval` - run JavaScript on the active page (raw JS body)\n"
+        "- `GET /screenshot` - capture PNG to `%LOCALAPPDATA%\\NanamiBrowser\\last_capture.png`\n"
+        "- `POST /back`, `POST /forward`, `POST /reload`\n\n"
+        "## Safety\n"
+        "- Only act on pages the user explicitly asked you to control.\n"
+        "- Never bypass CAPTCHAs, bot checks, or login/payment gates; ask the user to complete them directly.\n";
+
+    const wchar_t* roots[] = {
+        L"\\.agents\\skills\\nanami-browser",
+        L"\\.gemini\\antigravity\\skills\\nanami-browser"
+    };
+
+    bool anyOk = false;
+    for (const wchar_t* rel : roots) {
+        std::wstring full = home + rel;
+        // Create each directory segment
+        for (size_t pos = home.size() + 1; pos <= full.size(); ++pos) {
+            if (pos == full.size() || full[pos] == L'\\') {
+                std::wstring part = full.substr(0, pos);
+                CreateDirectoryW(part.c_str(), nullptr);
+            }
+        }
+        std::wstring filePath = full + L"\\SKILL.md";
+        std::ofstream ofs(filePath, std::ios::binary | std::ios::trunc);
+        if (ofs) {
+            ofs.write(kSkillMd, sizeof(kSkillMd) - 1);
+            if (ofs.good()) anyOk = true;
+        }
+    }
+    return anyOk;
+}
+
 std::vector<BookmarkEntry> LoadBookmarkEntries(size_t maxCount) {
     std::vector<BookmarkEntry> out;
     std::ifstream ifs(BookmarksFilePath(), std::ios::binary);

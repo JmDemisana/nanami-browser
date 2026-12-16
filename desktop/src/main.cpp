@@ -534,6 +534,7 @@ public:
         });
         if (m_agentBridgeEnabled) {
             m_agentBridge->Start();
+            InstallAntigravitySkillForUser();
         }
 
         ShowWindow(m_hwnd, (winState.valid && winState.maximized) ? SW_SHOWMAXIMIZED : SW_SHOW);
@@ -776,11 +777,31 @@ private:
         m_agentBridgeEnabled = !m_agentBridgeEnabled;
         SaveAgentBridgeEnabled(m_agentBridgeEnabled);
         if (m_agentBridge) {
-            if (m_agentBridgeEnabled) m_agentBridge->Start();
-            else m_agentBridge->Stop();
+            if (m_agentBridgeEnabled) {
+                m_agentBridge->Start();
+                InstallAntigravitySkillForUser();
+            } else {
+                m_agentBridge->Stop();
+            }
         }
         if (m_settings) {
             m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_agentBridgeEnabled);
+        }
+        if (m_agentBridgeEnabled && m_prompt) {
+            if (m_settings && m_settings->IsVisible()) m_settings->Hide();
+            m_prompt->Show(
+                RailWidth(),
+                L"Antigravity ready",
+                L"Installed the Antigravity skill automatically. Open Antigravity and ask it to browse, read, or click pages in Nanami Browser.",
+                L"Copy example",
+                L"Done",
+                [this](bool copyExample) {
+                    if (copyExample) {
+                        CopyTextToClipboard(L"Check what page I have open in Nanami Browser");
+                    }
+                    FocusWebView();
+                }
+            );
         }
     }
 
