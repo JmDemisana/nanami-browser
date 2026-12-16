@@ -1,6 +1,8 @@
 package io.maru.nanamibrowser.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -9,6 +11,7 @@ import android.os.Build
 import android.os.Message
 import android.view.MotionEvent
 import android.widget.FrameLayout
+import android.widget.Toast
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -17,6 +20,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -426,7 +432,122 @@ private class TwoFingerTapFrameLayout(
     }
 }
 
-private enum class ActiveDrawer { None, Scripts, Shield, History, Settings }
+private data class SavedPasswordItem(
+    val id: String,
+    val siteName: String,
+    val url: String,
+    val username: String,
+    val password: String
+)
+
+private fun loadPasswordsFromPrefs(context: Context): List<SavedPasswordItem> {
+    val prefs = context.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+    val raw = prefs.getString("saved_passwords_v1", null) ?: return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            SavedPasswordItem(
+                id = o.optString("id", UUID.randomUUID().toString()),
+                siteName = o.optString("siteName", ""),
+                url = o.optString("url", ""),
+                username = o.optString("username", ""),
+                password = o.optString("password", "")
+            )
+        }
+    }.getOrElse { emptyList() }
+}
+
+private fun savePasswordsToPrefs(context: Context, list: List<SavedPasswordItem>) {
+    val arr = JSONArray()
+    list.forEach { p ->
+        arr.put(
+            JSONObject().apply {
+                put("id", p.id)
+                put("siteName", p.siteName)
+                put("url", p.url)
+                put("username", p.username)
+                put("password", p.password)
+            }
+        )
+    }
+    context.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+        .edit()
+        .putString("saved_passwords_v1", arr.toString())
+        .apply()
+}
+
+private fun parseCsvLine(line: String): List<String> {
+    val fields = mutableListOf<String>()
+    val cur = StringBuilder()
+    var inQuotes = false
+    var i = 0
+    while (i < line.length) {
+        val c = line[i]
+        if (inQuotes) {
+            if (c == '"') {
+                if (i + 1 < line.length && line[i + 1] == '"') {
+                    cur.append('"')
+                    i++
+                } else {
+                    inQuotes = false
+                }
+            } else {
+                cur.append(c)
+            }
+        } else {
+            when (c) {
+                '"' -> inQuotes = true
+                ',' -> {
+                    fields.add(cur.toString())
+                    cur.clear()
+                }
+                '\r' -> {}
+                else -> cur.append(c)
+            }
+        }
+        i++
+    }
+    fields.add(cur.toString())
+    return fields
+}
+
+private fun importPasswordsCsvFromUri(context: Context, uri: Uri, existing: List<SavedPasswordItem>): Pair<List<SavedPasswordItem>, Int> {
+    val lines = runCatching {
+        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readLines() }
+    }.getOrNull() ?: return existing to 0
+    if (lines.isEmpty()) return existing to 0
+
+    val headerLine = lines.first().removePrefix("\uFEFF")
+    val headers = parseCsvLine(headerLine).map { it.trim().lowercase() }
+    val idxName = headers.indexOfFirst { it == "name" || it == "title" }.takeIf { it >= 0 } ?: 0
+    val idxUrl = headers.indexOfFirst { it == "url" || it == "origin" || it == "website" }.takeIf { it >= 0 } ?: 1
+    val idxUser = headers.indexOfFirst { it == "username" || it == "login" || it == "email" }.takeIf { it >= 0 } ?: 2
+    val idxPass = headers.indexOfFirst { it == "password" }.takeIf { it >= 0 } ?: 3
+
+    val mutable = existing.toMutableList()
+    var added = 0
+    for (line in lines.drop(1)) {
+        if (line.isBlank()) continue
+        val cols = parseCsvLine(line)
+        val url = cols.getOrNull(idxUrl).orEmpty().trim()
+        val name = cols.getOrNull(idxName).orEmpty().trim().ifEmpty { NanamiCore.formatHost(url).ifEmpty { url } }
+        val user = cols.getOrNull(idxUser).orEmpty().trim()
+        val pass = cols.getOrNull(idxPass).orEmpty()
+        if ((url.isEmpty() && name.isEmpty()) || pass.isEmpty()) continue
+        val dupIdx = mutable.indexOfFirst { it.url == url && it.username == user }
+        if (dupIdx >= 0) {
+            mutable[dupIdx] = mutable[dupIdx].copy(password = pass)
+        } else {
+            mutable.add(SavedPasswordItem(UUID.randomUUID().toString(), name, url, user, pass))
+            added++
+        }
+    }
+    savePasswordsToPrefs(context, mutable)
+    return mutable to added
+}
+
+private enum class ActiveDrawer { None, Passwords, Scripts, Shield, History, Settings }
 
 private fun buildStartPageHtml(isTablet: Boolean): String {
     val hint = if (isTablet) {
@@ -489,6 +610,46 @@ fun NanamiBrowserScreen(
     val historyList = remember { mutableStateListOf<Pair<String, String>>() }
     var userScripts by remember { mutableStateOf(loadScriptsFromPrefs(context)) }
     var editingScript by remember { mutableStateOf<UserScriptItem?>(null) }
+
+    var savedPasswords by remember { mutableStateOf(loadPasswordsFromPrefs(context)) }
+    var passwordsRevealed by remember { mutableStateOf(false) }
+    var passwordSearch by remember { mutableStateOf("") }
+    var editingPassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
+
+    val csvImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val (updated, added) = importPasswordsCsvFromUri(context, uri, savedPasswords)
+            savedPasswords = updated
+            Toast.makeText(context, "Imported $added login(s)", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun fillPasswordIntoPage(item: SavedPasswordItem) {
+        val wv = webViewRef ?: return
+        val js = """(() => {
+            const u = '${escapeJs(item.username)}';
+            const p = '${escapeJs(item.password)}';
+            const setVal = (el, val) => {
+                if (!el) return;
+                const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+                if (d && d.set) d.set.call(el, val); else el.value = val;
+                el.dispatchEvent(new Event('input', {bubbles:true}));
+                el.dispatchEvent(new Event('change', {bubbles:true}));
+            };
+            const pw = document.querySelector('input[type="password"]');
+            const user = document.querySelector('input[type="email"], input[autocomplete="username"], input[name*="user" i], input[name*="email" i], input[type="text"]');
+            setVal(user, u); setVal(pw, p);
+        })();"""
+        wv.evaluateJavascript(js, null)
+        activeDrawer = ActiveDrawer.None
+        Toast.makeText(context, "Filled login for ${item.siteName}", Toast.LENGTH_SHORT).show()
+    }
+
+    fun copyPasswordToClipboard(item: SavedPasswordItem) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Password", item.password))
+        Toast.makeText(context, "Copied password for ${item.siteName}", Toast.LENGTH_SHORT).show()
+    }
 
     val runningScriptsCount = remember(currentUrl, isStartPage, userScripts) {
         if (isStartPage || currentUrl.isBlank()) 0
@@ -575,8 +736,9 @@ fun NanamiBrowserScreen(
         }
     }
 
-    BackHandler(enabled = editingScript != null || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
+    BackHandler(enabled = editingPassword != null || editingScript != null || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
         when {
+            editingPassword != null -> editingPassword = null
             editingScript != null -> editingScript = null
             spotlightVisible -> spotlightVisible = false
             activeDrawer != ActiveDrawer.None -> activeDrawer = ActiveDrawer.None
@@ -832,6 +994,125 @@ fun NanamiBrowserScreen(
         }
 
         val railOffset = if (isTablet) 47 else 0
+
+        // Password Manager drawer (hidden by default behind One UI toggle + live search + CSV import)
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Passwords, enter = fadeIn(), exit = fadeOut()) {
+            val currentHost = if (isStartPage) "" else NanamiCore.formatHost(currentUrl).lowercase()
+            val query = passwordSearch.trim().lowercase()
+            val filtered = remember(savedPasswords, query, currentHost) {
+                savedPasswords
+                    .filter { p ->
+                        query.isEmpty() ||
+                            p.siteName.lowercase().contains(query) ||
+                            p.url.lowercase().contains(query) ||
+                            p.username.lowercase().contains(query)
+                    }
+                    .sortedByDescending { p ->
+                        currentHost.isNotEmpty() &&
+                            (p.url.lowercase().contains(currentHost) || p.siteName.lowercase().contains(currentHost))
+                    }
+            }
+
+            SlideoutShell(railOffset, "Password Manager", onDismiss = {
+                passwordsRevealed = false
+                activeDrawer = ActiveDrawer.None
+            }) {
+                Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Master privacy toggle (hidden by default)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (passwordsRevealed) MasterOnBg else CardBg)
+                            .clickable { passwordsRevealed = !passwordsRevealed }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(if (passwordsRevealed) "Shown" else "Hidden", color = if (passwordsRevealed) OneUiBlue else TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${savedPasswords.size} saved login(s)", color = TextMuted, fontSize = 11.sp)
+                        }
+                        OneUiSwitch(checked = passwordsRevealed, onCheckedChange = { passwordsRevealed = it })
+                    }
+
+                    if (passwordsRevealed) {
+                        // Search box
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CardBg)
+                                .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            if (passwordSearch.isEmpty()) {
+                                Text("Search sites or usernames", color = TextMuted, fontSize = 13.sp)
+                            }
+                            BasicTextField(
+                                value = passwordSearch,
+                                onValueChange = { passwordSearch = it },
+                                singleLine = true,
+                                cursorBrush = SolidColor(OneUiBlue),
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (filtered.isEmpty()) {
+                                item {
+                                    Text(
+                                        if (savedPasswords.isEmpty()) "No saved logins yet. Add one or import a CSV below." else "No matching logins.",
+                                        color = TextMuted,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            } else {
+                                items(filtered, key = { it.id }) { item ->
+                                    val isMatch = currentHost.isNotEmpty() &&
+                                        (item.url.lowercase().contains(currentHost) || item.siteName.lowercase().contains(currentHost))
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (isMatch) MasterOnBg else CardBg)
+                                            .clickable { editingPassword = item }
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column {
+                                            Text(item.siteName.ifBlank { item.url }, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(item.username.ifBlank { item.url }, color = if (isMatch) OneUiBlue else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (!isStartPage) {
+                                                DrawerTabChip("Fill", true, Modifier.weight(1f)) { fillPasswordIntoPage(item) }
+                                            }
+                                            DrawerTabChip("Copy", false, Modifier.weight(1f)) { copyPasswordToClipboard(item) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text("Toggle on above to view your saved logins", color = TextMuted, fontSize = 12.sp)
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val hostHint = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
+                        DrawerTabChip("+ Add", true, Modifier.weight(1f)) {
+                            editingPassword = SavedPasswordItem(UUID.randomUUID().toString(), hostHint, currentUrl, "", "")
+                        }
+                        DrawerTabChip("Import CSV", false, Modifier.weight(1f)) {
+                            csvImportLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                        }
+                    }
+                }
+            }
+        }
 
         // Built-in Scripts & Styles drawer
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Scripts, enter = fadeIn(), exit = fadeOut()) {
@@ -1091,6 +1372,28 @@ fun NanamiBrowserScreen(
             }
         }
 
+        // Password Add/Edit Dialog Overlay
+        editingPassword?.let { draft ->
+            PasswordEditorOverlay(
+                initial = draft,
+                exists = savedPasswords.any { it.id == draft.id },
+                onDismiss = { editingPassword = null },
+                onDelete = {
+                    val updated = savedPasswords.filterNot { it.id == draft.id }
+                    savedPasswords = updated
+                    savePasswordsToPrefs(context, updated)
+                    editingPassword = null
+                },
+                onSave = { saved ->
+                    val exists = savedPasswords.any { it.id == saved.id }
+                    val updated = if (exists) savedPasswords.map { if (it.id == saved.id) saved else it } else listOf(saved) + savedPasswords
+                    savedPasswords = updated
+                    savePasswordsToPrefs(context, updated)
+                    editingPassword = null
+                }
+            )
+        }
+
         // Script / CSS Editor Dialog Overlay
         editingScript?.let { draft ->
             ScriptEditorOverlay(
@@ -1210,11 +1513,11 @@ private fun MobileGridMenuOverlay(
                 }
             }
 
-            // Row 1: Navigation & Desktop Site
+            // Compact Navigation Strip: Back | Forward | Reload
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MobileGridTile(Icons.AutoMirrored.Rounded.ArrowBack, "Back", enabled = canGoBack, accent = false, modifier = Modifier.weight(1f), onClick = onBack)
-                MobileGridTile(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", enabled = canGoForward, accent = false, modifier = Modifier.weight(1f), onClick = onForward)
-                MobileGridTile(
+                MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowBack, "Back", enabled = canGoBack, accent = false, modifier = Modifier.weight(1f), onClick = onBack)
+                MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", enabled = canGoForward, accent = false, modifier = Modifier.weight(1f), onClick = onForward)
+                MobileCompactPill(
                     if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
                     if (isLoading) "Stop" else "Reload",
                     enabled = true,
@@ -1222,22 +1525,135 @@ private fun MobileGridMenuOverlay(
                     modifier = Modifier.weight(1f),
                     onClick = onReloadOrStop
                 )
-                MobileGridTile(Icons.Rounded.DesktopWindows, "Desktop", enabled = true, accent = desktopSiteMode, modifier = Modifier.weight(1f), onClick = onToggleDesktopSite)
             }
 
-            // Row 2: Browser tools & panels
+            // Tool Grid Row 1 (2x3 symmetrical One UI grid)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileGridTile(Icons.Rounded.Key, "Passwords", enabled = true, accent = false, modifier = Modifier.weight(1f)) {
+                    onOpenDrawer(ActiveDrawer.Passwords)
+                }
                 MobileGridTile(Icons.Rounded.Code, "Scripts", enabled = true, accent = hasRunningScripts, modifier = Modifier.weight(1f)) {
                     onOpenDrawer(ActiveDrawer.Scripts)
                 }
                 MobileGridTile(Icons.Rounded.Shield, "Ad Block", enabled = true, accent = true, modifier = Modifier.weight(1f)) {
                     onOpenDrawer(ActiveDrawer.Shield)
                 }
+            }
+
+            // Tool Grid Row 2
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileGridTile(Icons.Rounded.DesktopWindows, "Desktop", enabled = true, accent = desktopSiteMode, modifier = Modifier.weight(1f), onClick = onToggleDesktopSite)
                 MobileGridTile(Icons.Rounded.History, "History", enabled = true, accent = false, modifier = Modifier.weight(1f)) {
                     onOpenDrawer(ActiveDrawer.History)
                 }
                 MobileGridTile(Icons.Rounded.Settings, "Settings", enabled = true, accent = false, modifier = Modifier.weight(1f)) {
                     onOpenDrawer(ActiveDrawer.Settings)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileCompactPill(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    accent: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val bg = when {
+        !enabled -> CardBg.copy(alpha = 0.55f)
+        accent -> MasterOnBg
+        else -> CardBg
+    }
+    val tint = when {
+        !enabled -> TextMuted.copy(alpha = 0.35f)
+        accent -> OneUiBlue
+        else -> TextPrimary
+    }
+    Row(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, label, tint = tint, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = if (enabled) TextPrimary else TextMuted.copy(alpha = 0.4f), fontSize = 12.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun PasswordEditorOverlay(
+    initial: SavedPasswordItem,
+    exists: Boolean,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+    onSave: (SavedPasswordItem) -> Unit
+) {
+    var site by remember(initial) { mutableStateOf(initial.siteName) }
+    var url by remember(initial) { mutableStateOf(initial.url) }
+    var username by remember(initial) { mutableStateOf(initial.username) }
+    var password by remember(initial) { mutableStateOf(initial.password) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .padding(18.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 480.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(PanelBg)
+                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (exists) "Edit Login" else "Add Login",
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (exists) {
+                    Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp).clickable(onClick = onDelete))
+                    Spacer(Modifier.width(12.dp))
+                }
+                Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(20.dp).clickable(onClick = onDismiss))
+            }
+
+            EditorField("Site name", site, onValueChange = { site = it }, singleLine = true)
+            EditorField("Website URL", url, onValueChange = { url = it }, singleLine = true)
+            EditorField("Username or email", username, onValueChange = { username = it }, singleLine = true)
+            EditorField("Password", password, onValueChange = { password = it }, singleLine = true)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onDismiss)
+                DrawerTabChip("Save", true, Modifier.weight(1f)) {
+                    if (password.isNotEmpty()) {
+                        onSave(
+                            initial.copy(
+                                siteName = site.trim().ifEmpty { NanamiCore.formatHost(url).ifEmpty { url.trim() } },
+                                url = url.trim(),
+                                username = username.trim(),
+                                password = password
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -1556,6 +1972,8 @@ private fun NanamiNavigationRail(
         Spacer(Modifier.weight(1f))
 
         RailIconButton(Icons.Rounded.Code, "Scripts & Styles", accent = hasRunningScripts, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Scripts) })
+        Spacer(Modifier.height(4.dp))
+        RailIconButton(Icons.Rounded.Key, "Password Manager", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Passwords) })
         Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.Rounded.Shield, "Ad Blocking", accent = true, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Shield) })
         Spacer(Modifier.height(4.dp))
