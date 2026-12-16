@@ -20,7 +20,8 @@ public:
     ~SpotlightWindow();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(const std::wstring& initialUrl);
+    void Show(const std::wstring& initialUrl, bool selectAll = true);
+    void AppendTypedText(const std::wstring& typed);
     void Hide();
     bool IsVisible() const;
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }

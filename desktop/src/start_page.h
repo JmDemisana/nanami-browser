@@ -30,5 +30,21 @@ inline constexpr wchar_t kStartPageHtml[] = LR"HTML(<!doctype html>
 </head>
 <body>
   <p>Open a site by clicking on the address button</p>
+  <script>
+    document.addEventListener('keydown', (e) => {
+      if (!window.chrome || !window.chrome.webview) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'v' || e.key === 'V')) {
+          e.preventDefault();
+          window.chrome.webview.postMessage('START_PASTE:');
+        }
+        return;
+      }
+      if (e.key && e.key.length === 1) {
+        e.preventDefault();
+        window.chrome.webview.postMessage('START_TYPE:' + e.key);
+      }
+    });
+  </script>
 </body>
 </html>)HTML";

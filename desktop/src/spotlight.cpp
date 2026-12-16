@@ -199,7 +199,7 @@ void SpotlightWindow::Reposition() {
     ResizeForSuggestions();
 }
 
-void SpotlightWindow::Show(const std::wstring& initialUrl) {
+void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll) {
     if (!m_hwnd || !m_edit) return;
     m_isHiding = false;
     m_localSugs.clear();
@@ -218,8 +218,30 @@ void SpotlightWindow::Show(const std::wstring& initialUrl) {
     ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_edit);
-    SendMessageW(m_edit, EM_SETSEL, 0, -1);
+    if (selectAll) {
+        SendMessageW(m_edit, EM_SETSEL, 0, -1);
+    } else {
+        LPARAM endPos = static_cast<LPARAM>(text.size());
+        SendMessageW(m_edit, EM_SETSEL, endPos, endPos);
+    }
     InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SpotlightWindow::AppendTypedText(const std::wstring& typed) {
+    if (!m_hwnd || !m_edit || typed.empty()) return;
+    if (!IsVisible()) {
+        Show(typed, false);
+        return;
+    }
+    int len = GetWindowTextLengthW(m_edit);
+    std::wstring buf(static_cast<size_t>(len), L'\0');
+    if (len > 0) GetWindowTextW(m_edit, buf.data(), len + 1);
+    buf += typed;
+    SetWindowTextW(m_edit, buf.c_str());
+    LPARAM endPos = static_cast<LPARAM>(buf.size());
+    SendMessageW(m_edit, EM_SETSEL, endPos, endPos);
+    SetFocus(m_edit);
+    UpdatePreviewAndSuggestions();
 }
 
 void SpotlightWindow::Hide() {

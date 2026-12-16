@@ -1598,7 +1598,16 @@ private:
             if (SUCCEEDED(args->TryGetWebMessageAsString(&msgPtr)) && msgPtr) {
                 std::wstring msg(msgPtr);
                 CoTaskMemFree(msgPtr);
-                if (msg.rfind(L"TR:", 0) == 0) {
+                if (msg.rfind(L"START_TYPE:", 0) == 0) {
+                    if (m_isStartPage) {
+                        OpenSpotlightWithTyped(msg.substr(11));
+                    }
+                } else if (msg.rfind(L"START_PASTE:", 0) == 0) {
+                    if (m_isStartPage) {
+                        std::wstring clip = ReadClipboardText();
+                        OpenSpotlightWithTyped(clip);
+                    }
+                } else if (msg.rfind(L"TR:", 0) == 0) {
                     size_t sep = msg.find(L':', 3);
                     if (sep != std::wstring::npos) {
                         int batchId = _wtoi(msg.substr(3, sep - 3).c_str());
@@ -1801,6 +1810,7 @@ private:
         RestoreDefaultWindowIcon();
         if (m_webview) {
             m_webview->NavigateToString(kStartPageHtml);
+            FocusWebView();
         }
         SetWindowTextW(m_hwnd, L"Nanami Browser");
         InvalidateRailOnly();
@@ -1970,8 +1980,18 @@ private:
     void OpenSpotlight() {
         HideAllOverlays();
         if (m_spotlight) {
-            m_spotlight->Show(m_isStartPage ? L"" : m_currentUrl);
+            m_spotlight->Show(m_isStartPage ? L"" : m_currentUrl, true);
         }
+    }
+
+    void OpenSpotlightWithTyped(const std::wstring& typed) {
+        if (!m_spotlight) return;
+        if (m_spotlight->IsVisible()) {
+            m_spotlight->AppendTypedText(typed);
+            return;
+        }
+        HideAllOverlays();
+        m_spotlight->Show(typed, false);
     }
 
     void FocusWebView() {
@@ -2369,10 +2389,26 @@ private:
                 return 0;
             }
 
+            case WM_CHAR: {
+                if (m_isStartPage && wParam >= 32) {
+                    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                    bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                    if (!ctrl && !alt) {
+                        OpenSpotlightWithTyped(std::wstring(1, static_cast<wchar_t>(wParam)));
+                        return 0;
+                    }
+                }
+                break;
+            }
+
             case WM_KEYDOWN: {
                 bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
                 bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (ctrl && !alt && !shift && wParam == 'V' && m_isStartPage) {
+                    OpenSpotlightWithTyped(ReadClipboardText());
+                    return 0;
+                }
                 if (ctrl && !alt && !shift && (wParam == 'L' || wParam == 'K' || wParam == VK_SPACE)) {
                     OpenSpotlight();
                     return 0;
