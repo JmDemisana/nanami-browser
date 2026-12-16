@@ -25,6 +25,7 @@ public:
     ~HistoryPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
+    void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
     void Show(int railWidthPx, const std::vector<HistoryEntry>& history, const std::vector<LanPeerEntry>& peers, bool lanSyncEnabled);
     void RefreshData(const std::vector<HistoryEntry>& history, const std::vector<LanPeerEntry>& peers, bool lanSyncEnabled);
     void Hide();
@@ -51,6 +52,7 @@ private:
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
     int m_railWidth = 42;
+    bool m_rightSide = false;
     bool m_isHiding = false;
     ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;

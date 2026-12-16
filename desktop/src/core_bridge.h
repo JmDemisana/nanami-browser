@@ -67,6 +67,12 @@ public:
     std::vector<VaultPeerEntry> VaultGetPeers() const;
     // Returns 0 on success, -2 on wrong/expired PIN, -3 on network error
     int VaultPull(const std::wstring& ip, int port, const std::wstring& code, std::wstring& outTsv) const;
+    std::wstring SyncLocalIp() const;
+    int VaultReceiveStart(std::wstring& outCode, std::wstring& outIp) const;
+    void VaultReceiveStop() const;
+    bool VaultReceiveIsActive() const;
+    bool VaultTakeReceived(std::wstring& outTsv) const;
+    int VaultPush(const std::wstring& ip, int port, const std::wstring& code, const std::wstring& credsTsv) const;
 
 private:
     using FnResolve = int (*)(const char*, char*, size_t, char*, size_t, int*);
@@ -91,6 +97,12 @@ private:
     using FnVaultShareActive = int (*)();
     using FnVaultPeers = int (*)(char*, size_t);
     using FnVaultPull = int (*)(const char*, int, const char*, char*, size_t);
+    using FnSyncLocalIp = int (*)(char*, size_t);
+    using FnVaultReceiveStart = int (*)(char*, size_t, char*, size_t);
+    using FnVaultReceiveStop = void (*)();
+    using FnVaultReceiveActive = int (*)();
+    using FnVaultTakeReceived = int (*)(char*, size_t);
+    using FnVaultPush = int (*)(const char*, int, const char*, const char*);
 
     void* m_module = nullptr;
     FnResolve m_resolve = nullptr;
@@ -115,6 +127,12 @@ private:
     FnVaultShareActive m_vaultShareActive = nullptr;
     FnVaultPeers m_vaultPeers = nullptr;
     FnVaultPull m_vaultPull = nullptr;
+    FnSyncLocalIp m_syncLocalIp = nullptr;
+    FnVaultReceiveStart m_vaultReceiveStart = nullptr;
+    FnVaultReceiveStop m_vaultReceiveStop = nullptr;
+    FnVaultReceiveActive m_vaultReceiveActive = nullptr;
+    FnVaultTakeReceived m_vaultTakeReceived = nullptr;
+    FnVaultPush m_vaultPush = nullptr;
 };
 
 std::string WideToUtf8(std::wstring_view w);

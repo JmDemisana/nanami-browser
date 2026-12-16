@@ -28,6 +28,12 @@ data class VaultShareSession(
     val port: Int
 )
 
+data class VaultReceiveSession(
+    val code: String,
+    val ip: String,
+    val port: Int
+)
+
 data class VaultPullOutcome(
     val ok: Boolean,
     val errorCode: Int = 0, // -2 = wrong/expired code, -3 = unreachable
@@ -62,6 +68,12 @@ object NanamiCore {
     @JvmStatic private external fun vaultShareIsActiveNative(): Boolean
     @JvmStatic private external fun vaultGetPeersTsvNative(): String?
     @JvmStatic private external fun vaultPullNative(ip: String, port: Int, code: String): String?
+    @JvmStatic private external fun syncLocalIpNative(): String?
+    @JvmStatic private external fun vaultReceiveStartNative(): String?
+    @JvmStatic private external fun vaultReceiveStopNative()
+    @JvmStatic private external fun vaultReceiveIsActiveNative(): Boolean
+    @JvmStatic private external fun vaultTakeReceivedNative(): String?
+    @JvmStatic private external fun vaultPushNative(ip: String, port: Int, code: String, credsTsv: String): Int
 
     fun resolveInput(raw: String): ResolvedNavigation {
         if (nativeLoaded) {
@@ -169,6 +181,36 @@ object NanamiCore {
         val err = raw.removePrefix("ERR:").toIntOrNull() ?: -3
         return VaultPullOutcome(false, err)
     }
+
+    fun syncLocalIp(): String =
+        if (nativeLoaded) runCatching { syncLocalIpNative() }.getOrNull().orEmpty().ifBlank { "127.0.0.1" } else "127.0.0.1"
+
+    fun vaultReceiveStart(): VaultReceiveSession? {
+        if (!nativeLoaded) return null
+        val raw = runCatching { vaultReceiveStartNative() }.getOrNull().orEmpty()
+        val parts = raw.split('|')
+        if (parts.size == 3 && parts[0].length == 6) {
+            val port = parts[2].toIntOrNull() ?: return null
+            if (port > 0) return VaultReceiveSession(parts[0], parts[1], port)
+        }
+        return null
+    }
+
+    fun vaultReceiveStop() {
+        if (nativeLoaded) runCatching { vaultReceiveStopNative() }
+    }
+
+    fun vaultReceiveIsActive(): Boolean =
+        nativeLoaded && runCatching { vaultReceiveIsActiveNative() }.getOrDefault(false)
+
+    fun vaultTakeReceived(): String? {
+        if (!nativeLoaded) return null
+        val s = runCatching { vaultTakeReceivedNative() }.getOrNull().orEmpty()
+        return s.ifEmpty { null }
+    }
+
+    fun vaultPush(ip: String, port: Int, code: String, credsTsv: String): Int =
+        if (nativeLoaded) runCatching { vaultPushNative(ip, port, code, credsTsv) }.getOrDefault(-3) else -3
 
     private fun fallbackResolve(raw: String): ResolvedNavigation {
         val trimmed = raw.trim()

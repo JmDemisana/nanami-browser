@@ -10,22 +10,24 @@
 class ShieldPanel {
 public:
     using ToggleSiteCallback = std::function<void()>;
+    using ToggleYouTubeCallback = std::function<void()>;
     using UpdateListsCallback = std::function<void()>;
     using DismissCallback = std::function<void()>;
 
-    ShieldPanel(ToggleSiteCallback onToggle, UpdateListsCallback onUpdate, DismissCallback onDismiss);
+    ShieldPanel(ToggleSiteCallback onToggle, ToggleYouTubeCallback onToggleYouTube, UpdateListsCallback onUpdate, DismissCallback onDismiss);
     ~ShieldPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(int railWidthPx, const std::wstring& host, bool paused, int blockedOnPage, int totalRules, bool updating);
-    void UpdateState(const std::wstring& host, bool paused, int blockedOnPage, int totalRules, bool updating);
+    void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
+    void Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, int blockedOnPage, int totalRules, bool updating);
+    void UpdateState(const std::wstring& host, bool paused, bool youtubeBlockOn, int blockedOnPage, int totalRules, bool updating);
     void Hide();
     bool IsVisible() const;
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
     void Reposition(int railWidthPx);
 
 private:
-    enum class HitZone { None, Close, MasterToggle, UpdateRow };
+    enum class HitZone { None, Close, MasterToggle, YouTubeToggle, UpdateRow };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -38,6 +40,7 @@ private:
     int Scale(int px) const;
 
     ToggleSiteCallback m_onToggle;
+    ToggleYouTubeCallback m_onToggleYouTube;
     UpdateListsCallback m_onUpdate;
     DismissCallback m_onDismiss;
 
@@ -46,6 +49,7 @@ private:
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
     int m_railWidth = 42;
+    bool m_rightSide = false;
     bool m_isHiding = false;
     ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;
@@ -53,6 +57,7 @@ private:
 
     std::wstring m_host;
     bool m_paused = false;
+    bool m_youtubeBlockOn = true;
     int m_blockedOnPage = 0;
     int m_totalRules = 0;
     bool m_updating = false;
@@ -78,5 +83,6 @@ private:
     RECT m_masterRect{};
     RECT m_groupRect{};
     RECT m_statsRowRect{};
+    RECT m_youtubeRowRect{};
     RECT m_updateRowRect{};
 };

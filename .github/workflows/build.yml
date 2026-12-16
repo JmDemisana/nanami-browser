@@ -149,6 +149,7 @@ jobs:
             desktop\src\settings_panel.cpp ^
             desktop\src\shield_panel.cpp ^
             desktop\src\spotlight.cpp ^
+            desktop\src\translate_panel.cpp ^
             desktop\build\app.res ^
             /link /SUBSYSTEM:WINDOWS ^
             desktop\packages\webview2\build\native\x64\WebView2LoaderStatic.lib ^

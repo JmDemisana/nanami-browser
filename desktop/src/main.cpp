@@ -36,6 +36,8 @@
 #include "shield_panel.h"
 #include "spotlight.h"
 #include "start_page.h"
+#include "translate_panel.h"
+#include "youtube_adblock.h"
 
 namespace {
 
@@ -386,6 +388,9 @@ public:
         m_browserPresetIndex = LoadBrowserPresetIndex();
         m_lanSyncEnabled = LoadLanSyncEnabled();
         m_agentBridgeEnabled = LoadAgentBridgeEnabled();
+        m_youtubeAdblockEnabled = LoadYouTubeAdblockEnabled();
+        m_translateTargetLang = LoadTranslateTargetLang();
+        m_sidebarOnRight = LoadSidebarOnRight();
         LoadPausedDomainsIntoCore(m_core);
 
         m_core.SyncSetEnabled(m_lanSyncEnabled);
@@ -454,6 +459,8 @@ public:
                     CycleDevicePreset();
                 } else if (item == SettingsItemId::CycleBrowserAs) {
                     CycleBrowserPreset();
+                } else if (item == SettingsItemId::ToggleSidebarSide) {
+                    ToggleSidebarSide();
                 } else if (item == SettingsItemId::ToggleAgentBridge) {
                     ToggleAgentBridge();
                 } else if (item == SettingsItemId::CheckUpdates) {
@@ -470,10 +477,37 @@ public:
 
         m_shield = std::make_unique<ShieldPanel>(
             [this]() { ToggleShieldForCurrentSite(); },
+            [this]() { ToggleYouTubeAdblock(); },
             [this]() { StartFilterListUpdate(); },
             [this]() { FocusWebView(); }
         );
         m_shield->Create(m_hInstance, m_hwnd);
+
+        m_translate = std::make_unique<TranslatePanel>(
+            [this](bool enable) { SetPageTranslateEnabled(enable); },
+            [this](const std::wstring& langCode) {
+                m_translateTargetLang = langCode;
+                SaveTranslateTargetLang(langCode);
+                if (m_isTranslated) {
+                    SetPageTranslateEnabled(false);
+                }
+                SetPageTranslateEnabled(true);
+            },
+            [this](bool autoSite) {
+                if (m_isStartPage || m_currentUrl.empty()) return;
+                std::wstring host = m_core.FormatHost(m_currentUrl);
+                if (host.empty()) return;
+                SetAutoTranslateSite(host, autoSite);
+                if (autoSite && !m_isTranslated) {
+                    SetPageTranslateEnabled(true);
+                }
+                if (m_translate) {
+                    m_translate->UpdateState(host, m_isTranslated, m_translateTargetLang, autoSite);
+                }
+            },
+            [this]() { FocusWebView(); }
+        );
+        m_translate->Create(m_hInstance, m_hwnd);
 
         m_history = std::make_unique<HistoryPanel>(
             [this](const std::wstring& url, bool newWin) {
@@ -508,15 +542,24 @@ public:
             [this](const std::wstring& id, bool newEnabled) {
                 HandleScriptToggle(id, newEnabled);
             },
-            [this](const std::wstring& fullPath) {
-                ShellExecuteW(m_hwnd, L"open", fullPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            [this](const std::wstring& id, const std::wstring& newCode) {
+                if (SaveUserScriptContent(id, newCode)) {
+                    RefreshScriptsAndReinject(false);
+                }
+            },
+            [this](const std::wstring& id) {
+                if (DeleteUserScript(id)) {
+                    RefreshScriptsAndReinject(true);
+                }
             },
             [this](bool isCss) {
                 std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
                 std::wstring created = CreateNewUserScript(isCss, host);
                 if (!created.empty()) {
                     RefreshScriptsAndReinject(false);
-                    ShellExecuteW(m_hwnd, L"open", created.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    size_t sl = created.find_last_of(L"\\/");
+                    std::wstring fname = (sl == std::wstring::npos) ? created : created.substr(sl + 1);
+                    if (m_scripts) m_scripts->OpenEditorById(fname);
                 }
             },
             [this]() { PromptImportUserScript(); },
@@ -551,6 +594,8 @@ public:
 
         m_prompt = std::make_unique<PromptCard>();
         m_prompt->Create(m_hInstance, m_hwnd);
+
+        ApplySidebarSideToPanels();
 
         m_contextMenu = std::make_unique<ContextMenuPopup>();
         m_contextMenu->Create(m_hInstance, m_hwnd);
@@ -599,6 +644,7 @@ private:
         if (m_passwords && m_passwords->IsVisible()) m_passwords->Hide();
         if (m_scripts && m_scripts->IsVisible()) m_scripts->Hide();
         if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
+        if (m_translate && m_translate->IsVisible()) m_translate->Hide();
         if (m_contextMenu && m_contextMenu->IsVisible()) m_contextMenu->Hide();
     }
 
@@ -959,11 +1005,33 @@ private:
         }
     }
 
+    void ApplySidebarSideToPanels() {
+        if (m_settings) m_settings->SetRightSide(m_sidebarOnRight);
+        if (m_shield) m_shield->SetRightSide(m_sidebarOnRight);
+        if (m_history) m_history->SetRightSide(m_sidebarOnRight);
+        if (m_passwords) m_passwords->SetRightSide(m_sidebarOnRight);
+        if (m_scripts) m_scripts->SetRightSide(m_sidebarOnRight);
+        if (m_downloads) m_downloads->SetRightSide(m_sidebarOnRight);
+        if (m_translate) m_translate->SetRightSide(m_sidebarOnRight);
+        if (m_prompt) m_prompt->SetRightSide(m_sidebarOnRight);
+    }
+
+    void ToggleSidebarSide() {
+        m_sidebarOnRight = !m_sidebarOnRight;
+        SaveSidebarOnRight(m_sidebarOnRight);
+        ApplySidebarSideToPanels();
+        ResizeWebView();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (m_settings) {
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
+        }
+    }
+
     void ToggleMobileSiteMode() {
         m_mobileSiteMode = !m_mobileSiteMode;
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
         }
         if (!m_isStartPage && m_webview) {
             if (m_isShowingErrorPage && !m_lastFailedUrl.empty()) NavigateTo(m_lastFailedUrl);
@@ -977,7 +1045,7 @@ private:
         SaveDevicePresetIndex(m_devicePresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -987,7 +1055,7 @@ private:
         SaveBrowserPresetIndex(m_browserPresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -1004,7 +1072,7 @@ private:
             }
         }
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
         }
         if (m_agentBridgeEnabled && m_prompt) {
             if (m_settings && m_settings->IsVisible()) m_settings->Hide();
@@ -1148,6 +1216,35 @@ private:
         finish("{\"ok\":false,\"error\":\"unknown_endpoint\"}");
     }
 
+    bool IsYouTubeUrl(const std::wstring& url) const {
+        std::wstring dom = ExtractRegistrableDomain(url);
+        return dom == L"youtube.com" || dom == L"youtu.be";
+    }
+
+    bool ShouldBlockYouTubeNow() const {
+        return m_youtubeAdblockEnabled && !m_core.AdblockIsSitePaused(L"youtube.com");
+    }
+
+    void SyncYouTubeAdblockFlagToPage() {
+        if (!m_webview || m_isStartPage || !IsYouTubeUrl(m_currentUrl)) return;
+        std::wstring js = std::wstring(L"window.__nanamiYtAdblockEnabled = ") +
+            (ShouldBlockYouTubeNow() ? L"true;" : L"false;");
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void ToggleYouTubeAdblock() {
+        m_youtubeAdblockEnabled = !m_youtubeAdblockEnabled;
+        SaveYouTubeAdblockEnabled(m_youtubeAdblockEnabled);
+        std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+        if (m_shield) {
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+        }
+        SyncYouTubeAdblockFlagToPage();
+        if (m_webview && !m_isStartPage && IsYouTubeUrl(m_currentUrl)) {
+            m_webview->Reload();
+        }
+    }
+
     void ToggleShieldForCurrentSite() {
         if (m_isStartPage || m_currentUrl.empty()) return;
         std::wstring host = m_core.FormatHost(m_currentUrl);
@@ -1156,7 +1253,7 @@ private:
         m_core.AdblockSetSitePaused(host, nowPaused);
         SavePausedDomainToggle(host, nowPaused);
         if (m_shield) {
-            m_shield->UpdateState(host, nowPaused, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+            m_shield->UpdateState(host, nowPaused, m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
         }
         InvalidateRailOnly();
         if (m_webview) m_webview->Reload();
@@ -1167,7 +1264,7 @@ private:
         m_updatingFilters = true;
         std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
         if (m_shield) {
-            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_blockedOnPage, m_core.AdblockRuleCount(), true);
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), true);
         }
 
         HWND targetHwnd = m_hwnd;
@@ -1182,6 +1279,7 @@ private:
 
     void InjectCosmeticCss() {
         if (!m_webview || m_isStartPage || m_currentUrl.empty()) return;
+        if (IsYouTubeUrl(m_currentUrl) && !ShouldBlockYouTubeNow()) return;
         std::wstring css = m_core.AdblockGetCosmeticCss(m_currentUrl);
         if (css.empty()) return;
 
@@ -1399,14 +1497,15 @@ private:
                     pageUrl = ExtractJsonFieldW(json, L"Referer", reqObjPos);
                 }
 
-                bool shouldBlock = (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
+                bool skipYt = !m_youtubeAdblockEnabled && IsYouTubeUrl(pageUrl);
+                bool shouldBlock = !skipYt && (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
                 if (shouldBlock) {
                     std::wstring params = L"{\"requestId\":\"" + reqId + L"\",\"errorReason\":\"BlockedByClient\"}";
                     sender->CallDevToolsProtocolMethod(L"Fetch.failRequest", params.c_str(), nullptr);
                     ++m_blockedOnPage;
                     if (m_shield && m_shield->IsVisible()) {
                         std::wstring host = m_core.FormatHost(m_currentUrl);
-                        m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                        m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
                     }
                 } else {
                     std::wstring params = L"{\"requestId\":\"" + reqId + L"\"}";
@@ -1430,6 +1529,7 @@ private:
                 ICoreWebView2*,
                 ICoreWebView2DOMContentLoadedEventArgs*
             >([this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs*) -> HRESULT {
+                SyncYouTubeAdblockFlagToPage();
                 InjectCosmeticCss();
                 InjectUserScripts(true);
                 PushAutofillAccountsForCurrentPage();
@@ -1470,6 +1570,7 @@ private:
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(pipInitScript, nullptr);
         m_webview->AddScriptToExecuteOnDocumentCreated(kNanamiAutofillInitScript, nullptr);
+        m_webview->AddScriptToExecuteOnDocumentCreated(kNanamiYouTubeAdblockScript, nullptr);
 
         // 2a-bis. Hide "Use Chrome / Watch with Chrome" across Google products and "Use Edge / Bing app" across Microsoft products
         const wchar_t* antiUpsellScript = LR"JS((() => {
@@ -1933,12 +2034,17 @@ private:
                 m_isShowingErrorPage = false;
             }
             RefreshWindowFavicon();
+            SyncYouTubeAdblockFlagToPage();
             InjectCosmeticCss();
             InjectUserScripts(true);
             PushAutofillAccountsForCurrentPage();
             if (!m_isStartPage && !m_isShowingErrorPage && !m_currentUrl.empty()) {
                 RecordHistoryVisit(m_currentTitle, m_currentUrl);
                 m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
+                std::wstring host = m_core.FormatHost(m_currentUrl);
+                if (!host.empty() && IsAutoTranslateSite(host) && !m_isTranslated) {
+                    SetPageTranslateEnabled(true);
+                }
             }
             InvalidateRailOnly();
             return S_OK;
@@ -2056,9 +2162,10 @@ private:
                     if (sep != std::wstring::npos) {
                         int batchId = _wtoi(msg.substr(3, sep - 3).c_str());
                         std::wstring payload = msg.substr(sep + 1);
+                        std::wstring targetLang = m_translateTargetLang;
                         HWND targetHwnd = m_hwnd;
-                        std::thread([targetHwnd, batchId, payload = std::move(payload)]() {
-                            std::wstring tr = TranslateTextToEnglish(payload);
+                        std::thread([targetHwnd, batchId, payload = std::move(payload), targetLang = std::move(targetLang)]() {
+                            std::wstring tr = TranslateTextToLanguage(payload, targetLang);
                             if (IsWindow(targetHwnd)) {
                                 auto* res = new TranslateBatchResult{ batchId, std::move(tr) };
                                 PostMessageW(targetHwnd, WM_APP_TRANSLATE_RESULT, 0, reinterpret_cast<LPARAM>(res));
@@ -2432,55 +2539,77 @@ private:
         SetWindowTextW(m_hwnd, m_currentTitle.empty() ? L"Nanami Browser" : m_currentTitle.c_str());
     }
 
-    void TogglePageTranslate() {
+    void SetPageTranslateEnabled(bool enable) {
         if (!m_webview || m_isStartPage) return;
-        if (m_isTranslated) {
+        std::wstring host = m_core.FormatHost(m_currentUrl);
+        if (!enable) {
             m_isTranslated = false;
             m_webview->ExecuteScript(
-                L"(() => { if (window.__nanamiOrigNodes) { for (const item of window.__nanamiOrigNodes) { item.node.nodeValue = item.orig; } window.__nanamiOrigNodes = null; } })();",
+                L"(() => {"
+                L"if (window.__nanamiTrObs) { try { window.__nanamiTrObs.disconnect(); } catch {} window.__nanamiTrObs = null; }"
+                L"if (window.__nanamiOrigNodes) { for (const item of window.__nanamiOrigNodes) { try { item.node.nodeValue = item.orig; } catch {} } window.__nanamiOrigNodes = null; }"
+                L"window.__nanamiTrSeen = null;"
+                L"})();",
                 nullptr
             );
+            if (m_translate && m_translate->IsVisible()) {
+                m_translate->UpdateState(host, false, m_translateTargetLang, !host.empty() && IsAutoTranslateSite(host));
+            }
             InvalidateRailOnly();
             return;
         }
 
         m_isTranslated = true;
+        if (m_translate && m_translate->IsVisible()) {
+            m_translate->UpdateState(host, true, m_translateTargetLang, !host.empty() && IsAutoTranslateSite(host));
+        }
         InvalidateRailOnly();
         const wchar_t* script = LR"JS((() => {
             if (!document.body || !window.chrome || !window.chrome.webview) return;
+            if (window.__nanamiTrObs) { try { window.__nanamiTrObs.disconnect(); } catch {} }
             const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','SVG']);
-            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-            const entries = [];
-            let n;
-            while ((n = walker.nextNode())) {
-                const p = n.parentElement;
-                if (!p || skip.has(p.tagName) || p.isContentEditable) continue;
-                const val = n.nodeValue || '';
-                const trimmed = val.trim();
-                if (trimmed.length < 2) continue;
-                entries.push({ node: n, orig: val });
-                if (entries.length >= 600) break;
-            }
-            window.__nanamiOrigNodes = entries;
+            const seen = new WeakSet();
+            window.__nanamiTrSeen = seen;
+            window.__nanamiOrigNodes = [];
             window.__nanamiBatches = [];
-            let batch = [];
-            let chars = 0;
-            const flush = () => {
-                if (!batch.length) return;
-                const idx = window.__nanamiBatches.length;
-                window.__nanamiBatches.push(batch);
-                const payload = batch.map(e => e.orig.replace(/\n+/g, ' ').trim()).join('\n|||\n');
-                window.chrome.webview.postMessage('TR:' + idx + ':' + payload);
-                batch = [];
-                chars = 0;
+
+            const queueNodes = (root) => {
+                if (!root) return;
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                const entries = [];
+                let n;
+                while ((n = walker.nextNode())) {
+                    if (seen.has(n)) continue;
+                    const p = n.parentElement;
+                    if (!p || skip.has(p.tagName) || p.isContentEditable) continue;
+                    const val = n.nodeValue || '';
+                    if (val.trim().length < 2) continue;
+                    seen.add(n);
+                    const rec = { node: n, orig: val };
+                    window.__nanamiOrigNodes.push(rec);
+                    entries.push(rec);
+                    if (entries.length >= 600) break;
+                }
+                let batch = [];
+                let chars = 0;
+                const flush = () => {
+                    if (!batch.length) return;
+                    const idx = window.__nanamiBatches.length;
+                    window.__nanamiBatches.push(batch);
+                    const payload = batch.map(e => e.orig.replace(/\n+/g, ' ').trim()).join('\n|||\n');
+                    window.chrome.webview.postMessage('TR:' + idx + ':' + payload);
+                    batch = [];
+                    chars = 0;
+                };
+                for (const e of entries) {
+                    const len = e.orig.length;
+                    if (batch.length >= 20 || (chars + len > 900 && batch.length > 0)) flush();
+                    batch.push(e);
+                    chars += len + 6;
+                }
+                flush();
             };
-            for (const e of entries) {
-                const len = e.orig.length;
-                if (batch.length >= 20 || (chars + len > 900 && batch.length > 0)) flush();
-                batch.push(e);
-                chars += len + 6;
-            }
-            flush();
+
             window.__nanamiApplyTr = (idx, text) => {
                 const list = window.__nanamiBatches && window.__nanamiBatches[idx];
                 if (!list || !text) return;
@@ -2489,6 +2618,20 @@ private:
                     if (parts[i] && parts[i].trim()) list[i].node.nodeValue = parts[i];
                 }
             };
+
+            queueNodes(document.body);
+            let pendingTimer = null;
+            const obs = new MutationObserver(() => {
+                if (pendingTimer) clearTimeout(pendingTimer);
+                pendingTimer = setTimeout(() => {
+                    pendingTimer = null;
+                    if (window.__nanamiOrigNodes && window.__nanamiOrigNodes.length < 2500) {
+                        queueNodes(document.body);
+                    }
+                }, 450);
+            });
+            obs.observe(document.body, { childList: true, subtree: true });
+            window.__nanamiTrObs = obs;
         })();)JS";
         m_webview->ExecuteScript(script, nullptr);
     }
@@ -2548,9 +2691,10 @@ private:
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
         int railW = RailWidth();
-        int webLeft = railW > 0 ? (railW + 1) : 0;
         if (m_controller) {
-            RECT bounds{ webLeft, 0, rc.right, rc.bottom };
+            RECT bounds = m_sidebarOnRight
+                ? RECT{ 0, 0, railW > 0 ? (rc.right - railW - 1) : rc.right, rc.bottom }
+                : RECT{ railW > 0 ? (railW + 1) : 0, 0, rc.right, rc.bottom };
             m_controller->put_Bounds(bounds);
         }
         ComputeRailLayout(rc.bottom - rc.top);
@@ -2560,7 +2704,9 @@ private:
             ti.cbSize = sizeof(ti);
             ti.hwnd = m_hwnd;
             ti.uId = 1;
-            ti.rect = { 0, 0, railW, rc.bottom };
+            ti.rect = m_sidebarOnRight
+                ? RECT{ rc.right - railW, 0, rc.right, rc.bottom }
+                : RECT{ 0, 0, railW, rc.bottom };
             SendMessageW(m_tooltip, TTM_NEWTOOLRECTW, 0, reinterpret_cast<LPARAM>(&ti));
         }
     }
@@ -2569,7 +2715,10 @@ private:
         if (!m_hwnd || m_hideRail) return;
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
-        RECT railRect{ 0, 0, RailWidth() + 1, rc.bottom };
+        int stripW = RailWidth() + 1;
+        RECT railRect = m_sidebarOnRight
+            ? RECT{ rc.right - stripW, 0, rc.right, rc.bottom }
+            : RECT{ 0, 0, stripW, rc.bottom };
         InvalidateRect(m_hwnd, &railRect, FALSE);
     }
 
@@ -2616,7 +2765,7 @@ private:
         m_railItems.push_back({
             RailAction::Translate,
             L"\uE8C1",
-            m_isTranslated ? L"Show original page" : L"Translate page to English",
+            L"Translate",
             { padX, trY, padX + btnSize, trY + btnSize }
         });
         int scrY = trY + btnSize + gap;
@@ -2657,8 +2806,15 @@ private:
     }
 
     RailAction HitTestRail(int x, int y) const {
+        int lx = x;
+        if (m_sidebarOnRight && m_hwnd) {
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            int stripW = RailWidth() + 1;
+            lx = x - (rc.right - stripW) - 1;
+        }
         for (const auto& item : m_railItems) {
-            if (x >= item.rect.left && x <= item.rect.right && y >= item.rect.top && y <= item.rect.bottom) {
+            if (lx >= item.rect.left && lx <= item.rect.right && y >= item.rect.top && y <= item.rect.bottom) {
                 return item.action;
             }
         }
@@ -2694,9 +2850,16 @@ private:
                 }
                 break;
             }
-            case RailAction::Translate:
-                TogglePageTranslate();
+            case RailAction::Translate: {
+                bool toggleOff = m_translate && (m_translate->IsVisible() || m_translate->WasJustHidden());
+                HideAllOverlays();
+                if (!toggleOff && m_translate) {
+                    std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+                    bool autoSite = !host.empty() && IsAutoTranslateSite(host);
+                    m_translate->Show(RailWidth(), host, m_isTranslated, m_translateTargetLang, autoSite);
+                }
                 break;
+            }
             case RailAction::Scripts: {
                 bool toggleOff = m_scripts && (m_scripts->IsVisible() || m_scripts->WasJustHidden());
                 HideAllOverlays();
@@ -2721,7 +2884,7 @@ private:
                 if (!toggleOff && m_shield) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
                     bool paused = !host.empty() && m_core.AdblockIsSitePaused(host);
-                    m_shield->Show(RailWidth(), host, paused, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                    m_shield->Show(RailWidth(), host, paused, m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
                 }
                 break;
             }
@@ -2743,6 +2906,7 @@ private:
                         GetBrowserPresetName(m_browserPresetIndex),
                         m_mobileSiteMode,
                         m_agentBridgeEnabled,
+                        m_sidebarOnRight,
                         GetInstalledBuildLabel()
                     );
                 }
@@ -2779,10 +2943,11 @@ private:
             EnsureRailBuffer(hdc, stripW, h);
 
             HDC mem = m_railBufferDc;
-            RECT bgRc{ 0, 0, railW, h };
+            int offX = m_sidebarOnRight ? 1 : 0;
+            RECT bgRc{ offX, 0, offX + railW, h };
             FillRect(mem, &bgRc, m_railBgBrush);
 
-            RECT divRc{ railW, 0, railW + 1, h };
+            RECT divRc = m_sidebarOnRight ? RECT{ 0, 0, 1, h } : RECT{ railW, 0, railW + 1, h };
             FillRect(mem, &divRc, m_divBrush);
 
             SetBkMode(mem, TRANSPARENT);
@@ -2794,6 +2959,8 @@ private:
 
             int corner = Scale(7);
             for (const auto& item : m_railItems) {
+                RECT r = item.rect;
+                OffsetRect(&r, offX, 0);
                 bool hovered = (item.action == m_hoveredAction);
                 bool enabled = true;
                 if (item.action == RailAction::Back) enabled = m_canGoBack;
@@ -2802,13 +2969,13 @@ private:
                 if (item.action == RailAction::Brand) {
                     if (hovered) {
                         HGDIOBJ oldBr = SelectObject(mem, m_hoverBrush);
-                        RoundRect(mem, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, corner, corner);
+                        RoundRect(mem, r.left, r.top, r.right, r.bottom, corner, corner);
                         SelectObject(mem, oldBr);
                     }
                     if (m_brandIcon) {
                         int iconSz = Scale(26);
-                        int ix = item.rect.left + ((item.rect.right - item.rect.left) - iconSz) / 2;
-                        int iy = item.rect.top + ((item.rect.bottom - item.rect.top) - iconSz) / 2;
+                        int ix = r.left + ((r.right - r.left) - iconSz) / 2;
+                        int iy = r.top + ((r.bottom - r.top) - iconSz) / 2;
                         DrawIconEx(mem, ix, iy, m_brandIcon, iconSz, iconSz, 0, nullptr, DI_NORMAL);
                     }
                     continue;
@@ -2817,11 +2984,11 @@ private:
                 bool isAddress = (item.action == RailAction::Address);
                 if (isAddress) {
                     HGDIOBJ oldBr = SelectObject(mem, hovered ? m_accentHoverBrush : m_accentBrush);
-                    RoundRect(mem, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, corner, corner);
+                    RoundRect(mem, r.left, r.top, r.right, r.bottom, corner, corner);
                     SelectObject(mem, oldBr);
                 } else if (hovered && enabled) {
                     HGDIOBJ oldBr = SelectObject(mem, m_hoverBrush);
-                    RoundRect(mem, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, corner, corner);
+                    RoundRect(mem, r.left, r.top, r.right, r.bottom, corner, corner);
                     SelectObject(mem, oldBr);
                 }
 
@@ -2841,18 +3008,21 @@ private:
                 }
 
                 SetTextColor(mem, fg);
-                RECT textRc = item.rect;
+                RECT textRc = r;
                 DrawTextW(mem, item.glyph, 1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
 
             SelectObject(mem, oldFont);
             SelectObject(mem, oldPen);
 
-            BitBlt(hdc, 0, 0, stripW, h, mem, 0, 0, SRCCOPY);
+            int dstX = m_sidebarOnRight ? (w - stripW) : 0;
+            BitBlt(hdc, dstX, 0, stripW, h, mem, 0, 0, SRCCOPY);
         }
 
         if (!m_controller) {
-            RECT webRc{ railW > 0 ? railW + 1 : 0, 0, w, h };
+            RECT webRc = m_sidebarOnRight
+                ? RECT{ 0, 0, railW > 0 ? (w - railW - 1) : w, h }
+                : RECT{ railW > 0 ? railW + 1 : 0, 0, w, h };
             FillRect(hdc, &webRc, m_blackBrush);
         }
     }
@@ -2882,6 +3052,7 @@ private:
                 if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
                 if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
                 if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
+                if (m_translate && m_translate->IsVisible()) m_translate->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 InvalidateRailOnly();
                 return 0;
@@ -2894,6 +3065,7 @@ private:
                 if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
                 if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
                 if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
+                if (m_translate && m_translate->IsVisible()) m_translate->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 return 0;
 
@@ -3023,7 +3195,7 @@ private:
                 m_updatingFilters = false;
                 if (m_shield && m_shield->IsVisible()) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
-                    m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_blockedOnPage, m_core.AdblockRuleCount(), false);
+                    m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), false);
                 }
                 return 0;
             }
@@ -3200,6 +3372,7 @@ private:
     std::unique_ptr<ScriptsPanel> m_scripts;
     std::unique_ptr<DownloadManager> m_downloadManager;
     std::unique_ptr<DownloadsPanel> m_downloads;
+    std::unique_ptr<TranslatePanel> m_translate;
     std::unique_ptr<PromptCard> m_prompt;
     std::unique_ptr<ContextMenuPopup> m_contextMenu;
     std::unique_ptr<AgentBridge> m_agentBridge;
@@ -3227,6 +3400,9 @@ private:
     bool m_agentBridgeEnabled = true;
     bool m_updatingFilters = false;
     bool m_isTranslated = false;
+    bool m_youtubeAdblockEnabled = true;
+    bool m_sidebarOnRight = false;
+    std::wstring m_translateTargetLang = L"en";
     bool m_isShowingErrorPage = false;
     bool m_isStartPage = true;
     bool m_isLoading = false;

@@ -1,11 +1,14 @@
 package io.maru.nanamibrowser.ui
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -16,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.view.MotionEvent
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.webkit.CookieManager
@@ -51,7 +55,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -68,6 +74,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Public
@@ -76,6 +83,10 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Translate
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -125,6 +136,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.UUID
 import kotlin.math.hypot
@@ -1123,7 +1135,199 @@ private suspend fun fetchBingSuggestionsMobile(query: String, maxCount: Int = 4)
         }.getOrElse { emptyList() }
     }
 
-private enum class ActiveDrawer { None, Downloads, Passwords, Scripts, Shield, History, Settings }
+private enum class ActiveDrawer { None, Downloads, Translate, Passwords, Scripts, Shield, History, Settings }
+
+private val ANDROID_TRANSLATE_LANGS = listOf(
+    "en" to "English",
+    "tl" to "Filipino (Tagalog)",
+    "ja" to "Japanese",
+    "ko" to "Korean",
+    "zh-CN" to "Chinese (Simplified)",
+    "es" to "Spanish",
+    "fr" to "French",
+    "de" to "German",
+    "id" to "Indonesian",
+    "vi" to "Vietnamese"
+)
+
+private fun findActivity(context: Context): Activity? {
+    var cur: Context? = context
+    while (cur is ContextWrapper) {
+        if (cur is Activity) return cur
+        cur = cur.baseContext
+    }
+    return null
+}
+
+/** Keeps video/audio playing smoothly when switching apps or opening another Nanami Browser window. */
+private class BackgroundPlayWebView(context: Context) : WebView(context) {
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(if (visibility == View.GONE || visibility == View.INVISIBLE) View.VISIBLE else visibility)
+    }
+}
+
+private const val ANDROID_BG_MEDIA_JS = """
+(() => {
+  if (window.__nanamiBgMediaGuard) return;
+  window.__nanamiBgMediaGuard = true;
+  try {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    Object.defineProperty(document, 'webkitVisibilityState', { configurable: true, get: () => 'visible' });
+  } catch {}
+  const stopVis = (e) => { e.stopImmediatePropagation(); };
+  window.addEventListener('visibilitychange', stopVis, true);
+  document.addEventListener('visibilitychange', stopVis, true);
+  document.addEventListener('webkitvisibilitychange', stopVis, true);
+})();
+"""
+
+private const val ANDROID_YT_ADBLOCK_JS = """
+(() => {
+  if (window.__nanamiYtAdblockInit) return;
+  const host = (location.hostname || '').toLowerCase();
+  if (!/(^|\.)youtube\.com$/.test(host)) return;
+  window.__nanamiYtAdblockInit = true;
+  if (typeof window.__nanamiYtAdblockEnabled === 'undefined') window.__nanamiYtAdblockEnabled = true;
+  const prune = (obj) => {
+    if (!window.__nanamiYtAdblockEnabled || !obj || typeof obj !== 'object') return obj;
+    try {
+      if (Array.isArray(obj.adPlacements)) obj.adPlacements = [];
+      if (Array.isArray(obj.playerAds)) obj.playerAds = [];
+      if (Array.isArray(obj.adSlots)) obj.adSlots = [];
+      if (obj.adBreakHeartbeatParams) delete obj.adBreakHeartbeatParams;
+      if (obj.playerResponse && typeof obj.playerResponse === 'object') prune(obj.playerResponse);
+    } catch {}
+    return obj;
+  };
+  const origParse = JSON.parse;
+  JSON.parse = function(...args) {
+    const r = origParse.apply(this, args);
+    return window.__nanamiYtAdblockEnabled ? prune(r) : r;
+  };
+  const origJson = Response.prototype.json;
+  Response.prototype.json = function(...args) {
+    return origJson.apply(this, args).then(d => window.__nanamiYtAdblockEnabled ? prune(d) : d);
+  };
+  let _init = window.ytInitialPlayerResponse;
+  if (_init) prune(_init);
+  try {
+    Object.defineProperty(window, 'ytInitialPlayerResponse', {
+      configurable: true,
+      get() { return _init; },
+      set(v) { _init = window.__nanamiYtAdblockEnabled ? prune(v) : v; }
+    });
+  } catch {}
+  setInterval(() => {
+    if (!window.__nanamiYtAdblockEnabled) return;
+    try {
+      const p = document.querySelector('.html5-video-player');
+      if (p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'))) {
+        const v = p.querySelector('video');
+        if (v) {
+          v.muted = true;
+          if (isFinite(v.duration) && v.duration > 0) v.currentTime = v.duration;
+          else v.playbackRate = 16;
+        }
+        const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-ad-overlay-close-button');
+        if (skip) skip.click();
+      }
+    } catch {}
+  }, 350);
+})();
+"""
+
+private fun isYouTubeUrlMobile(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val dom = extractRegistrableDomain(url)
+    return dom == "youtube.com" || dom == "youtu.be"
+}
+
+private fun extractSearchQueryFromUrlMobile(url: String): String {
+    if (url.isBlank()) return ""
+    val qIdx = url.indexOf('?')
+    if (qIdx < 0) return ""
+    val low = url.lowercase()
+    val host = NanamiCore.formatHost(url).lowercase().removePrefix("www.").removePrefix("m.")
+    val isBing = (host == "bing.com" || host.endsWith(".bing.com")) && low.contains("/search")
+    val isGoogle = host.contains("google.") && low.contains("/search")
+    val isDdg = host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
+    val isYahoo = host == "search.yahoo.com"
+    if (!isBing && !isGoogle && !isDdg && !isYahoo) return ""
+    val key = if (isYahoo) "p=" else "q="
+    val qs = url.substring(qIdx + 1).substringBefore('#')
+    for (pair in qs.split('&')) {
+        if (pair.startsWith(key)) {
+            return runCatching { URLDecoder.decode(pair.removePrefix(key), "UTF-8") }.getOrDefault("")
+        }
+    }
+    return ""
+}
+
+private fun findBestDomainAutocompleteMobile(typed: String, historyEntries: List<Pair<String, String>>): String {
+    val q = typed.trim().lowercase()
+    if (q.length < 2 || q.startsWith(":") || q.startsWith("!") || q.contains(' ') || q.contains('/') || q.contains(':')) return ""
+    fun hostOf(u: String): String = NanamiCore.formatHost(u).lowercase().removePrefix("www.").removePrefix("m.")
+    for ((_, u) in historyEntries) {
+        val h = hostOf(u)
+        if (h.contains('.') && h.startsWith(q) && h.length > q.length) return h
+    }
+    val popular = listOf(
+        "youtube.com", "github.com", "reddit.com", "discord.com", "twitch.tv",
+        "pixiv.net", "wikipedia.org", "gmail.com", "netflix.com", "spotify.com",
+        "bilibili.com", "facebook.com", "instagram.com", "twitter.com", "amazon.com",
+        "chatgpt.com", "claude.ai", "bing.com", "google.com"
+    )
+    for (pop in popular) {
+        if (pop.substringBefore('.') == q) return pop
+    }
+    return ""
+}
+
+private suspend fun translateTextMobile(text: String, targetLang: String): String = withContext(Dispatchers.IO) {
+    if (text.isBlank()) return@withContext ""
+    runCatching {
+        val enc = URLEncoder.encode(text, "UTF-8")
+        val tl = targetLang.ifBlank { "en" }
+        val conn = (URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t&q=$enc").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 6000
+            readTimeout = 10000
+            setRequestProperty("User-Agent", "NanamiBrowser/Rotator")
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+        val root = JSONArray(body)
+        val segs = root.optJSONArray(0) ?: return@runCatching text
+        buildString {
+            for (i in 0 until segs.length()) {
+                val seg = segs.optJSONArray(i)
+                val part = seg?.optString(0).orEmpty()
+                append(part)
+            }
+        }.ifBlank { text }
+    }.getOrDefault(text)
+}
+
+private fun openUrlInNativeApp(context: Context, rawUrl: String): Boolean {
+    if (rawUrl.isBlank()) return false
+    return runCatching {
+        val intent = if (rawUrl.startsWith("intent://", ignoreCase = true)) {
+            Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
+                }
+            }
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
 
 private fun escapeHtml(s: String): String =
     s.replace("&", "&amp;")
@@ -1244,6 +1448,13 @@ fun NanamiBrowserScreen(
     var browserPresetIdx by remember { mutableIntStateOf(prefs.getInt("browser_preset_idx", 0).coerceIn(0, BROWSER_PRESETS.lastIndex)) }
     var desktopSiteMode by remember { mutableStateOf(false) }
     var lanSyncEnabled by remember { mutableStateOf(prefs.getBoolean("lan_sync_enabled", true)) }
+    var youtubeAdblockEnabled by remember { mutableStateOf(prefs.getBoolean("youtube_adblock_enabled", true)) }
+    var sidebarOnRight by remember { mutableStateOf(prefs.getBoolean("sidebar_on_right", false)) }
+    var translateTargetLang by remember { mutableStateOf(prefs.getString("translate_target_lang", "en").orEmpty().ifBlank { "en" }) }
+    var isPageTranslated by remember { mutableStateOf(false) }
+    var autoTranslateSites by remember { mutableStateOf(prefs.getStringSet("auto_translate_sites", emptySet())?.toSet() ?: emptySet()) }
+    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var stableStatus by remember { mutableStateOf("Install latest stable release") }
     var pendingStableUrl by remember { mutableStateOf<String?>(null) }
     var rotatorStatus by remember { mutableStateOf(BuildConfig.BUILD_LABEL) }
@@ -1435,8 +1646,91 @@ fun NanamiBrowserScreen(
         }
     }
 
-    BackHandler(enabled = editingPassword != null || editingScript != null || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
+    fun setPageTranslateEnabled(enable: Boolean) {
+        val wv = webViewRef ?: return
+        if (isStartPage) return
+        if (!enable) {
+            isPageTranslated = false
+            wv.evaluateJavascript(
+                "(() => { if (window.__nanamiTrObs) { try { window.__nanamiTrObs.disconnect(); } catch {} window.__nanamiTrObs = null; } if (window.__nanamiOrigNodes) { for (const item of window.__nanamiOrigNodes) { try { item.node.nodeValue = item.orig; } catch {} } window.__nanamiOrigNodes = null; } })();",
+                null
+            )
+            return
+        }
+        isPageTranslated = true
+        val js = """(() => {
+            if (!document.body || !window.NanamiTranslate) return;
+            if (window.__nanamiTrObs) { try { window.__nanamiTrObs.disconnect(); } catch {} }
+            const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','SVG']);
+            const seen = new WeakSet();
+            window.__nanamiOrigNodes = [];
+            window.__nanamiBatches = [];
+            const queueNodes = (root) => {
+                if (!root) return;
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                const entries = [];
+                let n;
+                while ((n = walker.nextNode())) {
+                    if (seen.has(n)) continue;
+                    const p = n.parentElement;
+                    if (!p || skip.has(p.tagName) || p.isContentEditable) continue;
+                    const val = n.nodeValue || '';
+                    if (val.trim().length < 2) continue;
+                    seen.add(n);
+                    const rec = { node: n, orig: val };
+                    window.__nanamiOrigNodes.push(rec);
+                    entries.push(rec);
+                    if (entries.length >= 500) break;
+                }
+                let batch = [], chars = 0;
+                const flush = () => {
+                    if (!batch.length) return;
+                    const idx = window.__nanamiBatches.length;
+                    window.__nanamiBatches.push(batch);
+                    const payload = batch.map(e => e.orig.replace(/\n+/g, ' ').trim()).join('\n|||\n');
+                    window.NanamiTranslate.translateBatch(idx, payload);
+                    batch = []; chars = 0;
+                };
+                for (const e of entries) {
+                    if (batch.length >= 20 || (chars + e.orig.length > 900 && batch.length > 0)) flush();
+                    batch.push(e); chars += e.orig.length + 6;
+                }
+                flush();
+            };
+            window.__nanamiApplyTr = (idx, text) => {
+                const list = window.__nanamiBatches && window.__nanamiBatches[idx];
+                if (!list || !text) return;
+                const parts = text.split(/\s*\|\|\|\s*/);
+                for (let i = 0; i < list.length && i < parts.length; i++) {
+                    if (parts[i] && parts[i].trim()) list[i].node.nodeValue = parts[i];
+                }
+            };
+            queueNodes(document.body);
+            let t = null;
+            const obs = new MutationObserver(() => {
+                if (t) clearTimeout(t);
+                t = setTimeout(() => { t = null; if (window.__nanamiOrigNodes && window.__nanamiOrigNodes.length < 2000) queueNodes(document.body); }, 450);
+            });
+            obs.observe(document.body, { childList: true, subtree: true });
+            window.__nanamiTrObs = obs;
+        })();"""
+        wv.evaluateJavascript(js, null)
+    }
+
+    fun exitFullscreenCustomView() {
+        val cb = customFullscreenCallback
+        customFullscreenView = null
+        customFullscreenCallback = null
+        cb?.onCustomViewHidden()
+        findActivity(context)?.let { act ->
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            WindowCompat.getInsetsController(act.window, act.window.decorView).show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    BackHandler(enabled = customFullscreenView != null || editingPassword != null || editingScript != null || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
         when {
+            customFullscreenView != null -> exitFullscreenCustomView()
             editingPassword != null -> editingPassword = null
             editingScript != null -> editingScript = null
             spotlightVisible -> spotlightVisible = false
@@ -1451,15 +1745,17 @@ fun NanamiBrowserScreen(
             .fillMaxSize()
             .background(Color.Black)
             .systemBarsPadding()
+            .imePadding()
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            // Tablet mode: persistent slim left sidebar mirroring Windows desktop
-            if (isTablet) {
+            // Tablet mode: persistent slim sidebar (left by default, or right when toggled in Settings)
+            if (isTablet && !sidebarOnRight) {
                 NanamiNavigationRail(
                     canGoBack = canGoBack,
                     canGoForward = canGoForward,
                     isLoading = isLoading,
                     hasActiveDownloads = hasActiveDownloads,
+                    isTranslated = isPageTranslated,
                     hasRunningScripts = runningScriptsCount > 0,
                     onBrandClick = {
                         activeDrawer = ActiveDrawer.None
@@ -1504,7 +1800,7 @@ fun NanamiBrowserScreen(
                                 }
                             }
                         )
-                        val wv = WebView(ctx).apply {
+                        val wv = BackgroundPlayWebView(ctx).apply {
                             setBackgroundColor(android.graphics.Color.BLACK)
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -1565,6 +1861,26 @@ fun NanamiBrowserScreen(
                                 "NanamiAutofill"
                             )
 
+                            addJavascriptInterface(
+                                object {
+                                    @JavascriptInterface
+                                    fun translateBatch(batchId: Int, payload: String?) {
+                                        val text = payload.orEmpty()
+                                        if (text.isBlank()) return
+                                        val lang = translateTargetLang
+                                        scope.launch {
+                                            val tr = translateTextMobile(text, lang)
+                                            if (isPageTranslated && tr.isNotBlank()) {
+                                                mainHandler.post {
+                                                    evaluateJavascript("if (window.__nanamiApplyTr) window.__nanamiApplyTr($batchId, '${escapeJs(tr)}');", null)
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "NanamiTranslate"
+                            )
+
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(
                                     view: WebView?,
@@ -1572,6 +1888,7 @@ fun NanamiBrowserScreen(
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString() ?: return null
                                     if (request.isForMainFrame) return null
+                                    if (!youtubeAdblockEnabled && isYouTubeUrlMobile(currentUrl)) return null
                                     if (NanamiCore.adblockShouldBlock(reqUrl, currentUrl, 0)) {
                                         blockedOnPage += 1
                                         return WebResourceResponse("text/plain", "utf-8", BlockedAbortStream())
@@ -1581,12 +1898,30 @@ fun NanamiBrowserScreen(
 
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                     val uri = request?.url ?: return false
+                                    val rawUrl = uri.toString()
                                     val scheme = uri.scheme?.lowercase().orEmpty()
                                     if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob") {
                                         return false
                                     }
+                                    if (scheme == "intent") {
+                                        val parsed = runCatching { Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME) }.getOrNull()
+                                        if (parsed != null) {
+                                            parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            val launched = runCatching {
+                                                ctx.startActivity(parsed)
+                                                true
+                                            }.getOrDefault(false)
+                                            if (!launched) {
+                                                val fallback = parsed.getStringExtra("browser_fallback_url")
+                                                if (!fallback.isNullOrBlank()) {
+                                                    view?.loadUrl(fallback)
+                                                }
+                                            }
+                                        }
+                                        return true
+                                    }
                                     runCatching {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                     }
                                     return true
                                 }
@@ -1594,6 +1929,7 @@ fun NanamiBrowserScreen(
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                     isLoading = true
                                     blockedOnPage = 0
+                                    isPageTranslated = false
                                     if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:") && !url.startsWith("file:///android_asset/")) {
                                         currentUrl = url
                                         isStartPage = false
@@ -1601,6 +1937,14 @@ fun NanamiBrowserScreen(
                                     }
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
+                                    if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                        view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
+                                        if (isYouTubeUrlMobile(url)) {
+                                            val ytOn = youtubeAdblockEnabled && !NanamiCore.adblockIsSitePaused("youtube.com")
+                                            view?.evaluateJavascript("window.__nanamiYtAdblockEnabled = $ytOn;", null)
+                                            view?.evaluateJavascript(ANDROID_YT_ADBLOCK_JS, null)
+                                        }
+                                    }
                                 }
 
                                 override fun onReceivedError(
@@ -1683,7 +2027,10 @@ fun NanamiBrowserScreen(
                                         return
                                     }
                                     if (!isShowingErrorPage) {
-                                        injectCosmeticCssAndroid(view, url)
+                                        view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
+                                        if (!isYouTubeUrlMobile(url) || youtubeAdblockEnabled) {
+                                            injectCosmeticCssAndroid(view, url)
+                                        }
                                         injectBingAppUpsellBlocker(view, url)
                                     }
                                 }
@@ -1707,10 +2054,22 @@ fun NanamiBrowserScreen(
                                         onTitleChanged(title)
                                         historyList = recordPersistentHistoryVisit(context, title, url)
                                         NanamiCore.syncAnnounce(url, title)
-                                        injectCosmeticCssAndroid(view, url)
+                                        view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
+                                        if (isYouTubeUrlMobile(url)) {
+                                            val ytOn = youtubeAdblockEnabled && !NanamiCore.adblockIsSitePaused("youtube.com")
+                                            view?.evaluateJavascript("window.__nanamiYtAdblockEnabled = $ytOn;", null)
+                                            view?.evaluateJavascript(ANDROID_YT_ADBLOCK_JS, null)
+                                        }
+                                        if (!isYouTubeUrlMobile(url) || youtubeAdblockEnabled) {
+                                            injectCosmeticCssAndroid(view, url)
+                                        }
                                         injectBingAppUpsellBlocker(view, url)
                                         injectScriptsIntoWebView(view, url, userScripts)
                                         pushAutofillForPage(view, url, savedPasswords)
+                                        val host = NanamiCore.formatHost(url).lowercase()
+                                        if (host in autoTranslateSites && !isPageTranslated) {
+                                            setPageTranslateEnabled(true)
+                                        }
                                     }
                                 }
                             }
@@ -1749,6 +2108,22 @@ fun NanamiBrowserScreen(
                                     if (!href.isNullOrBlank()) onOpenNewWindow(href)
                                     return false
                                 }
+
+                                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                    if (view == null) return
+                                    customFullscreenView = view
+                                    customFullscreenCallback = callback
+                                    findActivity(ctx)?.let { act ->
+                                        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                        val ctrl = WindowCompat.getInsetsController(act.window, act.window.decorView)
+                                        ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                        ctrl.hide(WindowInsetsCompat.Type.systemBars())
+                                    }
+                                }
+
+                                override fun onHideCustomView() {
+                                    exitFullscreenCustomView()
+                                }
                             }
 
                             webViewRef = this
@@ -1775,6 +2150,37 @@ fun NanamiBrowserScreen(
                     }
                 )
             }
+            if (isTablet && sidebarOnRight) {
+                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(RailDivider))
+                NanamiNavigationRail(
+                    canGoBack = canGoBack,
+                    canGoForward = canGoForward,
+                    isLoading = isLoading,
+                    hasActiveDownloads = hasActiveDownloads,
+                    isTranslated = isPageTranslated,
+                    hasRunningScripts = runningScriptsCount > 0,
+                    onBrandClick = {
+                        activeDrawer = ActiveDrawer.None
+                        loadStartPage(webViewRef)
+                    },
+                    onOpenSpotlight = {
+                        activeDrawer = ActiveDrawer.None
+                        spotlightVisible = true
+                    },
+                    onBack = { webViewRef?.goBack() },
+                    onForward = { webViewRef?.goForward() },
+                    onReloadOrStop = {
+                        if (isLoading) webViewRef?.stopLoading()
+                        else if (isShowingErrorPage && lastFailedUrl.isNotBlank()) navigate(lastFailedUrl)
+                        else if (isStartPage) loadStartPage(webViewRef)
+                        else webViewRef?.reload()
+                    },
+                    onToggleDrawer = { d ->
+                        spotlightVisible = false
+                        activeDrawer = if (activeDrawer == d) ActiveDrawer.None else d
+                    }
+                )
+            }
         }
 
         // Phone overlay: sleek Samsung One UI icon grid opens on two-finger tap
@@ -1790,8 +2196,10 @@ fun NanamiBrowserScreen(
                     canGoForward = canGoForward,
                     isLoading = isLoading,
                     desktopSiteMode = desktopSiteMode,
+                    isTranslated = isPageTranslated,
                     hasActiveDownloads = hasActiveDownloads,
                     hasRunningScripts = runningScriptsCount > 0,
+                    canOpenInApp = !isStartPage && currentUrl.startsWith("http"),
                     onDismiss = { mobileRailOpen = false },
                     onHome = {
                         mobileRailOpen = false
@@ -1820,6 +2228,12 @@ fun NanamiBrowserScreen(
                         mobileRailOpen = false
                         desktopSiteMode = !desktopSiteMode
                         applyEffectiveUserAgent(reloadPage = true)
+                    },
+                    onOpenInApp = {
+                        mobileRailOpen = false
+                        if (!openUrlInNativeApp(context, currentUrl)) {
+                            Toast.makeText(context, "No native app found for this link", Toast.LENGTH_SHORT).show()
+                        }
                     },
                     onNewWindow = {
                         mobileRailOpen = false
@@ -1856,7 +2270,7 @@ fun NanamiBrowserScreen(
                     NanamiDownloadManager.refreshPresence(context)
                 }
             }
-            SlideoutShell(railOffset, "Downloads", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+            SlideoutShell(railOffset, sidebarOnRight, "Downloads", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (downloadsList.isEmpty()) {
@@ -1893,6 +2307,98 @@ fun NanamiBrowserScreen(
             }
         }
 
+        // Samsung One UI Translate drawer (target language picker + Always translate site)
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Translate, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+            val host = if (isStartPage) "" else NanamiCore.formatHost(currentUrl).lowercase()
+            val autoOn = host.isNotEmpty() && host in autoTranslateSites
+            val langName = ANDROID_TRANSLATE_LANGS.firstOrNull { it.first == translateTargetLang }?.second ?: "English"
+
+            SlideoutShell(railOffset, sidebarOnRight, "Translate", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (isPageTranslated) MasterOnBg else CardBg)
+                                .clickable(enabled = host.isNotEmpty()) { setPageTranslateEnabled(!isPageTranslated) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(if (isPageTranslated) "Translated" else "Translate page", color = if (isPageTranslated) OneUiBlue else TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (host.isEmpty()) "Open a site to translate" else if (isPageTranslated) "Showing in $langName" else "Auto-detect to $langName",
+                                    color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OneUiSwitch(checked = isPageTranslated, onCheckedChange = { if (host.isNotEmpty()) setPageTranslateEnabled(it) })
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(CardBg)
+                                .clickable(enabled = host.isNotEmpty()) {
+                                    val next = if (autoOn) autoTranslateSites - host else autoTranslateSites + host
+                                    autoTranslateSites = next
+                                    prefs.edit().putStringSet("auto_translate_sites", next).apply()
+                                    if (!autoOn && !isPageTranslated) setPageTranslateEnabled(true)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Always translate site", color = if (host.isEmpty()) TextMuted else TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(host.ifEmpty { "No active site" }, color = if (autoOn) OneUiBlue else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OneUiSwitch(checked = autoOn, onCheckedChange = { want ->
+                                if (host.isNotEmpty()) {
+                                    val next = if (want) autoTranslateSites + host else autoTranslateSites - host
+                                    autoTranslateSites = next
+                                    prefs.edit().putStringSet("auto_translate_sites", next).apply()
+                                    if (want && !isPageTranslated) setPageTranslateEnabled(true)
+                                }
+                            })
+                        }
+                    }
+
+                    item {
+                        Text("Translate into", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
+                    }
+
+                    items(ANDROID_TRANSLATE_LANGS, key = { it.first }) { (code, name) ->
+                        val sel = code == translateTargetLang
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) MasterOnBg else CardBg)
+                                .clickable {
+                                    translateTargetLang = code
+                                    prefs.edit().putString("translate_target_lang", code).apply()
+                                    if (host.isNotEmpty()) {
+                                        if (isPageTranslated) setPageTranslateEnabled(false)
+                                        setPageTranslateEnabled(true)
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(name, color = if (sel) OneUiBlue else TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            if (sel) Text("✓", color = OneUiBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         // Password Manager drawer (hidden by default behind biometric/device lock + live search + LAN device sync + CSV import)
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Passwords, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             val currentHost = if (isStartPage) "" else NanamiCore.formatHost(currentUrl).lowercase()
@@ -1913,6 +2419,7 @@ fun NanamiBrowserScreen(
 
             SlideoutShell(
                 railOffset,
+                sidebarOnRight,
                 if (passwordSyncMode) "Sync Devices" else "Password Manager",
                 onDismiss = {
                     passwordsRevealed = false
@@ -1921,7 +2428,10 @@ fun NanamiBrowserScreen(
                 }
             ) {
                 if (passwordSyncMode) {
+                    var recvCode by remember { mutableStateOf("") }
+                    var recvAddr by remember { mutableStateOf("") }
                     var shareCode by remember { mutableStateOf("") }
+                    var shareAddr by remember { mutableStateOf("") }
                     var shareCount by remember { mutableIntStateOf(0) }
                     var vaultPeers by remember { mutableStateOf<List<VaultPeer>>(emptyList()) }
                     var selectedPeer by remember { mutableStateOf<VaultPeer?>(null) }
@@ -1932,6 +2442,24 @@ fun NanamiBrowserScreen(
 
                     LaunchedEffect(passwordSyncMode) {
                         while (passwordSyncMode) {
+                            val receivedTsv = NanamiCore.vaultTakeReceived()
+                            if (!receivedTsv.isNullOrEmpty()) {
+                                val (merged, added, skipped) = mergeMissingPasswordsFromTsv(context, savedPasswords, receivedTsv)
+                                savedPasswords = merged
+                                if (added > 0) pushAutofillForPage(webViewRef, currentUrl, merged)
+                                recvCode = ""
+                                recvAddr = ""
+                                syncError = false
+                                syncStatus = if (added > 0) {
+                                    "Received & added $added missing login(s)" + if (skipped > 0) " ($skipped already saved)" else ""
+                                } else {
+                                    "All $skipped login(s) from PC are already saved here."
+                                }
+                            }
+                            if (recvCode.isNotEmpty() && !NanamiCore.vaultReceiveIsActive()) {
+                                recvCode = ""
+                                recvAddr = ""
+                            }
                             val peers = NanamiCore.vaultGetPeers()
                             vaultPeers = peers
                             if (selectedPeer != null && peers.none { it.ip == selectedPeer?.ip && it.port == selectedPeer?.port }) {
@@ -1942,8 +2470,9 @@ fun NanamiBrowserScreen(
                             }
                             if (shareCode.isNotEmpty() && !NanamiCore.vaultShareIsActive()) {
                                 shareCode = ""
+                                shareAddr = ""
                             }
-                            delay(1200)
+                            delay(600)
                         }
                     }
 
@@ -1956,8 +2485,9 @@ fun NanamiBrowserScreen(
                             val sess = NanamiCore.vaultShareStart(tsv, savedPasswords.size)
                             if (sess != null) {
                                 shareCode = sess.code
+                                shareAddr = "${NanamiCore.syncLocalIp()}:${sess.port}"
                                 shareCount = savedPasswords.size
-                                syncStatus = "Sharing ready! Open Sync on your other device."
+                                syncStatus = "Sharing ready! Enter the address & code on your PC."
                                 syncError = false
                             } else {
                                 syncStatus = "Could not start local Wi-Fi share."
@@ -1966,166 +2496,214 @@ fun NanamiBrowserScreen(
                         }
                     }
 
-                    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        DrawerTabChip("← Back to Passwords", false, Modifier.fillMaxWidth()) {
-                            passwordSyncMode = false
-                        }
-
-                        // Card 1: Share from this device
-                        val isSharing = shareCode.isNotEmpty() && NanamiCore.vaultShareIsActive()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (isSharing) MasterOnBg else CardBg)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text("Share from this device", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            if (isSharing) {
-                                val fmtCode = if (shareCode.length == 6) "${shareCode.substring(0, 3)} ${shareCode.substring(3)}" else shareCode
-                                Text(
-                                    fmtCode,
-                                    color = OneUiBlue,
-                                    fontSize = 26.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    "$shareCount logins  •  Expires in 3 min",
-                                    color = TextMuted,
-                                    fontSize = 11.sp,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                DrawerTabChip("Stop sharing", false, Modifier.fillMaxWidth()) {
-                                    NanamiCore.vaultShareStop()
-                                    shareCode = ""
-                                    syncStatus = "Sharing stopped."
-                                    syncError = false
-                                }
-                            } else {
-                                Text("Send missing passwords to your PC or another device on Wi-Fi", color = TextMuted, fontSize = 11.sp)
-                                DrawerTabChip("Share on Wi-Fi", true, Modifier.fillMaxWidth()) {
-                                    if (passwordsRevealed) {
-                                        startShareAction()
-                                    } else {
-                                        authenticateDeviceLock(
-                                            context = context,
-                                            onVerified = {
-                                                passwordsRevealed = true
-                                                startShareAction()
-                                            },
-                                            onDenied = {
-                                                syncStatus = "Verification required to share passwords."
-                                                syncError = true
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Text("Add missing from nearby device", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
-
-                        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (vaultPeers.isEmpty()) {
-                                item {
-                                    Text(
-                                        "Looking for devices on Wi-Fi...\n\nOpen Passwords > Sync devices on your PC or other phone and tap Share.",
-                                        color = TextMuted,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(8.dp)
-                                    )
-                                }
-                            } else {
-                                items(vaultPeers, key = { "${it.ip}:${it.port}" }) { peer ->
-                                    val sel = selectedPeer?.ip == peer.ip && selectedPeer?.port == peer.port
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(if (sel) MasterOnBg else CardBg)
-                                            .clickable { selectedPeer = peer }
-                                            .padding(12.dp)
-                                    ) {
-                                        Text(peer.deviceName, color = if (sel) OneUiBlue else TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${peer.platform}  •  ${peer.count} logins", color = TextMuted, fontSize = 11.sp)
-                                    }
-                                }
-                            }
-                        }
-
-                        selectedPeer?.let { peer ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(CardBg)
-                                        .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    if (pinInput.isEmpty()) {
-                                        Text("6-digit code", color = TextMuted, fontSize = 13.sp)
-                                    }
-                                    BasicTextField(
-                                        value = pinInput,
-                                        onValueChange = { v -> pinInput = v.filter { it.isDigit() }.take(6) },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                                        cursorBrush = SolidColor(OneUiBlue),
-                                        textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                DrawerTabChip(if (pulling) "Syncing..." else "Add missing", true, Modifier.weight(1f)) {
-                                    if (pulling) return@DrawerTabChip
-                                    if (pinInput.length < 6) {
-                                        syncStatus = "Enter the 6-digit code shown on ${peer.deviceName}."
-                                        syncError = true
-                                        return@DrawerTabChip
-                                    }
-                                    pulling = true
-                                    syncStatus = "Connecting to ${peer.deviceName}..."
-                                    syncError = false
-                                    scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            NanamiCore.vaultPull(peer.ip, peer.port, pinInput)
-                                        }
-                                        pulling = false
-                                        if (res.ok) {
-                                            val (merged, added, skipped) = mergeMissingPasswordsFromTsv(context, savedPasswords, res.tsv)
-                                            savedPasswords = merged
-                                            if (added > 0) pushAutofillForPage(webViewRef, currentUrl, merged)
-                                            pinInput = ""
-                                            syncError = false
-                                            syncStatus = if (added > 0) {
-                                                "Added $added missing login(s)" + if (skipped > 0) " ($skipped already saved)" else ""
-                                            } else {
-                                                "All $skipped login(s) are already saved here."
-                                            }
-                                        } else if (res.errorCode == -2) {
-                                            syncStatus = "Wrong or expired 6-digit code."
-                                            syncError = true
-                                        } else {
-                                            syncStatus = "Could not reach ${peer.deviceName}. Check Wi-Fi."
-                                            syncError = true
-                                        }
-                                    }
-                                }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            DrawerTabChip("← Back to Passwords", false, Modifier.fillMaxWidth()) {
+                                passwordSyncMode = false
                             }
                         }
 
                         if (syncStatus.isNotEmpty()) {
-                            Text(
-                                syncStatus,
-                                color = if (syncError) Color(0xFFFF6B6B) else Color(0xFF3ECF8E),
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
+                            item {
+                                Text(
+                                    syncStatus,
+                                    color = if (syncError) Color(0xFFFF6B6B) else Color(0xFF3ECF8E),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+
+                        // Card 1: Receive missing passwords directly from PC (works even on Windows Public Wi-Fi!)
+                        item {
+                            val isReceiving = recvCode.isNotEmpty() && NanamiCore.vaultReceiveIsActive()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (isReceiving) MasterOnBg else CardBg)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Receive missing from PC", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                if (isReceiving) {
+                                    val fmtCode = if (recvCode.length == 6) "${recvCode.substring(0, 3)} ${recvCode.substring(3)}" else recvCode
+                                    Text(
+                                        fmtCode,
+                                        color = OneUiBlue,
+                                        fontSize = 26.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        "Address: $recvAddr",
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        "On PC: Passwords > Sync devices > Send to phone",
+                                        color = TextMuted,
+                                        fontSize = 11.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    DrawerTabChip("Stop listening", false, Modifier.fillMaxWidth()) {
+                                        NanamiCore.vaultReceiveStop()
+                                        recvCode = ""
+                                        recvAddr = ""
+                                    }
+                                } else {
+                                    Text("Works on any Wi-Fi (even Public Wi-Fi). PC sends encrypted missing logins straight to your phone.", color = TextMuted, fontSize = 11.sp)
+                                    DrawerTabChip("Receive from PC", true, Modifier.fillMaxWidth()) {
+                                        val rx = NanamiCore.vaultReceiveStart()
+                                        if (rx != null) {
+                                            recvCode = rx.code
+                                            recvAddr = "${rx.ip}:${rx.port}"
+                                            syncStatus = "Listening! Type the address & code on your PC."
+                                            syncError = false
+                                        } else {
+                                            syncStatus = "Could not open local receiver."
+                                            syncError = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Card 2: Share from this phone (PC can pull outbound)
+                        item {
+                            val isSharing = shareCode.isNotEmpty() && NanamiCore.vaultShareIsActive()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (isSharing) MasterOnBg else CardBg)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Share from this phone", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                if (isSharing) {
+                                    val fmtCode = if (shareCode.length == 6) "${shareCode.substring(0, 3)} ${shareCode.substring(3)}" else shareCode
+                                    Text(
+                                        fmtCode,
+                                        color = OneUiBlue,
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        "Address: $shareAddr  •  $shareCount logins",
+                                        color = TextMuted,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    DrawerTabChip("Stop sharing", false, Modifier.fillMaxWidth()) {
+                                        NanamiCore.vaultShareStop()
+                                        shareCode = ""
+                                        shareAddr = ""
+                                    }
+                                } else {
+                                    Text("Send this phone's missing passwords to your PC or another device", color = TextMuted, fontSize = 11.sp)
+                                    DrawerTabChip("Share on Wi-Fi", false, Modifier.fillMaxWidth()) {
+                                        if (passwordsRevealed) {
+                                            startShareAction()
+                                        } else {
+                                            authenticateDeviceLock(
+                                                context = context,
+                                                onVerified = {
+                                                    passwordsRevealed = true
+                                                    startShareAction()
+                                                },
+                                                onDenied = {
+                                                    syncStatus = "Verification required to share passwords."
+                                                    syncError = true
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (vaultPeers.isNotEmpty()) {
+                            item {
+                                Text("Nearby sharing devices", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
+                            }
+                            items(vaultPeers, key = { "${it.ip}:${it.port}" }) { peer ->
+                                val sel = selectedPeer?.ip == peer.ip && selectedPeer?.port == peer.port
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (sel) MasterOnBg else CardBg)
+                                        .clickable { selectedPeer = peer }
+                                        .padding(12.dp)
+                                ) {
+                                    Text(peer.deviceName, color = if (sel) OneUiBlue else TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${peer.platform}  •  ${peer.count} logins", color = TextMuted, fontSize = 11.sp)
+                                }
+                            }
+                            selectedPeer?.let { peer ->
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(CardBg)
+                                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            if (pinInput.isEmpty()) Text("6-digit code", color = TextMuted, fontSize = 13.sp)
+                                            BasicTextField(
+                                                value = pinInput,
+                                                onValueChange = { v -> pinInput = v.filter { it.isDigit() }.take(6) },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                                cursorBrush = SolidColor(OneUiBlue),
+                                                textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        DrawerTabChip(if (pulling) "Syncing..." else "Pull", true, Modifier.weight(1f)) {
+                                            if (pulling || pinInput.length < 6) return@DrawerTabChip
+                                            pulling = true
+                                            syncStatus = "Connecting to ${peer.deviceName}..."
+                                            syncError = false
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) { NanamiCore.vaultPull(peer.ip, peer.port, pinInput) }
+                                                pulling = false
+                                                if (res.ok) {
+                                                    val (merged, added, skipped) = mergeMissingPasswordsFromTsv(context, savedPasswords, res.tsv)
+                                                    savedPasswords = merged
+                                                    if (added > 0) pushAutofillForPage(webViewRef, currentUrl, merged)
+                                                    pinInput = ""
+                                                    syncError = false
+                                                    syncStatus = if (added > 0) "Added $added missing login(s)" else "All $skipped login(s) already saved."
+                                                } else if (res.errorCode == -2) {
+                                                    syncStatus = "Wrong or expired 6-digit code."
+                                                    syncError = true
+                                                } else {
+                                                    syncStatus = "Blocked by PC firewall. Use 'Receive from PC' above instead!"
+                                                    syncError = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {
@@ -2249,7 +2827,7 @@ fun NanamiBrowserScreen(
             val running = userScripts.filter { it.enabled && !isStartPage && scriptMatchesUrl(it, currentUrl) }
             val others = userScripts.filterNot { it.enabled && !isStartPage && scriptMatchesUrl(it, currentUrl) }
 
-            SlideoutShell(railOffset, "Scripts & Styles", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+            SlideoutShell(railOffset, sidebarOnRight, "Scripts & Styles", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (running.isNotEmpty()) {
@@ -2267,7 +2845,13 @@ fun NanamiBrowserScreen(
                                         if (!s.isCss && !next) webViewRef?.reload()
                                         else injectScriptsIntoWebView(webViewRef, currentUrl, updated)
                                     },
-                                    onEdit = { editingScript = s }
+                                    onEdit = { editingScript = s },
+                                    onDelete = {
+                                        val updated = userScripts.filterNot { it.id == s.id }
+                                        userScripts = updated
+                                        saveScriptsToPrefs(context, updated)
+                                        webViewRef?.reload()
+                                    }
                                 )
                             }
                         }
@@ -2291,7 +2875,13 @@ fun NanamiBrowserScreen(
                                     if (!s.isCss && !next) webViewRef?.reload()
                                     else injectScriptsIntoWebView(webViewRef, currentUrl, updated)
                                 },
-                                onEdit = { editingScript = s }
+                                onEdit = { editingScript = s },
+                                onDelete = {
+                                    val updated = userScripts.filterNot { it.id == s.id }
+                                    userScripts = updated
+                                    saveScriptsToPrefs(context, updated)
+                                    webViewRef?.reload()
+                                }
                             )
                         }
                     }
@@ -2315,7 +2905,7 @@ fun NanamiBrowserScreen(
             val host = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
             var paused by remember(host) { mutableStateOf(host.isNotEmpty() && NanamiCore.adblockIsSitePaused(host)) }
             val isOn = !paused
-            SlideoutShell(railOffset, "Ad Blocking", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+            SlideoutShell(railOffset, sidebarOnRight, "Ad Blocking", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier
@@ -2349,19 +2939,43 @@ fun NanamiBrowserScreen(
                         })
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(CardBg)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Blocked on this page", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(if (isOn) "Ads and trackers blocked" else "Paused for this site", color = TextMuted, fontSize = 11.sp)
+                    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Blocked on this page", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(if (isOn) "Ads and trackers blocked" else "Paused for this site", color = TextMuted, fontSize = 11.sp)
+                            }
+                            Text(blockedOnPage.toString(), color = if (isOn) OneUiBlue else TextMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
-                        Text(blockedOnPage.toString(), color = if (isOn) OneUiBlue else TextMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    youtubeAdblockEnabled = !youtubeAdblockEnabled
+                                    prefs.edit().putBoolean("youtube_adblock_enabled", youtubeAdblockEnabled).apply()
+                                    if (isYouTubeUrlMobile(currentUrl)) webViewRef?.reload()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Block YouTube ads", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (youtubeAdblockEnabled) "Turn off if playback is blocked" else "Off (YouTube ads allowed)",
+                                    color = if (youtubeAdblockEnabled) OneUiBlue else TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            OneUiSwitch(checked = youtubeAdblockEnabled, onCheckedChange = {
+                                youtubeAdblockEnabled = it
+                                prefs.edit().putBoolean("youtube_adblock_enabled", it).apply()
+                                if (isYouTubeUrlMobile(currentUrl)) webViewRef?.reload()
+                            })
+                        }
                     }
                 }
             }
@@ -2376,7 +2990,7 @@ fun NanamiBrowserScreen(
                 }
             }
             val peers: List<LanPeer> = remember(activeDrawer, tab) { NanamiCore.syncGetPeers() }
-            SlideoutShell(railOffset, "History & Devices", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+            SlideoutShell(railOffset, sidebarOnRight, "History & Devices", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DrawerTabChip("History", tab == 0, Modifier.weight(1f)) { tab = 0 }
@@ -2434,7 +3048,7 @@ fun NanamiBrowserScreen(
 
         // Samsung One UI Settings drawer
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Settings, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
-            SlideoutShell(railOffset, "Settings", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+            SlideoutShell(railOffset, sidebarOnRight, "Settings", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2491,6 +3105,15 @@ fun NanamiBrowserScreen(
                     }
                     item {
                         Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                            OneUiSettingsRow(
+                                title = "Sidebar position",
+                                subtitle = if (sidebarOnRight) "Right side" else "Left side",
+                                accentSubtitle = true
+                            ) {
+                                sidebarOnRight = !sidebarOnRight
+                                prefs.edit().putBoolean("sidebar_on_right", sidebarOnRight).apply()
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
                             OneUiSettingsRow("Default browser", "Set Nanami as your default app") {
                                 activeDrawer = ActiveDrawer.None
                                 mobileRailOpen = false
@@ -2622,6 +3245,25 @@ fun NanamiBrowserScreen(
                 }
             )
         }
+        // Fullscreen HTML5 / YouTube Video Overlay (auto-landscape + hidden system bars)
+        customFullscreenView?.let { fsView ->
+            AndroidView(
+                modifier = Modifier.fillMaxSize().background(Color.Black),
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        (fsView.parent as? android.view.ViewGroup)?.removeView(fsView)
+                        addView(
+                            fsView,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -2632,8 +3274,10 @@ private fun MobileGridMenuOverlay(
     canGoForward: Boolean,
     isLoading: Boolean,
     desktopSiteMode: Boolean,
+    isTranslated: Boolean,
     hasActiveDownloads: Boolean,
     hasRunningScripts: Boolean,
+    canOpenInApp: Boolean,
     onDismiss: () -> Unit,
     onHome: () -> Unit,
     onOpenSpotlight: () -> Unit,
@@ -2641,6 +3285,7 @@ private fun MobileGridMenuOverlay(
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
     onToggleDesktopSite: () -> Unit,
+    onOpenInApp: () -> Unit,
     onNewWindow: () -> Unit,
     onOpenDrawer: (ActiveDrawer) -> Unit
 ) {
@@ -2732,6 +3377,14 @@ private fun MobileGridMenuOverlay(
                     onClick = onReloadOrStop
                 )
                 MobileCompactPill(Icons.Rounded.DesktopWindows, "PC", enabled = true, accent = desktopSiteMode, modifier = Modifier.weight(1f), onClick = onToggleDesktopSite)
+            }
+
+            // Quick Page Actions Strip: Translate | Open in App
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MobileCompactPill(Icons.Rounded.Translate, "Translate", enabled = true, accent = isTranslated, modifier = Modifier.weight(1f)) {
+                    onOpenDrawer(ActiveDrawer.Translate)
+                }
+                MobileCompactPill(Icons.AutoMirrored.Rounded.OpenInNew, "Open in app", enabled = canOpenInApp, accent = false, modifier = Modifier.weight(1f), onClick = onOpenInApp)
             }
 
             // Tool Grid Row 1 (2x3 symmetrical One UI grid)
@@ -2827,6 +3480,7 @@ private fun PasswordEditorOverlay(
                 .background(PanelBg)
                 .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -2939,7 +3593,8 @@ private fun ScriptRowCard(
     item: UserScriptItem,
     runningHere: Boolean,
     onToggle: (Boolean) -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -2984,7 +3639,10 @@ private fun ScriptRowCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
+        Icon(Icons.Rounded.Edit, "Edit", tint = TextMuted, modifier = Modifier.size(18.dp).clickable(onClick = onEdit))
         Spacer(Modifier.width(8.dp))
+        Icon(Icons.Rounded.DeleteOutline, "Delete", tint = Color(0xFFFF6B6B), modifier = Modifier.size(18.dp).clickable(onClick = onDelete))
+        Spacer(Modifier.width(6.dp))
         OneUiSwitch(checked = item.enabled, onCheckedChange = onToggle)
     }
 }
@@ -3017,6 +3675,7 @@ private fun ScriptEditorOverlay(
                 .background(PanelBg)
                 .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -3104,19 +3763,20 @@ private fun DrawerTabChip(label: String, active: Boolean, modifier: Modifier, on
 }
 
 @Composable
-private fun AnimatedVisibilityScope.SlideoutShell(railOffsetDp: Int, title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+private fun AnimatedVisibilityScope.SlideoutShell(railOffsetDp: Int, onRight: Boolean, title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = railOffsetDp.dp)
+            .padding(start = if (onRight) 0.dp else railOffsetDp.dp, end = if (onRight) railOffsetDp.dp else 0.dp)
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+        contentAlignment = if (onRight) Alignment.CenterEnd else Alignment.CenterStart
     ) {
         Column(
             modifier = Modifier
                 .animateEnterExit(
-                    enter = slideInHorizontally(animationSpec = tween(170)) { -it },
-                    exit = slideOutHorizontally(animationSpec = tween(150)) { -it }
+                    enter = slideInHorizontally(animationSpec = tween(170)) { if (onRight) it else -it },
+                    exit = slideOutHorizontally(animationSpec = tween(150)) { if (onRight) it else -it }
                 )
                 .width(292.dp)
                 .fillMaxHeight()
@@ -3143,6 +3803,7 @@ private fun NanamiNavigationRail(
     canGoForward: Boolean,
     isLoading: Boolean,
     hasActiveDownloads: Boolean,
+    isTranslated: Boolean,
     hasRunningScripts: Boolean,
     onBrandClick: () -> Unit,
     onOpenSpotlight: () -> Unit,
@@ -3186,6 +3847,8 @@ private fun NanamiNavigationRail(
         Spacer(Modifier.weight(1f))
 
         RailIconButton(Icons.Rounded.Download, "Downloads", accent = hasActiveDownloads, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Downloads) })
+        Spacer(Modifier.height(4.dp))
+        RailIconButton(Icons.Rounded.Translate, "Translate", accent = isTranslated, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Translate) })
         Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.Rounded.Code, "Scripts & Styles", accent = hasRunningScripts, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Scripts) })
         Spacer(Modifier.height(4.dp))
@@ -3436,21 +4099,41 @@ private fun SpotlightOverlay(
     onDismiss: () -> Unit,
     onSubmit: (String, Boolean) -> Unit
 ) {
-    var field by remember(initialUrl) {
-        mutableStateOf(TextFieldValue(text = initialUrl, selection = TextRange(0, initialUrl.length)))
+    val initialDisplayText = remember(initialUrl) {
+        val sq = extractSearchQueryFromUrlMobile(initialUrl)
+        sq.ifBlank { initialUrl }
+    }
+    var field by remember(initialDisplayText) {
+        mutableStateOf(TextFieldValue(text = initialDisplayText, selection = TextRange(0, initialDisplayText.length)))
     }
     val focusRequester = remember { FocusRequester() }
-    val preview: ResolvedNavigation? = remember(field.text) {
+    val rawPreview: ResolvedNavigation? = remember(field.text) {
         if (field.text.isBlank()) null else NanamiCore.resolveInput(field.text)
     }
+    val autoDomain = remember(field.text, historyEntries, rawPreview) {
+        if (rawPreview?.kind == "search") findBestDomainAutocompleteMobile(field.text, historyEntries) else ""
+    }
+    val effectiveSubmitText = if (autoDomain.isNotEmpty()) "https://$autoDomain" else field.text
+    val previewLabel = when {
+        autoDomain.isNotEmpty() -> "Open $autoDomain"
+        rawPreview != null -> rawPreview.label
+        else -> "Enter address or search"
+    }
+    val previewKind = if (autoDomain.isNotEmpty()) "url" else rawPreview?.kind
 
-    val localSuggestions = remember(field.text, historyEntries) {
+    val localSuggestions = remember(field.text, historyEntries, autoDomain) {
         val q = field.text.trim().lowercase()
         if (q.isEmpty() || q.startsWith(":") || q.startsWith("!")) emptyList()
-        else historyEntries
-            .filter { (t, u) -> t.lowercase().contains(q) || u.lowercase().contains(q) }
-            .take(3)
-            .map { (t, u) -> MobileSuggestion(t.ifBlank { u }, u, true) }
+        else buildList {
+            if (autoDomain.isNotEmpty()) {
+                add(MobileSuggestion("Search \"${field.text.trim()}\"", field.text.trim(), false))
+            }
+            historyEntries
+                .filter { (t, u) -> t.lowercase().contains(q) || u.lowercase().contains(q) }
+                .filterNot { (_, u) -> autoDomain.isNotEmpty() && (u.equals("https://$autoDomain", true) || u.equals("https://$autoDomain/", true)) }
+                .take(3)
+                .forEach { (t, u) -> add(MobileSuggestion(t.ifBlank { u }, u, true)) }
+        }
     }
     var webSuggestions by remember { mutableStateOf<List<MobileSuggestion>>(emptyList()) }
 
@@ -3478,7 +4161,7 @@ private fun SpotlightOverlay(
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.65f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
-            .padding(horizontal = 18.dp, vertical = 54.dp),
+            .padding(horizontal = 18.dp, vertical = 28.dp),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -3507,7 +4190,7 @@ private fun SpotlightOverlay(
                         cursorBrush = SolidColor(OneUiBlue),
                         textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { onSubmit(field.text, false) }),
+                        keyboardActions = KeyboardActions(onGo = { onSubmit(effectiveSubmitText, false) }),
                         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                     )
                 }
@@ -3522,7 +4205,7 @@ private fun SpotlightOverlay(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val badge = when (preview?.kind) {
+                val badge = when (previewKind) {
                     "url" -> "GO"
                     "bang" -> "BANG"
                     "command" -> "CMD"
@@ -3532,10 +4215,10 @@ private fun SpotlightOverlay(
                     Text(badge, color = AccentFg, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.width(10.dp))
-                Text(preview?.label ?: "Enter address or search", color = Color(0xFFD5D9E6), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(previewLabel, color = Color(0xFFD5D9E6), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
                 Row(
-                    modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(Color.White.copy(alpha = 0.06f)).clickable { onSubmit(field.text, true) }.padding(horizontal = 8.dp, vertical = 5.dp),
+                    modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(Color.White.copy(alpha = 0.06f)).clickable { onSubmit(effectiveSubmitText, true) }.padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, "New Window", tint = TextPrimary, modifier = Modifier.size(13.dp))

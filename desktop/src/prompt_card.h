@@ -16,6 +16,7 @@ public:
     ~PromptCard();
 
     bool Create(HINSTANCE hInstance, HWND owner);
+    void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
     void Show(
         int railWidthPx,
         const std::wstring& title,
@@ -43,6 +44,7 @@ private:
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
     int m_railWidth = 42;
+    bool m_rightSide = false;
     int m_hoveredBtn = 0; // 1 = primary, 2 = secondary
     bool m_trackingMouse = false;
 

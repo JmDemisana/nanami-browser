@@ -664,6 +664,12 @@ const BUILTIN_STARTER_FILTERS: &str = r#"
 ||youtube.com/api/stats/ads^
 ||youtube.com/pagead/^
 ||youtube.com/ptracking^
+||youtube.com/get_midroll_info^
+||youtube.com/youtubei/v1/log_event^
+||jnn-pa.googleapis.com^
+||googleads.g.doubleclick.net^
+||ad.doubleclick.net^
+||static.doubleclick.net^
 /ads.js
 /pagead.js
 /adsbygoogle.js
@@ -701,9 +707,20 @@ const BUILTIN_STARTER_FILTERS: &str = r#"
 ##[data-ad-slot]
 ##[data-ad-client]
 youtube.com##ytd-ad-slot-renderer
+youtube.com##ytd-in-feed-ad-layout-renderer
 youtube.com##ytd-promoted-sparkles-web-renderer
+youtube.com##ytd-promoted-sparkles-text-search-renderer
 youtube.com##ytd-display-ad-renderer
+youtube.com##ytd-action-companion-ad-renderer
+youtube.com##ytd-banner-promo-renderer
+youtube.com##ytd-statement-banner-renderer
+youtube.com##ytm-promoted-sparkles-web-renderer
+youtube.com##ytm-ad-slot-renderer
+youtube.com###masthead-ad
+youtube.com###player-ads
+youtube.com##.ytp-ad-module
 youtube.com##.ytp-ad-overlay-container
+youtube.com##.ytp-ad-image-overlay
 "#;
 
 #[cfg(test)]

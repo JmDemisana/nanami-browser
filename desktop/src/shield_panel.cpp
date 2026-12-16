@@ -38,8 +38,8 @@ HFONT CreateShieldFluentFont(int px) {
 
 } // namespace
 
-ShieldPanel::ShieldPanel(ToggleSiteCallback onToggle, UpdateListsCallback onUpdate, DismissCallback onDismiss)
-    : m_onToggle(std::move(onToggle)), m_onUpdate(std::move(onUpdate)), m_onDismiss(std::move(onDismiss)) {}
+ShieldPanel::ShieldPanel(ToggleSiteCallback onToggle, ToggleYouTubeCallback onToggleYouTube, UpdateListsCallback onUpdate, DismissCallback onDismiss)
+    : m_onToggle(std::move(onToggle)), m_onToggleYouTube(std::move(onToggleYouTube)), m_onUpdate(std::move(onUpdate)), m_onDismiss(std::move(onDismiss)) {}
 
 ShieldPanel::~ShieldPanel() {
     if (m_headerFont) DeleteObject(m_headerFont);
@@ -138,11 +138,10 @@ void ShieldPanel::Reposition(int railWidthPx) {
 
     RECT client{};
     GetClientRect(m_owner, &client);
-    POINT topLeft{ railWidthPx + 1, 0 };
-    ClientToScreen(m_owner, &topLeft);
-
     int panelW = (std::min)(Scale(296), (std::max)(Scale(226), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
     int panelH = (std::max)(Scale(260), static_cast<int>(client.bottom - client.top));
+    POINT topLeft{ m_rightSide ? ((client.right - client.left) - railWidthPx - 1 - panelW) : (railWidthPx + 1), 0 };
+    ClientToScreen(m_owner, &topLeft);
 
     SetWindowPos(m_hwnd, HWND_TOP, topLeft.x, topLeft.y, panelW, panelH, SWP_NOACTIVATE);
     ComputeLayout();
@@ -160,19 +159,20 @@ void ShieldPanel::ComputeLayout() {
     // Top Samsung One UI Master Toggle Pill
     m_masterRect = { pad, Scale(60), w - pad, Scale(114) };
 
-    // Grouped One UI Rounded Card (2 rows)
+    // Grouped One UI Rounded Card (3 rows: Blocked stats + Block YouTube ads toggle + Update filters)
     int groupTop = Scale(132);
     int rowH = Scale(56);
     m_statsRowRect = { pad, groupTop, w - pad, groupTop + rowH };
-    m_updateRowRect = { pad, groupTop + rowH, w - pad, groupTop + rowH * 2 };
-    m_groupRect = { pad, groupTop, w - pad, groupTop + rowH * 2 };
+    m_youtubeRowRect = { pad, groupTop + rowH, w - pad, groupTop + rowH * 2 };
+    m_updateRowRect = { pad, groupTop + rowH * 2, w - pad, groupTop + rowH * 3 };
+    m_groupRect = { pad, groupTop, w - pad, groupTop + rowH * 3 };
 }
 
 void ShieldPanel::DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const {
     DrawOneUiToggle(hdc, trackRc, isOn, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
 }
 
-void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, int blockedOnPage, int totalRules, bool updating) {
+void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, int blockedOnPage, int totalRules, bool updating) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -180,6 +180,7 @@ void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, i
     }
     m_host = host;
     m_paused = paused;
+    m_youtubeBlockOn = youtubeBlockOn;
     m_blockedOnPage = blockedOnPage;
     m_totalRules = totalRules;
     m_updating = updating;
@@ -187,15 +188,16 @@ void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, i
     m_isHiding = false;
     Reposition(railWidthPx);
 
-    AnimateWindow(m_hwnd, 110, AW_SLIDE | AW_HOR_POSITIVE);
+    AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void ShieldPanel::UpdateState(const std::wstring& host, bool paused, int blockedOnPage, int totalRules, bool updating) {
+void ShieldPanel::UpdateState(const std::wstring& host, bool paused, bool youtubeBlockOn, int blockedOnPage, int totalRules, bool updating) {
     m_host = host;
     m_paused = paused;
+    m_youtubeBlockOn = youtubeBlockOn;
     m_blockedOnPage = blockedOnPage;
     m_totalRules = totalRules;
     m_updating = updating;
@@ -208,7 +210,7 @@ void ShieldPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
     m_lastHideTick = GetTickCount64();
-    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | AW_HOR_NEGATIVE);
+    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
@@ -223,6 +225,7 @@ ShieldPanel::HitZone ShieldPanel::HitTest(int x, int y) const {
     auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
     if (inRect(m_closeRect)) return HitZone::Close;
     if (inRect(m_masterRect)) return HitZone::MasterToggle;
+    if (inRect(m_youtubeRowRect)) return HitZone::YouTubeToggle;
     if (inRect(m_updateRowRect)) return HitZone::UpdateRow;
     return HitZone::None;
 }
@@ -288,7 +291,9 @@ void ShieldPanel::Paint(HDC screenDc) {
     // Grouped Samsung One UI Rounded Card
     FillSmoothRoundRect(hdc, m_groupRect, static_cast<float>(Scale(16)), kCardBg);
 
-    if (m_hovered == HitZone::UpdateRow) {
+    if (m_hovered == HitZone::YouTubeToggle) {
+        FillRect(hdc, &m_youtubeRowRect, m_cardHoverBrush);
+    } else if (m_hovered == HitZone::UpdateRow) {
         FillSmoothRoundRect(hdc, m_updateRowRect, static_cast<float>(Scale(16)), kCardHover);
         RECT topFill{ m_updateRowRect.left, m_updateRowRect.top, m_updateRowRect.right, m_updateRowRect.top + Scale(10) };
         FillRect(hdc, &topFill, m_cardHoverBrush);
@@ -311,10 +316,30 @@ void ShieldPanel::Paint(HDC screenDc) {
     RECT r1Val{ m_statsRowRect.right - Scale(56), m_statsRowRect.top, m_statsRowRect.right - Scale(16), m_statsRowRect.bottom };
     DrawTextW(hdc, blockedStr.c_str(), -1, &r1Val, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    RECT insetDiv{ m_groupRect.left + Scale(16), m_updateRowRect.top, m_groupRect.right - Scale(16), m_updateRowRect.top + 1 };
-    FillRect(hdc, &insetDiv, m_divBrush);
+    RECT insetDiv1{ m_groupRect.left + Scale(16), m_youtubeRowRect.top, m_groupRect.right - Scale(16), m_youtubeRowRect.top + 1 };
+    FillRect(hdc, &insetDiv1, m_divBrush);
 
-    // Row 2: Update filters
+    // Row 2: Block YouTube ads (separate toggle for anti-adblock safety)
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT ytTitle{ m_youtubeRowRect.left + Scale(16), m_youtubeRowRect.top + Scale(10), m_youtubeRowRect.right - Scale(64), m_youtubeRowRect.top + Scale(30) };
+    DrawTextW(hdc, L"Block YouTube ads", -1, &ytTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, m_youtubeBlockOn ? kOneUiBlue : kTextMuted);
+    RECT ytSub{ m_youtubeRowRect.left + Scale(16), m_youtubeRowRect.top + Scale(30), m_youtubeRowRect.right - Scale(64), m_youtubeRowRect.bottom - Scale(8) };
+    DrawTextW(hdc, m_youtubeBlockOn ? L"Turn off if playback is blocked" : L"Off (YouTube ads allowed)", -1, &ytSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    int ytSwW = Scale(38);
+    int ytSwH = Scale(22);
+    int ytSwX = m_youtubeRowRect.right - Scale(14) - ytSwW;
+    int ytSwY = m_youtubeRowRect.top + ((m_youtubeRowRect.bottom - m_youtubeRowRect.top) - ytSwH) / 2;
+    DrawOneUiSwitch(hdc, { ytSwX, ytSwY, ytSwX + ytSwW, ytSwY + ytSwH }, m_youtubeBlockOn);
+
+    RECT insetDiv2{ m_groupRect.left + Scale(16), m_updateRowRect.top, m_groupRect.right - Scale(16), m_updateRowRect.top + 1 };
+    FillRect(hdc, &insetDiv2, m_divBrush);
+
+    // Row 3: Update filters
     SelectObject(hdc, m_titleFont);
     SetTextColor(hdc, kTextPrimary);
     RECT r2Title{ m_updateRowRect.left + Scale(16), m_updateRowRect.top + Scale(10), m_updateRowRect.right - Scale(34), m_updateRowRect.top + Scale(30) };
@@ -397,6 +422,8 @@ LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 Hide();
             } else if (hit == HitZone::MasterToggle && !m_host.empty()) {
                 if (m_onToggle) m_onToggle();
+            } else if (hit == HitZone::YouTubeToggle) {
+                if (m_onToggleYouTube) m_onToggleYouTube();
             } else if (hit == HitZone::UpdateRow && !m_updating) {
                 if (m_onUpdate) m_onUpdate();
             }

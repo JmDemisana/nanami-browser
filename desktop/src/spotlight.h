@@ -67,6 +67,7 @@ private:
     GdiDoubleBuffer m_buf;
 
     std::wstring m_currentQuery;
+    std::wstring m_autoDomainUrl;
     std::wstring m_previewLabel = L"Search Bing";
     int m_previewKind = 1;
     bool m_isHiding = false;

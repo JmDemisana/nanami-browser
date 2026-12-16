@@ -58,6 +58,19 @@ struct ActiveVaultShare {
     failed_attempts: u32,
 }
 
+#[derive(Clone)]
+struct ActiveVaultReceive {
+    session_id: u64,
+    port: u16,
+    expires_at: Instant,
+    salt: [u8; 16],
+    nonce: [u8; 12],
+    enc_key: [u8; 32],
+    mac_key: [u8; 32],
+    auth_expected: [u8; 32],
+    failed_attempts: u32,
+}
+
 struct SyncState {
     started: bool,
     device_id: String,
@@ -68,6 +81,8 @@ struct SyncState {
     peers: HashMap<String, LanPeer>,
     vault_peers: HashMap<String, VaultPeer>,
     active_share: Option<ActiveVaultShare>,
+    active_receive: Option<ActiveVaultReceive>,
+    received_tsv: Option<String>,
 }
 
 impl SyncState {
@@ -95,8 +110,24 @@ impl SyncState {
             peers: HashMap::new(),
             vault_peers: HashMap::new(),
             active_share: None,
+            active_receive: None,
+            received_tsv: None,
         }
     }
+}
+
+pub fn get_local_lan_ip() -> String {
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(local) = sock.local_addr() {
+                let ip = local.ip().to_string();
+                if ip != "0.0.0.0" && ip != "127.0.0.1" {
+                    return ip;
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
 }
 
 static SYNC_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -956,6 +987,246 @@ pub fn pull_vault_from_peer(ip: &str, port: u16, code: &str) -> Result<String, i
     String::from_utf8(plain).map_err(|_| -3)
 }
 
+fn handle_vault_push_client(mut stream: TcpStream, session_id: u64) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
+
+    let challenge = {
+        let Ok(st) = state().lock() else { return };
+        let Some(ref rx) = st.active_receive else { return };
+        if rx.session_id != session_id || Instant::now() >= rx.expires_at {
+            return;
+        }
+        format!("CHALLENGE|{}|{}\n", to_hex(&rx.salt), to_hex(&rx.nonce))
+    };
+
+    if stream.write_all(challenge.as_bytes()).is_err() {
+        return;
+    }
+    let _ = stream.flush();
+
+    let mut reader = BufReader::new(match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    });
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let trimmed = line.trim();
+    let mut parts = trimmed.splitn(4, '|');
+    if parts.next() != Some("PUSH") {
+        let _ = stream.write_all(b"ERR|BAD_REQ\n");
+        return;
+    }
+    let (Some(proof_hex), Some(ct_hex), Some(tag_hex)) = (parts.next(), parts.next(), parts.next()) else {
+        let _ = stream.write_all(b"ERR|BAD_REQ\n");
+        return;
+    };
+    let (Some(proof_bytes), Some(ct), Some(tag)) = (from_hex(proof_hex), from_hex(ct_hex), from_hex(tag_hex)) else {
+        let _ = stream.write_all(b"ERR|BAD_REQ\n");
+        return;
+    };
+
+    let response = {
+        let Ok(mut st) = state().lock() else { return };
+        let Some(ref mut rx) = st.active_receive else {
+            let _ = stream.write_all(b"ERR|EXPIRED\n");
+            return;
+        };
+        if rx.session_id != session_id || Instant::now() >= rx.expires_at {
+            st.active_receive = None;
+            let _ = stream.write_all(b"ERR|EXPIRED\n");
+            return;
+        }
+        if !ct_eq(&proof_bytes, &rx.auth_expected) {
+            rx.failed_attempts += 1;
+            if rx.failed_attempts >= VAULT_MAX_FAILED_ATTEMPTS {
+                st.active_receive = None;
+            }
+            "ERR|WRONG_CODE\n"
+        } else {
+            let expected_tag = compute_vault_tag(&rx.mac_key, &rx.salt, &rx.nonce, &ct);
+            if !ct_eq(&tag, &expected_tag) {
+                rx.failed_attempts += 1;
+                if rx.failed_attempts >= VAULT_MAX_FAILED_ATTEMPTS {
+                    st.active_receive = None;
+                }
+                "ERR|WRONG_CODE\n"
+            } else {
+                let plain = chacha20_xor(&rx.enc_key, &rx.nonce, &ct);
+                match String::from_utf8(plain) {
+                    Ok(tsv) => {
+                        st.received_tsv = Some(tsv);
+                        st.active_receive = None;
+                        "OK|RECEIVED\n"
+                    }
+                    Err(_) => "ERR|BAD_DATA\n",
+                }
+            }
+        }
+    };
+
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+/// Starts a temporary 3-minute PIN-protected encrypted vault RECEIVE server
+/// (ideal for Android receiving directly from a Windows PC on Public Wi-Fi where
+/// Windows allows outbound TCP but blocks inbound TCP!).
+/// Returns `(six_digit_code, local_ip, bound_port)`.
+pub fn start_vault_receive() -> Result<(String, String, u16), &'static str> {
+    let listener = TcpListener::bind("0.0.0.0:0").map_err(|_| "bind_failed")?;
+    let port = listener.local_addr().map_err(|_| "addr_failed")?.port();
+    let _ = listener.set_nonblocking(true);
+
+    let r1 = random_bytes_32();
+    let r2 = random_bytes_32();
+    let pin_num = u32::from_le_bytes([r1[0], r1[1], r1[2], r1[3]]) % 1_000_000;
+    let code = format!("{:06}", pin_num);
+
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&r1[4..20]);
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&r2[0..12]);
+
+    let (enc_key, mac_key) = derive_vault_keys(&code, &salt);
+    let auth_expected = compute_auth_proof(&mac_key, &nonce);
+
+    let session_id = SHARE_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+    let rx = ActiveVaultReceive {
+        session_id,
+        port,
+        expires_at: Instant::now() + Duration::from_secs(VAULT_SHARE_TTL_SECS),
+        salt,
+        nonce,
+        enc_key,
+        mac_key,
+        auth_expected,
+        failed_attempts: 0,
+    };
+
+    if let Ok(mut st) = state().lock() {
+        st.received_tsv = None;
+        st.active_receive = Some(rx);
+    } else {
+        return Err("lock_failed");
+    }
+
+    let _ = thread::Builder::new()
+        .name(format!("nanami-vault-rx-{session_id}"))
+        .spawn(move || loop {
+            let still_active = state()
+                .lock()
+                .ok()
+                .and_then(|mut st| {
+                    if let Some(ref rx) = st.active_receive {
+                        if rx.session_id == session_id {
+                            if Instant::now() < rx.expires_at {
+                                return Some(true);
+                            } else {
+                                st.active_receive = None;
+                            }
+                        }
+                    }
+                    Some(false)
+                })
+                .unwrap_or(false);
+
+            if !still_active {
+                break;
+            }
+
+            match listener.accept() {
+                Ok((stream, _addr)) => {
+                    let _ = thread::spawn(move || handle_vault_push_client(stream, session_id));
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(120));
+                }
+                Err(_) => break,
+            }
+        });
+
+    Ok((code, get_local_lan_ip(), port))
+}
+
+pub fn stop_vault_receive() {
+    if let Ok(mut st) = state().lock() {
+        st.active_receive = None;
+    }
+}
+
+pub fn is_vault_receive_active() -> bool {
+    let Ok(mut st) = state().lock() else {
+        return false;
+    };
+    if let Some(ref rx) = st.active_receive {
+        if Instant::now() < rx.expires_at {
+            return true;
+        }
+        st.active_receive = None;
+    }
+    false
+}
+
+pub fn take_received_vault_tsv() -> Option<String> {
+    state().lock().ok()?.received_tsv.take()
+}
+
+/// Connects outbound over TCP to a receiving device (`ip:port`), authenticates with
+/// its 6-digit code, and pushes our encrypted credentials TSV. Works even when the
+/// sender's OS firewall (e.g. Windows Public Wi-Fi) blocks all inbound connections.
+pub fn push_vault_to_peer(ip: &str, port: u16, code: &str, creds_tsv: &str) -> Result<(), i32> {
+    let addr_str = format!("{}:{}", ip.trim(), port);
+    let sock_addr: SocketAddr = addr_str
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut it| it.next())
+        .ok_or(-3)?;
+
+    let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5)).map_err(|_| -3)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(8)));
+
+    let mut reader = BufReader::new(stream.try_clone().map_err(|_| -3)?);
+    let mut challenge_line = String::new();
+    reader.read_line(&mut challenge_line).map_err(|_| -3)?;
+    let mut cparts = challenge_line.trim().splitn(3, '|');
+    if cparts.next() != Some("CHALLENGE") {
+        return Err(-3);
+    }
+    let salt_vec = from_hex(cparts.next().ok_or(-3)?).ok_or(-3)?;
+    let nonce_vec = from_hex(cparts.next().ok_or(-3)?).ok_or(-3)?;
+    if salt_vec.len() != 16 || nonce_vec.len() != 12 {
+        return Err(-3);
+    }
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&salt_vec);
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&nonce_vec);
+
+    let (enc_key, mac_key) = derive_vault_keys(code, &salt);
+    let proof = compute_auth_proof(&mac_key, &nonce);
+    let ct = chacha20_xor(&enc_key, &nonce, creds_tsv.as_bytes());
+    let tag = compute_vault_tag(&mac_key, &salt, &nonce, &ct);
+
+    let msg = format!("PUSH|{}|{}|{}\n", to_hex(&proof), to_hex(&ct), to_hex(&tag));
+    stream.write_all(msg.as_bytes()).map_err(|_| -3)?;
+    let _ = stream.flush();
+
+    let mut resp_line = String::new();
+    reader.read_line(&mut resp_line).map_err(|_| -3)?;
+    let resp = resp_line.trim();
+    if resp.starts_with("OK|RECEIVED") {
+        Ok(())
+    } else if resp.starts_with("ERR|WRONG_CODE") || resp.starts_with("ERR|EXPIRED") {
+        Err(-2)
+    } else {
+        Err(-3)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -995,5 +1266,21 @@ mod tests {
 
         stop_vault_share();
         assert!(!is_vault_share_active());
+    }
+
+    #[test]
+    fn vault_receive_and_push_roundtrip_and_rejects_wrong_pin() {
+        let sample = "GitHub\thttps://github.com/login\tmaru\ts3cr3t!\n";
+        let (code, _ip, port) = start_vault_receive().expect("receive started");
+        assert!(is_vault_receive_active());
+
+        let wrong_pin = if code == "000000" { "111111" } else { "000000" };
+        assert_eq!(push_vault_to_peer("127.0.0.1", port, wrong_pin, sample), Err(-2));
+        assert!(take_received_vault_tsv().is_none());
+
+        push_vault_to_peer("127.0.0.1", port, &code, sample).expect("push ok");
+        let got = take_received_vault_tsv().expect("received tsv");
+        assert_eq!(got, sample);
+        assert!(!is_vault_receive_active());
     }
 }

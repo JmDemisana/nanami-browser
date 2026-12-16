@@ -26,6 +26,7 @@ public:
     ~PasswordPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
+    void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
     void Show(int railWidthPx, const std::wstring& currentHost, const std::vector<SavedCredential>& creds);
     void Refresh(const std::wstring& currentHost, const std::vector<SavedCredential>& creds);
     void Hide();
@@ -42,9 +43,10 @@ private:
     void ApplyFilter();
     void ComputeLayout();
     void LayoutChildEdits();
-    void BeginWindowsHelloUnlock(int pendingAction); // 1 = reveal vault, 2 = start sharing
+    void BeginWindowsHelloUnlock(int pendingAction); // 1 = reveal vault, 2 = start sharing, 3 = push to phone
     void StartSharingNow();
     void StopSharingNow();
+    void StartPushToPhone();
     void StartPullFromSelectedPeer();
     void UpdateSyncTimer();
     void Paint(HDC hdc);
@@ -60,10 +62,12 @@ private:
     HWND m_owner = nullptr;
     HWND m_hwnd = nullptr;
     HWND m_searchEdit = nullptr;
+    HWND m_addrEdit = nullptr;
     HWND m_codeEdit = nullptr;
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
     int m_railWidth = 42;
+    bool m_rightSide = false;
     bool m_isHiding = false;
     bool m_authenticating = false;
     int m_pendingHelloAction = 1; // 1 = reveal, 2 = share
@@ -77,11 +81,14 @@ private:
 
     // Sync from other devices state
     bool m_syncMode = false;
+    int m_syncTab = 0; // 0 = Send to phone (Public Wi-Fi safe outbound TCP), 1 = Pull from device
     bool m_pulling = false;
+    bool m_pushing = false;
     std::wstring m_shareCode;
     int m_shareCount = 0;
     std::vector<VaultPeerEntry> m_vaultPeers;
     int m_selectedPeerIdx = -1;
+    std::wstring m_addrInput;
     std::wstring m_codeInput;
     std::wstring m_syncStatus;
     bool m_syncStatusError = false;
@@ -117,6 +124,9 @@ private:
     RECT m_importRect{};
     RECT m_shareCardRect{};
     RECT m_shareActionRect{};
+    RECT m_syncTab0Rect{};
+    RECT m_syncTab1Rect{};
+    RECT m_addrBoxRect{};
     RECT m_codeBoxRect{};
     RECT m_pullBtnRect{};
     std::vector<RECT> m_itemRects;

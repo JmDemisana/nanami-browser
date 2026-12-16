@@ -270,3 +270,76 @@ pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultPullNativ
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_syncLocalIpNative(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let ip = crate::sync::get_local_lan_ip();
+    env.new_string(ip)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultReceiveStartNative(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = match crate::sync::start_vault_receive() {
+        Ok((code, ip, port)) => format!("{code}|{ip}|{port}"),
+        Err(_) => String::new(),
+    };
+    env.new_string(res)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultReceiveStopNative(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    crate::sync::stop_vault_receive();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultReceiveIsActiveNative(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    if crate::sync::is_vault_receive_active() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultTakeReceivedNative(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = crate::sync::take_received_vault_tsv().unwrap_or_default();
+    env.new_string(res)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultPushNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    ip: JString,
+    port: jint,
+    code: JString,
+    creds_tsv: JString,
+) -> jint {
+    let ip_str: String = env.get_string(&ip).map(|s| s.into()).unwrap_or_default();
+    let code_str: String = env.get_string(&code).map(|s| s.into()).unwrap_or_default();
+    let tsv_str: String = env.get_string(&creds_tsv).map(|s| s.into()).unwrap_or_default();
+    if port <= 0 || port > 65535 {
+        return -3;
+    }
+    match crate::sync::push_vault_to_peer(&ip_str, port as u16, &code_str, &tsv_str) {
+        Ok(()) => 0,
+        Err(e) => e as jint,
+    }
+}

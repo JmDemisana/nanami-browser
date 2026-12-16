@@ -211,6 +211,11 @@ void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll) {
     std::wstring text = initialUrl;
     if (text == L"about:blank" || text.rfind(L"data:", 0) == 0) {
         text.clear();
+    } else {
+        std::wstring searchQ = ExtractSearchQueryFromUrl(text);
+        if (!searchQ.empty()) {
+            text = searchQ;
+        }
     }
     SetWindowTextW(m_edit, text.c_str());
     UpdatePreviewAndSuggestions();
@@ -261,8 +266,12 @@ bool SpotlightWindow::IsVisible() const {
 
 void SpotlightWindow::MergeSuggestions() {
     m_mergedSugs.clear();
+    if (!m_autoDomainUrl.empty() && !m_currentQuery.empty()) {
+        m_mergedSugs.push_back({ L"Search \"" + m_currentQuery + L"\"", m_currentQuery, false });
+    }
     for (const auto& s : m_localSugs) {
         if (m_mergedSugs.size() >= 3) break;
+        if (!m_autoDomainUrl.empty() && (s.value == m_autoDomainUrl || s.value == m_autoDomainUrl + L"/")) continue;
         m_mergedSugs.push_back(s);
     }
     for (const auto& s : m_webSugs) {
@@ -284,6 +293,7 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
         GetWindowTextW(m_edit, buf.data(), len + 1);
     }
     m_currentQuery = buf;
+    m_autoDomainUrl.clear();
     m_selectedIndex = -1;
 
     if (buf.empty()) {
@@ -297,6 +307,14 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
         ResolvedNav nav = m_core.ResolveInput(buf);
         m_previewLabel = nav.label;
         m_previewKind = static_cast<int>(nav.kind);
+        if (nav.kind == NavKind::Search) {
+            std::wstring autoHost = FindBestDomainAutocomplete(buf);
+            if (!autoHost.empty()) {
+                m_autoDomainUrl = L"https://" + autoHost;
+                m_previewKind = static_cast<int>(NavKind::Url);
+                m_previewLabel = L"Open " + autoHost;
+            }
+        }
         m_localSugs = QueryLocalSiteSuggestions(buf, 3);
         m_webSugs.clear();
         KillTimer(m_hwnd, kBingDebounceTimerId);
@@ -311,6 +329,8 @@ void SpotlightWindow::SubmitSelection(bool openInNewWindow) {
     std::wstring chosen;
     if (m_selectedIndex >= 0 && static_cast<size_t>(m_selectedIndex) < m_mergedSugs.size()) {
         chosen = m_mergedSugs[static_cast<size_t>(m_selectedIndex)].value;
+    } else if (!m_autoDomainUrl.empty()) {
+        chosen = m_autoDomainUrl;
     } else {
         chosen = m_currentQuery;
     }

@@ -119,7 +119,8 @@ void PromptCard::Reposition(int railWidthPx) {
     int cardW = (std::min)(Scale(360), (std::max)(Scale(250), cw - railWidthPx - Scale(32)));
     int cardH = Scale(136);
 
-    POINT pos{ railWidthPx + Scale(14), (std::max)(Scale(14), ch - cardH - Scale(14)) };
+    int cardX = m_rightSide ? (cw - railWidthPx - Scale(14) - cardW) : (railWidthPx + Scale(14));
+    POINT pos{ cardX, (std::max)(Scale(14), ch - cardH - Scale(14)) };
     ClientToScreen(m_owner, &pos);
 
     SetWindowPos(m_hwnd, HWND_TOP, pos.x, pos.y, cardW, cardH, SWP_NOACTIVATE);

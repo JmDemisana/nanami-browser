@@ -245,6 +245,14 @@ void SaveLanSyncEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Sync", L"LanEnabled", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool LoadYouTubeAdblockEnabled() {
+    return GetPrivateProfileIntW(L"Adblock", L"YouTubeAds", 1, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveYouTubeAdblockEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Adblock", L"YouTubeAds", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
 void LoadPausedDomainsIntoCore(const CoreBridge& core) {
     std::ifstream ifs(PausedFilePath());
     if (!ifs) return;
@@ -787,11 +795,12 @@ std::string ExtractTranslatedSegments(const std::string& json) {
 
 } // namespace
 
-std::wstring TranslateTextToEnglish(const std::wstring& inputText) {
+std::wstring TranslateTextToLanguage(const std::wstring& inputText, const std::wstring& targetLang) {
     if (inputText.empty()) return {};
     std::string utf8 = WideToUtf8(inputText);
     std::string encoded = UrlEncodeUtf8(utf8);
-    std::wstring path = L"/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=" + Utf8ToWide(encoded);
+    std::wstring tl = targetLang.empty() ? L"en" : targetLang;
+    std::wstring path = L"/translate_a/single?client=gtx&sl=auto&tl=" + tl + L"&dt=t&q=" + Utf8ToWide(encoded);
 
     HINTERNET hSession = WinHttpOpen(L"NanamiBrowser/0.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return inputText;
@@ -829,6 +838,54 @@ std::wstring TranslateTextToEnglish(const std::wstring& inputText) {
     return Utf8ToWide(translated);
 }
 
+std::wstring TranslateTextToEnglish(const std::wstring& inputText) {
+    return TranslateTextToLanguage(inputText, L"en");
+}
+
+std::wstring LoadTranslateTargetLang() {
+    wchar_t buf[32]{};
+    GetPrivateProfileStringW(L"Translate", L"TargetLang", L"en", buf, 32, SettingsIniPath().c_str());
+    return buf[0] ? std::wstring(buf) : L"en";
+}
+
+void SaveTranslateTargetLang(const std::wstring& lang) {
+    WritePrivateProfileStringW(L"Translate", L"TargetLang", lang.empty() ? L"en" : lang.c_str(), SettingsIniPath().c_str());
+}
+
+bool IsAutoTranslateSite(const std::wstring& host) {
+    if (host.empty()) return false;
+    std::string target = WideToUtf8(host);
+    for (auto& c : target) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    std::ifstream ifs(EnsureSubdir(L"") + L"\\auto_translate_sites.txt");
+    if (!ifs) return false;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line == target) return true;
+    }
+    return false;
+}
+
+void SetAutoTranslateSite(const std::wstring& host, bool enabled) {
+    if (host.empty()) return;
+    std::string target = WideToUtf8(host);
+    for (auto& c : target) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    std::wstring path = EnsureSubdir(L"") + L"\\auto_translate_sites.txt";
+    std::set<std::string> domains;
+    {
+        std::ifstream ifs(path);
+        std::string line;
+        while (std::getline(ifs, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (!line.empty()) domains.insert(line);
+        }
+    }
+    if (enabled) domains.insert(target);
+    else domains.erase(target);
+    std::ofstream ofs(path, std::ios::trunc);
+    for (const auto& d : domains) ofs << d << "\n";
+}
+
 namespace {
 
 std::wstring BookmarksFilePath() {
@@ -848,6 +905,14 @@ bool LoadAgentBridgeEnabled() {
 
 void SaveAgentBridgeEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Bridge", L"AntigravityEnabled", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
+bool LoadSidebarOnRight() {
+    return GetPrivateProfileIntW(L"Browser", L"SidebarRight", 0, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveSidebarOnRight(bool onRight) {
+    WritePrivateProfileStringW(L"Browser", L"SidebarRight", onRight ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
 bool InstallAntigravitySkillForUser() {
@@ -933,6 +998,117 @@ std::vector<BookmarkEntry> LoadBookmarkEntries(size_t maxCount) {
     return out;
 }
 
+static std::wstring StripHostFromUrlForAuto(const std::wstring& url) {
+    std::wstring s = ToLowerW(url);
+    size_t scheme = s.find(L"://");
+    if (scheme != std::wstring::npos) s = s.substr(scheme + 3);
+    size_t slash = s.find_first_of(L"/?#");
+    if (slash != std::wstring::npos) s = s.substr(0, slash);
+    size_t colon = s.find(L':');
+    if (colon != std::wstring::npos) s = s.substr(0, colon);
+    if (s.rfind(L"www.", 0) == 0) s.erase(0, 4);
+    else if (s.rfind(L"m.", 0) == 0) s.erase(0, 2);
+    return s;
+}
+
+static std::string UrlDecodeUtf8(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '+') {
+            out.push_back(' ');
+        } else if (in[i] == '%' && i + 2 < in.size()) {
+            auto hexVal = [](char ch) -> int {
+                if (ch >= '0' && ch <= '9') return ch - '0';
+                if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+                if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+                return -1;
+            };
+            int hi = hexVal(in[i + 1]);
+            int lo = hexVal(in[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+            out.push_back(in[i]);
+        } else {
+            out.push_back(in[i]);
+        }
+    }
+    return out;
+}
+
+std::wstring ExtractSearchQueryFromUrl(const std::wstring& url) {
+    if (url.empty()) return {};
+    std::wstring low = ToLowerW(url);
+    size_t qPos = url.find(L'?');
+    if (qPos == std::wstring::npos) return {};
+    std::wstring host = StripHostFromUrlForAuto(url);
+    bool isBing = (host == L"bing.com" || host.ends_with(L".bing.com")) && low.find(L"/search") != std::wstring::npos;
+    bool isGoogle = (host.find(L"google.") != std::wstring::npos) && low.find(L"/search") != std::wstring::npos;
+    bool isDdg = (host == L"duckduckgo.com" || host.ends_with(L".duckduckgo.com"));
+    bool isYahoo = (host == L"search.yahoo.com");
+    if (!isBing && !isGoogle && !isDdg && !isYahoo) return {};
+
+    std::string paramKey = isYahoo ? "p=" : "q=";
+    std::string qs = WideToUtf8(url.substr(qPos + 1));
+    size_t hashPos = qs.find('#');
+    if (hashPos != std::string::npos) qs = qs.substr(0, hashPos);
+
+    size_t pos = 0;
+    while (pos < qs.size()) {
+        size_t amp = qs.find('&', pos);
+        std::string pair = (amp == std::string::npos) ? qs.substr(pos) : qs.substr(pos, amp - pos);
+        if (pair.rfind(paramKey, 0) == 0) {
+            std::string decoded = UrlDecodeUtf8(pair.substr(paramKey.size()));
+            if (!decoded.empty()) return Utf8ToWide(decoded);
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    return {};
+}
+
+std::wstring FindBestDomainAutocomplete(const std::wstring& typed) {
+    std::wstring q = ToLowerW(typed);
+    while (!q.empty() && iswspace(q.front())) q.erase(q.begin());
+    while (!q.empty() && iswspace(q.back())) q.pop_back();
+    if (q.size() < 2) return {};
+    if (q[0] == L':' || q[0] == L'!') return {};
+    if (q.find(L' ') != std::wstring::npos || q.find(L'/') != std::wstring::npos || q.find(L':') != std::wstring::npos) {
+        return {};
+    }
+
+    auto matchHost = [&](const std::wstring& host) -> bool {
+        if (host.empty() || host.find(L'.') == std::wstring::npos) return false;
+        return host.rfind(q, 0) == 0 && host.size() > q.size();
+    };
+
+    for (const auto& b : LoadBookmarkEntries(200)) {
+        std::wstring h = StripHostFromUrlForAuto(b.url);
+        if (matchHost(h)) return h;
+    }
+    for (const auto& h : LoadHistoryEntries(200)) {
+        std::wstring host = StripHostFromUrlForAuto(h.url);
+        if (matchHost(host)) return host;
+    }
+    static const wchar_t* kPopularHosts[] = {
+        L"youtube.com", L"github.com", L"reddit.com", L"discord.com", L"twitch.tv",
+        L"pixiv.net", L"wikipedia.org", L"gmail.com", L"netflix.com", L"spotify.com",
+        L"bilibili.com", L"facebook.com", L"instagram.com", L"twitter.com", L"amazon.com",
+        L"chatgpt.com", L"claude.ai", L"bing.com", L"google.com"
+    };
+    for (const wchar_t* pop : kPopularHosts) {
+        std::wstring h(pop);
+        size_t dot = h.find(L'.');
+        if (dot != std::wstring::npos && h.substr(0, dot) == q) {
+            return h;
+        }
+    }
+    return {};
+}
+
 std::vector<SpotlightSuggestion> QueryLocalSiteSuggestions(const std::wstring& query, size_t maxCount) {
     std::vector<SpotlightSuggestion> out;
     std::wstring q = ToLowerW(query);
@@ -941,6 +1117,13 @@ std::vector<SpotlightSuggestion> QueryLocalSiteSuggestions(const std::wstring& q
     if (q.empty() || q[0] == L':' || q[0] == L'!') return out;
 
     std::set<std::wstring> seenUrls;
+    std::wstring topDomain = FindBestDomainAutocomplete(q);
+    if (!topDomain.empty()) {
+        std::wstring rootUrl = L"https://" + topDomain + L"/";
+        seenUrls.insert(rootUrl);
+        out.push_back({ topDomain, rootUrl, true });
+    }
+
     auto tryAdd = [&](const std::wstring& title, const std::wstring& url) {
         if (out.size() >= maxCount || url.empty() || seenUrls.count(url)) return;
         std::wstring lt = ToLowerW(title);
@@ -1578,6 +1761,16 @@ std::wstring CreateNewUserScript(bool isCss, const std::wstring& hostHint) {
     ofs.write(body.data(), static_cast<std::streamsize>(body.size()));
     WritePrivateProfileStringW(L"Enabled", fname.c_str(), L"1", ScriptsStateIniPath().c_str());
     return fullPath;
+}
+
+bool SaveUserScriptContent(const std::wstring& id, const std::wstring& newCode) {
+    if (id.empty()) return false;
+    std::wstring path = GetScriptsFolderPath() + L"\\" + id;
+    std::string utf8 = WideToUtf8(newCode);
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    ofs.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
+    return ofs.good();
 }
 
 bool ImportUserScriptFile(const std::wstring& srcPath) {

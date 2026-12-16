@@ -17,7 +17,8 @@ enum class SettingsItemId {
     ToggleAgentBridge = 5,
     CheckUpdates = 6,
     InstallRotator = 7,
-    NewWindow = 8
+    NewWindow = 8,
+    ToggleSidebarSide = 9
 };
 
 // Samsung One UI inspired Settings slideout with grouped rounded cards.
@@ -30,8 +31,9 @@ public:
     ~SettingsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, const std::wstring& buildLabel);
-    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled);
+    void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
+    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, const std::wstring& buildLabel);
+    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight);
     void Hide();
     bool IsVisible() const;
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
@@ -76,6 +78,8 @@ private:
     std::wstring m_buildLabel = L"Rotator 2-01";
     bool m_mobileSiteMode = false;
     bool m_agentBridgeEnabled = true;
+    bool m_sidebarOnRight = false;
+    bool m_rightSide = false;
 
     HFONT m_headerFont = nullptr;
     HFONT m_sectionFont = nullptr;

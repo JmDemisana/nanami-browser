@@ -128,11 +128,10 @@ void SettingsPanel::Reposition(int railWidthPx) {
 
     RECT client{};
     GetClientRect(m_owner, &client);
-    POINT topLeft{ railWidthPx + 1, 0 };
-    ClientToScreen(m_owner, &topLeft);
-
     int panelW = (std::min)(Scale(296), (std::max)(Scale(226), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
     int panelH = (std::max)(Scale(280), static_cast<int>(client.bottom - client.top));
+    POINT topLeft{ m_rightSide ? ((client.right - client.left) - railWidthPx - 1 - panelW) : (railWidthPx + 1), 0 };
+    ClientToScreen(m_owner, &topLeft);
 
     SetWindowPos(m_hwnd, HWND_TOP, topLeft.x, topLeft.y, panelW, panelH, SWP_NOACTIVATE);
     ComputeLayout();
@@ -175,47 +174,54 @@ void SettingsPanel::ComputeLayout() {
         { pad, g0Top + rowH * 2, w - pad, g0Top + rowH * 3 }
     });
 
-    // Group 1: General (Default Browser + Allow Antigravity + Check for Updates + Install Latest Rotator + New Window)
+    // Group 1: General (Sidebar position + Default Browser + Allow Antigravity + Check for Updates + Install Latest Rotator + New Window)
     int g1Top = m_group0Rect.bottom + Scale(24);
-    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 5 };
+    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 6 };
+    m_rows.push_back({
+        SettingsItemId::ToggleSidebarSide,
+        L"Sidebar position",
+        m_sidebarOnRight ? L"Right side" : L"Left side",
+        true, 1, true, false,
+        { pad, g1Top, w - pad, g1Top + rowH }
+    });
     m_rows.push_back({
         SettingsItemId::SetDefaultBrowser,
         L"Default browser",
         L"Set Nanami as your Windows default",
-        false, 1, true, false,
-        { pad, g1Top, w - pad, g1Top + rowH }
+        false, 1, false, false,
+        { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
     });
     m_rows.push_back({
         SettingsItemId::ToggleAgentBridge,
         L"Allow Antigravity control",
         m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off",
         m_agentBridgeEnabled, 1, false, false,
-        { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
+        { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
     });
     m_rows.push_back({
         SettingsItemId::CheckUpdates,
         L"Check for updates",
         L"Install latest stable release",
         false, 1, false, false,
-        { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
+        { pad, g1Top + rowH * 3, w - pad, g1Top + rowH * 4 }
     });
     m_rows.push_back({
         SettingsItemId::InstallRotator,
         L"Install latest rotator",
         m_buildLabel,
         true, 1, false, false,
-        { pad, g1Top + rowH * 3, w - pad, g1Top + rowH * 4 }
+        { pad, g1Top + rowH * 4, w - pad, g1Top + rowH * 5 }
     });
     m_rows.push_back({
         SettingsItemId::NewWindow,
         L"New window",
         L"Open a separate browser window (Ctrl+N)",
         false, 1, false, true,
-        { pad, g1Top + rowH * 4, w - pad, g1Top + rowH * 5 }
+        { pad, g1Top + rowH * 5, w - pad, g1Top + rowH * 6 }
     });
 }
 
-void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, const std::wstring& buildLabel) {
+void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, const std::wstring& buildLabel) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -225,23 +231,28 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_browserName = browserName;
     m_mobileSiteMode = mobileSiteMode;
     m_agentBridgeEnabled = agentBridgeEnabled;
+    m_sidebarOnRight = sidebarOnRight;
+    m_rightSide = sidebarOnRight;
     m_buildLabel = buildLabel;
     m_isHiding = false;
     m_hovered = SettingsItemId::None;
     Reposition(railWidthPx);
 
-    AnimateWindow(m_hwnd, 110, AW_SLIDE | AW_HOR_POSITIVE);
+    AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled) {
+void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight) {
     m_deviceName = deviceName;
     m_browserName = browserName;
     m_mobileSiteMode = mobileSiteMode;
     m_agentBridgeEnabled = agentBridgeEnabled;
+    m_sidebarOnRight = sidebarOnRight;
+    m_rightSide = sidebarOnRight;
     if (IsVisible()) {
+        Reposition(m_railWidth);
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 }
@@ -250,7 +261,7 @@ void SettingsPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
     m_lastHideTick = GetTickCount64();
-    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | AW_HOR_NEGATIVE);
+    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
@@ -437,7 +448,7 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             SettingsItemId hit = HitTest(x, y);
             if (hit == SettingsItemId::Close) {
                 Hide();
-            } else if (hit == SettingsItemId::ToggleMobileSite || hit == SettingsItemId::CycleDeviceUa || hit == SettingsItemId::CycleBrowserAs || hit == SettingsItemId::ToggleAgentBridge) {
+            } else if (hit == SettingsItemId::ToggleMobileSite || hit == SettingsItemId::CycleDeviceUa || hit == SettingsItemId::CycleBrowserAs || hit == SettingsItemId::ToggleAgentBridge || hit == SettingsItemId::ToggleSidebarSide) {
                 if (m_onAction) m_onAction(hit);
             } else if (hit != SettingsItemId::None) {
                 Hide();

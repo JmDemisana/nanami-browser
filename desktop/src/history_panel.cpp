@@ -137,11 +137,10 @@ void HistoryPanel::Reposition(int railWidthPx) {
 
     RECT client{};
     GetClientRect(m_owner, &client);
-    POINT topLeft{ railWidthPx + 1, 0 };
-    ClientToScreen(m_owner, &topLeft);
-
     int panelW = (std::min)(Scale(306), (std::max)(Scale(230), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
     int panelH = (std::max)(Scale(260), static_cast<int>(client.bottom - client.top));
+    POINT topLeft{ m_rightSide ? ((client.right - client.left) - railWidthPx - 1 - panelW) : (railWidthPx + 1), 0 };
+    ClientToScreen(m_owner, &topLeft);
 
     SetWindowPos(m_hwnd, HWND_TOP, topLeft.x, topLeft.y, panelW, panelH, SWP_NOACTIVATE);
     ComputeLayout();
@@ -194,7 +193,7 @@ void HistoryPanel::Show(int railWidthPx, const std::vector<HistoryEntry>& histor
     m_isHiding = false;
     Reposition(railWidthPx);
 
-    AnimateWindow(m_hwnd, 110, AW_SLIDE | AW_HOR_POSITIVE);
+    AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -213,7 +212,7 @@ void HistoryPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
     m_lastHideTick = GetTickCount64();
-    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | AW_HOR_NEGATIVE);
+    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();

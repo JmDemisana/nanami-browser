@@ -47,6 +47,8 @@ bool LoadLanSyncEnabled();
 void SaveLanSyncEnabled(bool enabled);
 bool LoadAgentBridgeEnabled();
 void SaveAgentBridgeEnabled(bool enabled);
+bool LoadSidebarOnRight();
+void SaveSidebarOnRight(bool onRight);
 bool InstallAntigravitySkillForUser();
 
 // Window size, position & maximized state persistence
@@ -61,9 +63,11 @@ struct SavedWindowState {
 SavedWindowState LoadWindowState();
 void SaveWindowState(HWND hwnd);
 
-// Paused adblock domains persistence
+// Paused adblock domains persistence + separate YouTube adblock toggle
 void LoadPausedDomainsIntoCore(const CoreBridge& core);
 void SavePausedDomainToggle(const std::wstring& host, bool paused);
+bool LoadYouTubeAdblockEnabled();
+void SaveYouTubeAdblockEnabled(bool enabled);
 
 // History & Bookmarks persistence
 void RecordHistoryVisit(const std::wstring& title, const std::wstring& url);
@@ -74,6 +78,8 @@ void ClearHistoryEntries();
 // Spotlight Suggestions (local bookmarks/history + live Bing autocomplete)
 std::vector<SpotlightSuggestion> QueryLocalSiteSuggestions(const std::wstring& query, size_t maxCount = 3);
 std::vector<SpotlightSuggestion> FetchBingSuggestions(const std::wstring& query, size_t maxCount = 4);
+std::wstring ExtractSearchQueryFromUrl(const std::wstring& url);
+std::wstring FindBestDomainAutocomplete(const std::wstring& typed);
 
 // Password Manager (DPAPI encrypted at rest in %LOCALAPPDATA%\NanamiBrowser\vault.dat)
 std::vector<SavedCredential> LoadSavedCredentials();
@@ -91,8 +97,13 @@ int LoadCachedFiltersIntoCore(const CoreBridge& core);
 bool HasCachedFilterFiles();
 int DownloadAndReloadOfficialFilters(const CoreBridge& core);
 
-// Native CSP-proof sitewide translation (auto-detect -> English) via WinHTTP
+// Native CSP-proof sitewide translation (auto-detect -> targetLang) via WinHTTP
+std::wstring TranslateTextToLanguage(const std::wstring& inputText, const std::wstring& targetLang);
 std::wstring TranslateTextToEnglish(const std::wstring& inputText);
+std::wstring LoadTranslateTargetLang();
+void SaveTranslateTargetLang(const std::wstring& lang);
+bool IsAutoTranslateSite(const std::wstring& host);
+void SetAutoTranslateSite(const std::wstring& host, bool enabled);
 
 // Stable & Rotator build-number update system (mirrors Nanami Anime)
 struct UpdateCheckResult {
@@ -128,5 +139,6 @@ std::vector<UserScriptEntry> LoadUserScripts();
 bool SetUserScriptEnabled(const std::wstring& id, bool enabled);
 bool DoesScriptMatchUrl(const UserScriptEntry& script, const std::wstring& url);
 std::wstring CreateNewUserScript(bool isCss, const std::wstring& hostHint);
+bool SaveUserScriptContent(const std::wstring& id, const std::wstring& newCode);
 bool ImportUserScriptFile(const std::wstring& srcPath);
 bool DeleteUserScript(const std::wstring& id);

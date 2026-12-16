@@ -19,6 +19,7 @@ public:
     ~DownloadsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
+    void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
     void Show(int railWidthPx);
     void RefreshLive();
     void Reposition(int railWidthPx);
@@ -61,6 +62,7 @@ private:
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
     int m_railWidth = 42;
+    bool m_rightSide = false;
     bool m_isHiding = false;
     bool m_trackingMouse = false;
     ULONGLONG m_lastHideTick = 0;

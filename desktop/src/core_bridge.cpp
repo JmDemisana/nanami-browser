@@ -62,6 +62,12 @@ CoreBridge::CoreBridge() {
         m_vaultShareActive = reinterpret_cast<FnVaultShareActive>(GetProcAddress(mod, "nanami_vault_share_is_active"));
         m_vaultPeers = reinterpret_cast<FnVaultPeers>(GetProcAddress(mod, "nanami_vault_get_peers_tsv"));
         m_vaultPull = reinterpret_cast<FnVaultPull>(GetProcAddress(mod, "nanami_vault_pull"));
+        m_syncLocalIp = reinterpret_cast<FnSyncLocalIp>(GetProcAddress(mod, "nanami_sync_local_ip"));
+        m_vaultReceiveStart = reinterpret_cast<FnVaultReceiveStart>(GetProcAddress(mod, "nanami_vault_receive_start"));
+        m_vaultReceiveStop = reinterpret_cast<FnVaultReceiveStop>(GetProcAddress(mod, "nanami_vault_receive_stop"));
+        m_vaultReceiveActive = reinterpret_cast<FnVaultReceiveActive>(GetProcAddress(mod, "nanami_vault_receive_is_active"));
+        m_vaultTakeReceived = reinterpret_cast<FnVaultTakeReceived>(GetProcAddress(mod, "nanami_vault_take_received"));
+        m_vaultPush = reinterpret_cast<FnVaultPush>(GetProcAddress(mod, "nanami_vault_push"));
     }
 }
 
@@ -277,4 +283,52 @@ int CoreBridge::VaultPull(const std::wstring& ip, int port, const std::wstring& 
     if (res < 0) return res;
     outTsv = Utf8ToWide(std::string_view(buf.data(), static_cast<size_t>(res)));
     return 0;
+}
+
+std::wstring CoreBridge::SyncLocalIp() const {
+    if (!m_syncLocalIp) return L"127.0.0.1";
+    char buf[64]{};
+    if (m_syncLocalIp(buf, sizeof(buf)) == 0) return Utf8ToWide(buf);
+    return L"127.0.0.1";
+}
+
+int CoreBridge::VaultReceiveStart(std::wstring& outCode, std::wstring& outIp) const {
+    outCode.clear();
+    outIp.clear();
+    if (!m_vaultReceiveStart) return -1;
+    char codeBuf[16]{};
+    char ipBuf[64]{};
+    int port = m_vaultReceiveStart(codeBuf, sizeof(codeBuf), ipBuf, sizeof(ipBuf));
+    if (port > 0) {
+        outCode = Utf8ToWide(codeBuf);
+        outIp = Utf8ToWide(ipBuf);
+    }
+    return port;
+}
+
+void CoreBridge::VaultReceiveStop() const {
+    if (m_vaultReceiveStop) m_vaultReceiveStop();
+}
+
+bool CoreBridge::VaultReceiveIsActive() const {
+    if (!m_vaultReceiveActive) return false;
+    return m_vaultReceiveActive() != 0;
+}
+
+bool CoreBridge::VaultTakeReceived(std::wstring& outTsv) const {
+    outTsv.clear();
+    if (!m_vaultTakeReceived) return false;
+    std::vector<char> buf(2 * 1024 * 1024, '\0');
+    int n = m_vaultTakeReceived(buf.data(), buf.size());
+    if (n < 0) return false;
+    outTsv = Utf8ToWide(std::string_view(buf.data(), static_cast<size_t>(n)));
+    return true;
+}
+
+int CoreBridge::VaultPush(const std::wstring& ip, int port, const std::wstring& code, const std::wstring& credsTsv) const {
+    if (!m_vaultPush) return -3;
+    std::string ipUtf8 = WideToUtf8(ip);
+    std::string codeUtf8 = WideToUtf8(code);
+    std::string tsvUtf8 = WideToUtf8(credsTsv);
+    return m_vaultPush(ipUtf8.c_str(), port, codeUtf8.c_str(), tsvUtf8.c_str());
 }
