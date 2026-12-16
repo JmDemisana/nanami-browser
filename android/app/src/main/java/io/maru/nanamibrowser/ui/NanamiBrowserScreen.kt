@@ -691,69 +691,52 @@ fun NanamiBrowserScreen(
             }
         }
 
-        // Phone overlay: desktop-style sidebar opens cleanly on two-finger tap
+        // Phone overlay: sleek Samsung One UI icon grid opens on two-finger tap
         if (!isTablet) {
             AnimatedVisibility(
                 visible = mobileRailOpen,
-                enter = fadeIn(),
-                exit = fadeOut()
+                enter = fadeIn() + scaleIn(initialScale = 0.94f),
+                exit = fadeOut() + scaleOut(targetScale = 0.94f)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            activeDrawer = ActiveDrawer.None
-                            mobileRailOpen = false
-                        }
+                MobileGridMenuOverlay(
+                    currentHost = if (isStartPage) "" else NanamiCore.formatHost(currentUrl),
+                    canGoBack = canGoBack,
+                    canGoForward = canGoForward,
+                    isLoading = isLoading,
+                    hasRunningScripts = runningScriptsCount > 0,
+                    onDismiss = { mobileRailOpen = false },
+                    onHome = {
+                        mobileRailOpen = false
+                        loadStartPage(webViewRef)
+                    },
+                    onOpenSpotlight = {
+                        mobileRailOpen = false
+                        spotlightVisible = true
+                    },
+                    onBack = {
+                        mobileRailOpen = false
+                        webViewRef?.goBack()
+                    },
+                    onForward = {
+                        mobileRailOpen = false
+                        webViewRef?.goForward()
+                    },
+                    onReloadOrStop = {
+                        mobileRailOpen = false
+                        if (isLoading) webViewRef?.stopLoading()
+                        else if (isStartPage) loadStartPage(webViewRef)
+                        else webViewRef?.reload()
+                    },
+                    onNewWindow = {
+                        mobileRailOpen = false
+                        onOpenNewWindow(null)
+                    },
+                    onOpenDrawer = { d ->
+                        mobileRailOpen = false
+                        spotlightVisible = false
+                        activeDrawer = d
+                    }
                 )
-            }
-
-            AnimatedVisibility(
-                visible = mobileRailOpen,
-                enter = slideInHorizontally { -it } + fadeIn(),
-                exit = slideOutHorizontally { -it } + fadeOut()
-            ) {
-                Row(modifier = Modifier.fillMaxHeight()) {
-                    NanamiNavigationRail(
-                        canGoBack = canGoBack,
-                        canGoForward = canGoForward,
-                        isLoading = isLoading,
-                        hasRunningScripts = runningScriptsCount > 0,
-                        onBrandClick = {
-                            activeDrawer = ActiveDrawer.None
-                            mobileRailOpen = false
-                            loadStartPage(webViewRef)
-                        },
-                        onOpenSpotlight = {
-                            activeDrawer = ActiveDrawer.None
-                            mobileRailOpen = false
-                            spotlightVisible = true
-                        },
-                        onBack = {
-                            mobileRailOpen = false
-                            webViewRef?.goBack()
-                        },
-                        onForward = {
-                            mobileRailOpen = false
-                            webViewRef?.goForward()
-                        },
-                        onReloadOrStop = {
-                            mobileRailOpen = false
-                            if (isLoading) webViewRef?.stopLoading()
-                            else if (isStartPage) loadStartPage(webViewRef)
-                            else webViewRef?.reload()
-                        },
-                        onToggleDrawer = { d ->
-                            spotlightVisible = false
-                            activeDrawer = if (activeDrawer == d) ActiveDrawer.None else d
-                        }
-                    )
-                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(RailDivider))
-                }
             }
         }
 
@@ -769,7 +752,7 @@ fun NanamiBrowserScreen(
             )
         }
 
-        val railOffset = if (isTablet || mobileRailOpen) 47 else 0
+        val railOffset = if (isTablet) 47 else 0
 
         // Built-in Scripts & Styles drawer
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Scripts, enter = fadeIn(), exit = fadeOut()) {
@@ -1033,6 +1016,153 @@ fun NanamiBrowserScreen(
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun MobileGridMenuOverlay(
+    currentHost: String,
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    isLoading: Boolean,
+    hasRunningScripts: Boolean,
+    onDismiss: () -> Unit,
+    onHome: () -> Unit,
+    onOpenSpotlight: () -> Unit,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onReloadOrStop: () -> Unit,
+    onNewWindow: () -> Unit,
+    onOpenDrawer: (ActiveDrawer) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.58f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .padding(horizontal = 16.dp, vertical = 22.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(PanelBg)
+                .border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Top Address Bar pill + Nanami Home badge
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .clickable(onClick = onHome),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_nanami_browser_logo),
+                        contentDescription = "Home",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AccentPill)
+                        .clickable(onClick = onOpenSpotlight)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Public, null, tint = AccentFg, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = currentHost.ifEmpty { "Search or enter address" },
+                        color = if (currentHost.isEmpty()) TextMuted else TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Row 1: Navigation controls
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileGridTile(Icons.AutoMirrored.Rounded.ArrowBack, "Back", enabled = canGoBack, accent = false, modifier = Modifier.weight(1f), onClick = onBack)
+                MobileGridTile(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", enabled = canGoForward, accent = false, modifier = Modifier.weight(1f), onClick = onForward)
+                MobileGridTile(
+                    if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                    if (isLoading) "Stop" else "Reload",
+                    enabled = true,
+                    accent = isLoading,
+                    modifier = Modifier.weight(1f),
+                    onClick = onReloadOrStop
+                )
+                MobileGridTile(Icons.Rounded.Add, "New Win", enabled = true, accent = false, modifier = Modifier.weight(1f), onClick = onNewWindow)
+            }
+
+            // Row 2: Browser tools & panels
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileGridTile(Icons.Rounded.Code, "Scripts", enabled = true, accent = hasRunningScripts, modifier = Modifier.weight(1f)) {
+                    onOpenDrawer(ActiveDrawer.Scripts)
+                }
+                MobileGridTile(Icons.Rounded.Shield, "Ad Block", enabled = true, accent = true, modifier = Modifier.weight(1f)) {
+                    onOpenDrawer(ActiveDrawer.Shield)
+                }
+                MobileGridTile(Icons.Rounded.History, "History", enabled = true, accent = false, modifier = Modifier.weight(1f)) {
+                    onOpenDrawer(ActiveDrawer.History)
+                }
+                MobileGridTile(Icons.Rounded.Settings, "Settings", enabled = true, accent = false, modifier = Modifier.weight(1f)) {
+                    onOpenDrawer(ActiveDrawer.Settings)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileGridTile(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    accent: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val bg = when {
+        !enabled -> CardBg.copy(alpha = 0.55f)
+        accent -> MasterOnBg
+        else -> CardBg
+    }
+    val tint = when {
+        !enabled -> TextMuted.copy(alpha = 0.35f)
+        accent -> OneUiBlue
+        else -> TextPrimary
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(icon, label, tint = tint, modifier = Modifier.size(22.dp))
+        Text(label, color = if (enabled) TextPrimary else TextMuted.copy(alpha = 0.4f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

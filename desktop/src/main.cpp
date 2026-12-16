@@ -2438,38 +2438,6 @@ private:
                 return 0;
             }
 
-            case WM_APP_HIRES_ICON: {
-                auto* payload = reinterpret_cast<HiResIconPayload*>(lParam);
-                if (payload) {
-                    if (!m_isStartPage && m_currentUrl == payload->pageUrl && m_wicFactory && !payload->bytes.empty()) {
-                        IStream* memStream = SHCreateMemStream(
-                            reinterpret_cast<const BYTE*>(payload->bytes.data()),
-                            static_cast<UINT>(payload->bytes.size())
-                        );
-                        if (memStream) {
-                            IWICBitmapDecoder* decoder = nullptr;
-                            IWICBitmapFrameDecode* frame = nullptr;
-                            if (SUCCEEDED(m_wicFactory->CreateDecoderFromStream(
-                                    memStream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
-                                decoder &&
-                                SUCCEEDED(decoder->GetFrame(0, &frame)) &&
-                                frame) {
-                                UINT fw = 0, fh = 0;
-                                frame->GetSize(&fw, &fh);
-                                if (fw >= 32 && fh >= 32) {
-                                    ApplyWicFrameAsWindowIcon(frame);
-                                }
-                            }
-                            if (frame) frame->Release();
-                            if (decoder) decoder->Release();
-                            memStream->Release();
-                        }
-                    }
-                    delete payload;
-                }
-                return 0;
-            }
-
             case WM_APP_AGENT_CMD: {
                 auto* cmd = reinterpret_cast<AgentBridgeCommand*>(lParam);
                 ExecuteAgentCommand(cmd);
