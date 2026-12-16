@@ -136,6 +136,23 @@ pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_adblockRuleCou
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_adblockGetCosmeticCssNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    page_url: JString,
+) -> jstring {
+    let page: String = env.get_string(&page_url).map(|s| s.into()).unwrap_or_default();
+    let css = if let Ok(engine) = global_engine().read() {
+        engine.cosmetic_css_for_page(&page)
+    } else {
+        String::new()
+    };
+    env.new_string(css)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_syncStartNative(
     mut env: JNIEnv,
     _class: JClass,

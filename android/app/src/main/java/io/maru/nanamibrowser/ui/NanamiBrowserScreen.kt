@@ -96,7 +96,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -278,6 +280,60 @@ private fun escapeJs(s: String): String =
         .replace("'", "\\'")
         .replace("\n", "\\n")
         .replace("\r", "")
+
+private val ANDROID_FILTER_SOURCES = listOf(
+    "peter_lowe.txt" to "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
+    "ublock_filters.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+    "ublock_privacy.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
+    "easylist.txt" to "https://easylist.to/easylist/easylist.txt",
+    "easyprivacy.txt" to "https://easylist.to/easylist/easyprivacy.txt",
+    "hagezi_light.txt" to "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
+)
+
+private fun loadOrFetchAndroidFilters(context: Context, forceDownload: Boolean) {
+    val dir = File(context.filesDir, "filters").apply { mkdirs() }
+    if (forceDownload || ANDROID_FILTER_SOURCES.any { !File(dir, it.first).exists() }) {
+        for ((name, urlStr) in ANDROID_FILTER_SOURCES) {
+            val f = File(dir, name)
+            if (!forceDownload && f.exists() && f.length() > 100) continue
+            runCatching {
+                val conn = URL(urlStr).openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 15000
+                conn.instanceFollowRedirects = true
+                if (conn.responseCode in 200..299) {
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    if (bytes.isNotEmpty()) f.writeBytes(bytes)
+                }
+            }
+        }
+    }
+    NanamiCore.adblockLoadText("", true)
+    for ((name, _) in ANDROID_FILTER_SOURCES) {
+        val f = File(dir, name)
+        if (f.exists()) {
+            runCatching { NanamiCore.adblockLoadText(f.readText(), false) }
+        }
+    }
+}
+
+private fun injectCosmeticCssAndroid(wv: WebView?, url: String?) {
+    if (wv == null || url.isNullOrBlank() || url == "about:blank" || url.startsWith("data:")) return
+    val css = NanamiCore.adblockGetCosmeticCss(url)
+    if (css.isBlank()) return
+    val js = """(() => {
+        let s = document.getElementById('nanami-shield-css');
+        if (!s) { s = document.createElement('style'); s.id = 'nanami-shield-css'; (document.head || document.documentElement).appendChild(s); }
+        s.textContent = '${escapeJs(css)}';
+    })();"""
+    wv.evaluateJavascript(js, null)
+}
+
+private class BlockedAbortStream : InputStream() {
+    override fun read(): Int {
+        throw IOException("ERR_BLOCKED_BY_CLIENT")
+    }
+}
 
 private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
     if (wv == null || url.isNullOrBlank()) return
@@ -723,6 +779,9 @@ fun NanamiBrowserScreen(
     LaunchedEffect(Unit) {
         NanamiCore.syncSetEnabled(lanSyncEnabled)
         NanamiCore.syncStart(Build.MODEL ?: "Android", "Android")
+        withContext(Dispatchers.IO) {
+            loadOrFetchAndroidFilters(context, forceDownload = false)
+        }
     }
 
     fun loadStartPage(wv: WebView?) {
@@ -896,7 +955,7 @@ fun NanamiBrowserScreen(
                                     if (request.isForMainFrame) return null
                                     if (NanamiCore.adblockShouldBlock(reqUrl, currentUrl, 0)) {
                                         blockedOnPage += 1
-                                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                        return WebResourceResponse("text/plain", "utf-8", BlockedAbortStream())
                                     }
                                     return null
                                 }
@@ -926,6 +985,7 @@ fun NanamiBrowserScreen(
 
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     super.onPageCommitVisible(view, url)
+                                    injectCosmeticCssAndroid(view, url)
                                     injectBingAppUpsellBlocker(view, url)
                                 }
 
@@ -938,6 +998,7 @@ fun NanamiBrowserScreen(
                                         onTitleChanged(title)
                                         historyList = recordPersistentHistoryVisit(context, title, url)
                                         NanamiCore.syncAnnounce(url, title)
+                                        injectCosmeticCssAndroid(view, url)
                                         injectBingAppUpsellBlocker(view, url)
                                         injectScriptsIntoWebView(view, url, userScripts)
                                     }

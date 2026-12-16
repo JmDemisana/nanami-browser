@@ -215,17 +215,36 @@ std::wstring GetComputerDisplayName() {
     return L"Windows PC";
 }
 
-int MapWebResourceContext(COREWEBVIEW2_WEB_RESOURCE_CONTEXT ctx) {
-    switch (ctx) {
-        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT: return 1;
-        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT: return 2;
-        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE: return 3;
-        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET: return 4;
-        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST:
-        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH: return 5;
-        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA: return 7;
-        default: return 0;
+int MapCdpResourceType(const std::wstring& type) {
+    if (type == L"Document") return 1;
+    if (type == L"Script") return 2;
+    if (type == L"Image") return 3;
+    if (type == L"Stylesheet") return 4;
+    if (type == L"XHR" || type == L"Fetch" || type == L"Ping" || type == L"EventSource") return 5;
+    if (type == L"SubFrame") return 6;
+    if (type == L"Media") return 7;
+    return 0;
+}
+
+std::wstring ExtractJsonFieldW(const std::wstring& json, const std::wstring& key, size_t startPos = 0) {
+    std::wstring needle = L"\"" + key + L"\"";
+    size_t pos = json.find(needle, startPos);
+    if (pos == std::wstring::npos) return {};
+    size_t colon = json.find(L':', pos + needle.size());
+    if (colon == std::wstring::npos) return {};
+    size_t q1 = json.find(L'"', colon + 1);
+    if (q1 == std::wstring::npos) return {};
+    std::wstring out;
+    for (size_t i = q1 + 1; i < json.size(); ++i) {
+        wchar_t c = json[i];
+        if (c == L'"') break;
+        if (c == L'\\' && i + 1 < json.size()) {
+            out.push_back(json[++i]);
+        } else {
+            out.push_back(c);
+        }
     }
+    return out;
 }
 
 std::wstring PermissionKindLabel(COREWEBVIEW2_PERMISSION_KIND kind) {
@@ -342,6 +361,7 @@ public:
         if (m_defaultBigIcon) DestroyIcon(m_defaultBigIcon);
         if (m_defaultSmallIcon) DestroyIcon(m_defaultSmallIcon);
         if (m_wicFactory) m_wicFactory->Release();
+        if (m_fetchPausedReceiver) m_fetchPausedReceiver->Release();
         if (m_webview18) m_webview18->Release();
         if (m_webview15) m_webview15->Release();
         if (m_webview11) m_webview11->Release();
@@ -516,13 +536,12 @@ public:
         ShowWindow(m_hwnd, (winState.valid && winState.maximized) ? SW_SHOWMAXIMIZED : SW_SHOW);
         UpdateWindow(m_hwnd);
 
-        // Load cached official filter lists in the background (and auto-fetch once if empty)
+        // Load cached official filter lists immediately, then download any missing lists in the background
         HWND targetHwnd = m_hwnd;
         const CoreBridge* corePtr = &m_core;
         std::thread([targetHwnd, corePtr]() {
-            if (HasCachedFilterFiles()) {
-                LoadCachedFiltersIntoCore(*corePtr);
-            } else {
+            LoadCachedFiltersIntoCore(*corePtr);
+            if (!HasCachedFilterFiles()) {
                 DownloadAndReloadOfficialFilters(*corePtr);
             }
             if (IsWindow(targetHwnd)) {
@@ -1105,43 +1124,54 @@ private:
 
         EventRegistrationToken token{};
 
-        // 1. Native Rust Ad & Tracker Blocking on every subresource
-        m_webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-        auto* resReq = MakeCallback<
-            ICoreWebView2WebResourceRequestedEventHandler,
-            ICoreWebView2*,
-            ICoreWebView2WebResourceRequestedEventArgs*
-        >([this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT ctx{};
-            args->get_ResourceContext(&ctx);
-            int rt = MapWebResourceContext(ctx);
-            if (rt == 1) return S_OK; // Never block top-level user navigations
+        // 1. Native Rust Ad & Tracker Blocking via Chromium CDP Fetch (true net::ERR_BLOCKED_BY_CLIENT so no-cors fetch rejects!)
+        if (SUCCEEDED(m_webview->GetDevToolsProtocolEventReceiver(L"Fetch.requestPaused", &m_fetchPausedReceiver)) && m_fetchPausedReceiver) {
+            auto* fetchHandler = MakeCallback<
+                ICoreWebView2DevToolsProtocolEventReceivedEventHandler,
+                ICoreWebView2*,
+                ICoreWebView2DevToolsProtocolEventReceivedEventArgs*
+            >([this](ICoreWebView2* sender, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) -> HRESULT {
+                LPWSTR jsonPtr = nullptr;
+                if (FAILED(args->get_ParameterObjectAsJson(&jsonPtr)) || !jsonPtr) return S_OK;
+                std::wstring json(jsonPtr);
+                CoTaskMemFree(jsonPtr);
 
-            ICoreWebView2WebResourceRequest* req = nullptr;
-            if (SUCCEEDED(args->get_Request(&req)) && req) {
-                LPWSTR uri = nullptr;
-                if (SUCCEEDED(req->get_Uri(&uri)) && uri) {
-                    if (m_core.AdblockShouldBlock(uri, m_currentUrl, rt)) {
-                        ICoreWebView2WebResourceResponse* emptyResp = nullptr;
-                        if (m_env && SUCCEEDED(m_env->CreateWebResourceResponse(
-                                nullptr, 403, L"Blocked", L"Content-Type: text/plain", &emptyResp)) && emptyResp) {
-                            args->put_Response(emptyResp);
-                            emptyResp->Release();
-                        }
-                        ++m_blockedOnPage;
-                        if (m_shield && m_shield->IsVisible()) {
-                            std::wstring host = m_core.FormatHost(m_currentUrl);
-                            m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
-                        }
-                    }
-                    CoTaskMemFree(uri);
+                std::wstring reqId = ExtractJsonFieldW(json, L"requestId");
+                if (reqId.empty()) return S_OK;
+
+                size_t reqObjPos = json.find(L"\"request\"");
+                std::wstring url = (reqObjPos != std::wstring::npos) ? ExtractJsonFieldW(json, L"url", reqObjPos) : L"";
+                std::wstring resType = ExtractJsonFieldW(json, L"resourceType");
+                int rt = MapCdpResourceType(resType);
+
+                std::wstring pageUrl = m_currentUrl;
+                if (pageUrl.empty() && reqObjPos != std::wstring::npos) {
+                    pageUrl = ExtractJsonFieldW(json, L"Referer", reqObjPos);
                 }
-                req->Release();
-            }
-            return S_OK;
-        });
-        m_webview->add_WebResourceRequested(resReq, &token);
-        resReq->Release();
+
+                bool shouldBlock = (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
+                if (shouldBlock) {
+                    std::wstring params = L"{\"requestId\":\"" + reqId + L"\",\"errorReason\":\"BlockedByClient\"}";
+                    sender->CallDevToolsProtocolMethod(L"Fetch.failRequest", params.c_str(), nullptr);
+                    ++m_blockedOnPage;
+                    if (m_shield && m_shield->IsVisible()) {
+                        std::wstring host = m_core.FormatHost(m_currentUrl);
+                        m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                    }
+                } else {
+                    std::wstring params = L"{\"requestId\":\"" + reqId + L"\"}";
+                    sender->CallDevToolsProtocolMethod(L"Fetch.continueRequest", params.c_str(), nullptr);
+                }
+                return S_OK;
+            });
+            m_fetchPausedReceiver->add_DevToolsProtocolEventReceived(fetchHandler, &token);
+            fetchHandler->Release();
+            m_webview->CallDevToolsProtocolMethod(
+                L"Fetch.enable",
+                L"{\"patterns\":[{\"urlPattern\":\"*\",\"requestStage\":\"Request\"}]}",
+                nullptr
+            );
+        }
 
         // 2. Cosmetic CSS hiding on DOMContentLoaded
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview2))) && m_webview2) {
@@ -2714,6 +2744,7 @@ private:
     ICoreWebView2_11* m_webview11 = nullptr;
     ICoreWebView2_15* m_webview15 = nullptr;
     ICoreWebView2_18* m_webview18 = nullptr;
+    ICoreWebView2DevToolsProtocolEventReceiver* m_fetchPausedReceiver = nullptr;
 
     std::wstring m_initialUrl;
     std::wstring m_currentUrl;

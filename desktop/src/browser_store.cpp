@@ -41,8 +41,10 @@ struct FilterSource {
 const FilterSource kOfficialFilterSources[] = {
     { L"peter_lowe.txt", L"pgl.yoyo.org", L"/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext" },
     { L"ublock_filters.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/filters.txt" },
+    { L"ublock_privacy.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/privacy.txt" },
     { L"easylist.txt", L"easylist.to", L"/easylist/easylist.txt" },
-    { L"easyprivacy.txt", L"easylist.to", L"/easylist/easyprivacy.txt" }
+    { L"easyprivacy.txt", L"easylist.to", L"/easylist/easyprivacy.txt" },
+    { L"hagezi_light.txt", L"raw.githubusercontent.com", L"/hagezi/dns-blocklists/main/adblock/light.txt" }
 };
 
 std::wstring EnsureSubdir(const std::wstring& sub) {
@@ -333,11 +335,11 @@ bool HasCachedFilterFiles() {
     std::wstring dir = EnsureSubdir(L"filters");
     for (const auto& src : kOfficialFilterSources) {
         std::wstring file = dir + L"\\" + src.filename;
-        if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            return true;
+        if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            return false;
         }
     }
-    return false;
+    return true;
 }
 
 int LoadCachedFiltersIntoCore(const CoreBridge& core) {

@@ -30,6 +30,7 @@ object NanamiCore {
     @JvmStatic private external fun adblockIsSitePausedNative(host: String): Boolean
     @JvmStatic private external fun adblockLoadTextNative(text: String, clearExisting: Boolean): Int
     @JvmStatic private external fun adblockRuleCountNative(): Int
+    @JvmStatic private external fun adblockGetCosmeticCssNative(pageUrl: String): String?
 
     @JvmStatic private external fun syncStartNative(deviceName: String, platform: String)
     @JvmStatic private external fun syncSetEnabledNative(enabled: Boolean)
@@ -73,6 +74,9 @@ object NanamiCore {
 
     fun adblockRuleCount(): Int =
         if (nativeLoaded) runCatching { adblockRuleCountNative() }.getOrDefault(0) else 0
+
+    fun adblockGetCosmeticCss(pageUrl: String): String =
+        if (nativeLoaded) runCatching { adblockGetCosmeticCssNative(pageUrl) }.getOrNull().orEmpty() else ""
 
     fun syncStart(deviceName: String, platform: String) {
         if (nativeLoaded) runCatching { syncStartNative(deviceName, platform) }

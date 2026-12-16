@@ -415,7 +415,7 @@ fn parse_options(opts: &str) -> ParsedOptions {
             "script" => out.type_mask |= MASK_SCRIPT,
             "image" => out.type_mask |= MASK_IMAGE,
             "stylesheet" | "css" => out.type_mask |= MASK_STYLE,
-            "xmlhttprequest" | "xhr" => out.type_mask |= MASK_XHR,
+            "xmlhttprequest" | "xhr" | "fetch" | "ping" => out.type_mask |= MASK_XHR,
             "subdocument" | "frame" => out.type_mask |= MASK_SUBDOC,
             "media" => out.type_mask |= MASK_MEDIA,
             "important" | "all" | "popup" => {}
@@ -498,8 +498,26 @@ fn rule_matches(
             return false;
         }
     }
-    if !rule.path_substr.is_empty() && !req_lower.contains(&rule.path_substr) {
+    if !rule.path_substr.is_empty() && !path_matches_wildcard(req_lower, &rule.path_substr) {
         return false;
+    }
+    true
+}
+
+fn path_matches_wildcard(haystack: &str, pattern: &str) -> bool {
+    if !pattern.contains('*') {
+        return haystack.contains(pattern);
+    }
+    let mut rest = haystack;
+    for part in pattern.split('*') {
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(pos) = rest.find(part) {
+            rest = &rest[pos + part.len()..];
+        } else {
+            return false;
+        }
     }
     true
 }
