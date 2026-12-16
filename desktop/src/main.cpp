@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commctrl.h>
+#include <wincodec.h>
 
 #include <WebView2.h>
 
@@ -15,6 +16,7 @@
 #include "core_bridge.h"
 #include "default_browser.h"
 #include "resource.h"
+#include "settings_panel.h"
 #include "spotlight.h"
 #include "start_page.h"
 
@@ -99,11 +101,10 @@ enum class RailAction {
     None = -1,
     Brand = 0,
     Address = 1,
-    NewWindow = 2,
-    Back = 3,
-    Forward = 4,
-    Reload = 5,
-    DefaultBrowser = 6
+    Back = 2,
+    Forward = 3,
+    Reload = 4,
+    Settings = 5
 };
 
 struct RailItem {
@@ -149,6 +150,71 @@ std::wstring GetProfileDataFolder() {
     return L"NanamiBrowserProfile";
 }
 
+HICON CreateHIconFromWicFrame(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame, UINT size) {
+    if (!factory || !frame || size == 0) return nullptr;
+
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* converter = nullptr;
+    HICON result = nullptr;
+
+    if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
+        SUCCEEDED(scaler->Initialize(frame, size, size, WICBitmapInterpolationModeFant)) &&
+        SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
+        SUCCEEDED(converter->Initialize(
+            scaler,
+            GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            nullptr,
+            0.0,
+            WICBitmapPaletteTypeCustom
+        ))) {
+        BITMAPV5HEADER bi{};
+        bi.bV5Size = sizeof(bi);
+        bi.bV5Width = static_cast<LONG>(size);
+        bi.bV5Height = -static_cast<LONG>(size); // top-down
+        bi.bV5Planes = 1;
+        bi.bV5BitCount = 32;
+        bi.bV5Compression = BI_BITFIELDS;
+        bi.bV5RedMask = 0x00FF0000;
+        bi.bV5GreenMask = 0x0000FF00;
+        bi.bV5BlueMask = 0x000000FF;
+        bi.bV5AlphaMask = 0xFF000000;
+
+        void* bits = nullptr;
+        HDC screenDc = GetDC(nullptr);
+        HBITMAP hbmColor = CreateDIBSection(
+            screenDc,
+            reinterpret_cast<BITMAPINFO*>(&bi),
+            DIB_RGB_COLORS,
+            &bits,
+            nullptr,
+            0
+        );
+        ReleaseDC(nullptr, screenDc);
+
+        if (hbmColor && bits) {
+            UINT stride = size * 4;
+            UINT bufSize = stride * size;
+            if (SUCCEEDED(converter->CopyPixels(nullptr, stride, bufSize, static_cast<BYTE*>(bits)))) {
+                HBITMAP hbmMask = CreateBitmap(static_cast<int>(size), static_cast<int>(size), 1, 1, nullptr);
+                if (hbmMask) {
+                    ICONINFO ii{};
+                    ii.fIcon = TRUE;
+                    ii.hbmMask = hbmMask;
+                    ii.hbmColor = hbmColor;
+                    result = CreateIconIndirect(&ii);
+                    DeleteObject(hbmMask);
+                }
+            }
+            DeleteObject(hbmColor);
+        }
+    }
+
+    if (converter) converter->Release();
+    if (scaler) scaler->Release();
+    return result;
+}
+
 class BrowserWindow {
 public:
     BrowserWindow(HINSTANCE hInstance, std::wstring initialUrl)
@@ -156,6 +222,11 @@ public:
 
     ~BrowserWindow() {
         FreePaintResources();
+        ClearDynamicIcons();
+        if (m_defaultBigIcon) DestroyIcon(m_defaultBigIcon);
+        if (m_defaultSmallIcon) DestroyIcon(m_defaultSmallIcon);
+        if (m_wicFactory) m_wicFactory->Release();
+        if (m_webview15) m_webview15->Release();
         if (m_webview) m_webview->Release();
         if (m_controller) {
             m_controller->Close();
@@ -165,12 +236,13 @@ public:
     }
 
     bool Create() {
-        HICON bigIcon = static_cast<HICON>(LoadImageW(
+        m_defaultBigIcon = static_cast<HICON>(LoadImageW(
             m_hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR
         ));
-        HICON smallIcon = static_cast<HICON>(LoadImageW(
+        m_defaultSmallIcon = static_cast<HICON>(LoadImageW(
             m_hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR
         ));
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&m_wicFactory));
 
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
@@ -178,8 +250,8 @@ public:
         wc.lpfnWndProc = BrowserWindow::WndProc;
         wc.hInstance = m_hInstance;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = bigIcon ? bigIcon : LoadIconW(nullptr, IDI_APPLICATION);
-        wc.hIconSm = smallIcon ? smallIcon : wc.hIcon;
+        wc.hIcon = m_defaultBigIcon ? m_defaultBigIcon : LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIconSm = m_defaultSmallIcon ? m_defaultSmallIcon : wc.hIcon;
         wc.lpszClassName = kMainClassName;
         RegisterClassExW(&wc);
 
@@ -212,6 +284,20 @@ public:
             }
         );
         m_spotlight->Create(m_hInstance, m_hwnd);
+
+        m_settings = std::make_unique<SettingsPanel>(
+            [this](SettingsItemId item) {
+                if (item == SettingsItemId::SetDefaultBrowser) {
+                    OpenDefaultAppsSettings(m_hwnd);
+                } else if (item == SettingsItemId::NewWindow) {
+                    SpawnNewBrowserWindow(L"");
+                }
+            },
+            [this]() {
+                FocusWebView();
+            }
+        );
+        m_settings->Create(m_hInstance, m_hwnd);
 
         ShowWindow(m_hwnd, SW_SHOW);
         UpdateWindow(m_hwnd);
@@ -398,6 +484,7 @@ private:
         >([this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
             m_isLoading = false;
             SyncNavigationState();
+            RefreshWindowFavicon();
             InvalidateRailOnly();
             return S_OK;
         });
@@ -438,6 +525,20 @@ private:
         });
         m_webview->add_DocumentTitleChanged(titleChanged, &token);
         titleChanged->Release();
+
+        // Dynamically sync Windows taskbar & titlebar icon with the current site's favicon
+        if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview15))) && m_webview15) {
+            auto* favChanged = MakeCallback<
+                ICoreWebView2FaviconChangedEventHandler,
+                ICoreWebView2*,
+                IUnknown*
+            >([this](ICoreWebView2*, IUnknown*) -> HRESULT {
+                RefreshWindowFavicon();
+                return S_OK;
+            });
+            m_webview15->add_FaviconChanged(favChanged, &token);
+            favChanged->Release();
+        }
 
         auto* newWin = MakeCallback<
             ICoreWebView2NewWindowRequestedEventHandler,
@@ -502,9 +603,74 @@ private:
         accel->Release();
     }
 
+    void ClearDynamicIcons() {
+        if (m_dynamicBigIcon) { DestroyIcon(m_dynamicBigIcon); m_dynamicBigIcon = nullptr; }
+        if (m_dynamicSmallIcon) { DestroyIcon(m_dynamicSmallIcon); m_dynamicSmallIcon = nullptr; }
+    }
+
+    void RestoreDefaultWindowIcon() {
+        if (!m_hwnd) return;
+        SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(m_defaultBigIcon));
+        SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(m_defaultSmallIcon));
+        ClearDynamicIcons();
+    }
+
+    void RefreshWindowFavicon() {
+        if (m_isStartPage) {
+            RestoreDefaultWindowIcon();
+            return;
+        }
+        if (!m_webview15 || !m_wicFactory) return;
+
+        auto* handler = MakeCallback<
+            ICoreWebView2GetFaviconCompletedHandler,
+            HRESULT,
+            IStream*
+        >([this](HRESULT hr, IStream* stream) -> HRESULT {
+            if (m_isStartPage || FAILED(hr) || !stream) {
+                RestoreDefaultWindowIcon();
+                return S_OK;
+            }
+            LARGE_INTEGER zero{};
+            stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+
+            IWICBitmapDecoder* decoder = nullptr;
+            IWICBitmapFrameDecode* frame = nullptr;
+            if (SUCCEEDED(m_wicFactory->CreateDecoderFromStream(
+                    stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+                decoder &&
+                SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+                frame) {
+                HICON newBig = CreateHIconFromWicFrame(m_wicFactory, frame, 32);
+                HICON newSmall = CreateHIconFromWicFrame(m_wicFactory, frame, 16);
+                if (newBig && newSmall) {
+                    SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(newBig));
+                    SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(newSmall));
+                    ClearDynamicIcons();
+                    m_dynamicBigIcon = newBig;
+                    m_dynamicSmallIcon = newSmall;
+                } else {
+                    if (newBig) DestroyIcon(newBig);
+                    if (newSmall) DestroyIcon(newSmall);
+                    RestoreDefaultWindowIcon();
+                }
+            } else {
+                RestoreDefaultWindowIcon();
+            }
+
+            if (frame) frame->Release();
+            if (decoder) decoder->Release();
+            return S_OK;
+        });
+
+        m_webview15->GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, handler);
+        handler->Release();
+    }
+
     void NavigateToStartPage() {
         m_currentUrl.clear();
         m_isStartPage = true;
+        RestoreDefaultWindowIcon();
         if (m_webview) {
             m_webview->NavigateToString(kStartPageHtml);
         }
@@ -675,16 +841,15 @@ private:
         };
 
         pushItem(RailAction::Address, L"\uE774", L"Address (Ctrl+L)");
-        pushItem(RailAction::NewWindow, L"\uE710", L"New Window (Ctrl+N)");
         pushItem(RailAction::Back, L"\uE72B", L"Back (Alt+Left)");
         pushItem(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
         pushItem(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
 
         int bottomY = (std::max)(y + Scale(8), height - btnSize - Scale(8));
         m_railItems.push_back({
-            RailAction::DefaultBrowser,
-            L"\uE734",
-            L"Set as Default Browser (:default)",
+            RailAction::Settings,
+            L"\uE713",
+            L"Settings",
             { padX, bottomY, padX + btnSize, bottomY + btnSize }
         });
     }
@@ -704,10 +869,8 @@ private:
                 NavigateToStartPage();
                 break;
             case RailAction::Address:
+                if (m_settings && m_settings->IsVisible()) m_settings->Hide();
                 OpenSpotlight();
-                break;
-            case RailAction::NewWindow:
-                SpawnNewBrowserWindow(L"");
                 break;
             case RailAction::Back:
                 GoBack();
@@ -718,8 +881,9 @@ private:
             case RailAction::Reload:
                 ReloadOrStop();
                 break;
-            case RailAction::DefaultBrowser:
-                OpenDefaultAppsSettings(m_hwnd);
+            case RailAction::Settings:
+                if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Hide();
+                if (m_settings) m_settings->Show(RailWidth());
                 break;
             default:
                 break;
@@ -800,7 +964,7 @@ private:
                     fg = kIconMuted;
                 } else if (isAddress || (item.action == RailAction::Reload && m_isLoading)) {
                     fg = kAccentFg;
-                } else if (item.action == RailAction::DefaultBrowser && !hovered) {
+                } else if (item.action == RailAction::Settings && !hovered) {
                     fg = kIconSubtle;
                 }
 
@@ -843,11 +1007,13 @@ private:
             case WM_SIZE:
                 ResizeWebView();
                 if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Reposition();
+                if (m_settings && m_settings->IsVisible()) m_settings->Reposition(RailWidth());
                 InvalidateRailOnly();
                 return 0;
 
             case WM_MOVE:
                 if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Reposition();
+                if (m_settings && m_settings->IsVisible()) m_settings->Reposition(RailWidth());
                 return 0;
 
             case WM_DPICHANGED: {
@@ -974,6 +1140,11 @@ private:
     int m_bufH = 0;
     HFONT m_iconFont = nullptr;
     HICON m_brandIcon = nullptr;
+    HICON m_defaultBigIcon = nullptr;
+    HICON m_defaultSmallIcon = nullptr;
+    HICON m_dynamicBigIcon = nullptr;
+    HICON m_dynamicSmallIcon = nullptr;
+    IWICImagingFactory* m_wicFactory = nullptr;
     HBRUSH m_railBgBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
     HBRUSH m_hoverBrush = nullptr;
@@ -983,10 +1154,12 @@ private:
 
     CoreBridge m_core;
     std::unique_ptr<SpotlightWindow> m_spotlight;
+    std::unique_ptr<SettingsPanel> m_settings;
 
     ICoreWebView2Environment* m_env = nullptr;
     ICoreWebView2Controller* m_controller = nullptr;
     ICoreWebView2* m_webview = nullptr;
+    ICoreWebView2_15* m_webview15 = nullptr;
 
     std::wstring m_initialUrl;
     std::wstring m_currentUrl;

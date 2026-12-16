@@ -32,10 +32,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -123,6 +124,7 @@ fun NanamiBrowserScreen(
 
     var railExpanded by remember { mutableStateOf(true) }
     var spotlightVisible by remember { mutableStateOf(false) }
+    var settingsVisible by remember { mutableStateOf(false) }
 
     fun loadStartPage(wv: WebView?) {
         isStartPage = true
@@ -167,11 +169,11 @@ fun NanamiBrowserScreen(
         }
     }
 
-    BackHandler(enabled = spotlightVisible || canGoBack) {
-        if (spotlightVisible) {
-            spotlightVisible = false
-        } else if (webViewRef?.canGoBack() == true) {
-            webViewRef?.goBack()
+    BackHandler(enabled = spotlightVisible || settingsVisible || canGoBack) {
+        when {
+            spotlightVisible -> spotlightVisible = false
+            settingsVisible -> settingsVisible = false
+            webViewRef?.canGoBack() == true -> webViewRef?.goBack()
         }
     }
 
@@ -193,8 +195,10 @@ fun NanamiBrowserScreen(
                         canGoForward = canGoForward,
                         isLoading = isLoading,
                         onToggleRail = { railExpanded = false },
-                        onOpenSpotlight = { spotlightVisible = true },
-                        onNewWindow = { onOpenNewWindow(null) },
+                        onOpenSpotlight = {
+                            settingsVisible = false
+                            spotlightVisible = true
+                        },
                         onBack = { webViewRef?.goBack() },
                         onForward = { webViewRef?.goForward() },
                         onReloadOrStop = {
@@ -206,7 +210,10 @@ fun NanamiBrowserScreen(
                                 webViewRef?.reload()
                             }
                         },
-                        onDefaultSettings = onOpenDefaultSettings
+                        onOpenSettings = {
+                            spotlightVisible = false
+                            settingsVisible = !settingsVisible
+                        }
                     )
                     Box(
                         modifier = Modifier
@@ -362,6 +369,25 @@ fun NanamiBrowserScreen(
                 onSubmit = { input, newWin -> handleSubmit(input, newWin) }
             )
         }
+
+        AnimatedVisibility(
+            visible = settingsVisible,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            SettingsSlideoutOverlay(
+                railOffsetDp = if (railExpanded) 47 else 0,
+                onDismiss = { settingsVisible = false },
+                onDefaultSettings = {
+                    settingsVisible = false
+                    onOpenDefaultSettings()
+                },
+                onNewWindow = {
+                    settingsVisible = false
+                    onOpenNewWindow(null)
+                }
+            )
+        }
     }
 }
 
@@ -372,11 +398,10 @@ private fun NanamiNavigationRail(
     isLoading: Boolean,
     onToggleRail: () -> Unit,
     onOpenSpotlight: () -> Unit,
-    onNewWindow: () -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
-    onDefaultSettings: () -> Unit
+    onOpenSettings: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -405,8 +430,6 @@ private fun NanamiNavigationRail(
 
         RailIconButton(Icons.Rounded.Public, "Address", accent = true, enabled = true, onClick = onOpenSpotlight)
         Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.Rounded.Add, "New Window", accent = false, enabled = true, onClick = onNewWindow)
-        Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", accent = false, enabled = canGoBack, onClick = onBack)
         Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", accent = false, enabled = canGoForward, onClick = onForward)
@@ -421,7 +444,159 @@ private fun NanamiNavigationRail(
 
         Spacer(Modifier.weight(1f))
 
-        RailIconButton(Icons.Rounded.StarOutline, "Default Browser", accent = false, enabled = true, onClick = onDefaultSettings)
+        RailIconButton(Icons.Rounded.Settings, "Settings", accent = false, enabled = true, onClick = onOpenSettings)
+    }
+}
+
+@Composable
+private fun SettingsSlideoutOverlay(
+    railOffsetDp: Int,
+    onDismiss: () -> Unit,
+    onDefaultSettings: () -> Unit,
+    onNewWindow: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = railOffsetDp.dp)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .width(276.dp)
+                .fillMaxHeight()
+                .background(RailBg)
+                .border(1.dp, RailDivider)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Settings",
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close",
+                    tint = TextMuted,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable(onClick = onDismiss)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(RailDivider)
+            )
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingsActionRow(
+                    icon = Icons.Rounded.Public,
+                    title = "Default Browser",
+                    subtitle = "Set Nanami as your default app",
+                    onClick = onDefaultSettings
+                )
+                SettingsActionRow(
+                    icon = Icons.Rounded.Add,
+                    title = "New Window",
+                    subtitle = "Open another window in Recents",
+                    onClick = onNewWindow
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(RailDivider)
+            )
+            Text(
+                text = "Search: Bing  |  Nanami Browser v0.1",
+                color = TextMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1B1D24))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(AccentPill),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color(0xFF4D9AFF),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = TextMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = TextMuted,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
