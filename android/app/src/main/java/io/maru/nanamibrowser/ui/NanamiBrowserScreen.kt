@@ -1,13 +1,17 @@
 package io.maru.nanamibrowser.ui
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Message
 import android.view.MotionEvent
 import android.widget.FrameLayout
@@ -666,6 +670,62 @@ private fun recordPersistentHistoryVisit(context: Context, title: String, url: S
     return trimmed
 }
 
+private fun authenticateDeviceLock(
+    context: Context,
+    onVerified: () -> Unit,
+    onDenied: () -> Unit
+) {
+    val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    if (km != null && !km.isDeviceSecure) {
+        onVerified()
+        return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val prompt = BiometricPrompt.Builder(context)
+            .setTitle("Unlock Nanami Passwords")
+            .setSubtitle("Verify your identity to view saved logins")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+        prompt.authenticate(
+            CancellationSignal(),
+            context.mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    onVerified()
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    onDenied()
+                }
+            }
+        )
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        @Suppress("DEPRECATION")
+        val prompt = BiometricPrompt.Builder(context)
+            .setTitle("Unlock Nanami Passwords")
+            .setSubtitle("Verify your identity to view saved logins")
+            .setDeviceCredentialAllowed(true)
+            .build()
+        prompt.authenticate(
+            CancellationSignal(),
+            context.mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    onVerified()
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    onDenied()
+                }
+            }
+        )
+    } else {
+        onVerified()
+    }
+}
+
 private enum class ActiveDrawer { None, Passwords, Scripts, Shield, History, Settings }
 
 private fun buildStartPageHtml(isTablet: Boolean): String {
@@ -1160,21 +1220,35 @@ fun NanamiBrowserScreen(
                 activeDrawer = ActiveDrawer.None
             }) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Master privacy toggle (hidden by default)
+                    // Master privacy toggle (hidden by default; requires Android Biometric / Lock Credentials to reveal)
+                    val toggleReveal: (Boolean) -> Unit = { wantShow ->
+                        if (!wantShow) {
+                            passwordsRevealed = false
+                        } else {
+                            authenticateDeviceLock(
+                                context = context,
+                                onVerified = { passwordsRevealed = true },
+                                onDenied = {
+                                    passwordsRevealed = false
+                                    Toast.makeText(context, "Verification required to show passwords", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (passwordsRevealed) MasterOnBg else CardBg)
-                            .clickable { passwordsRevealed = !passwordsRevealed }
+                            .clickable { toggleReveal(!passwordsRevealed) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(if (passwordsRevealed) "Shown" else "Hidden", color = if (passwordsRevealed) OneUiBlue else TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (passwordsRevealed) "Shown" else "Locked", color = if (passwordsRevealed) OneUiBlue else TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Text("${savedPasswords.size} saved login(s)", color = TextMuted, fontSize = 11.sp)
                         }
-                        OneUiSwitch(checked = passwordsRevealed, onCheckedChange = { passwordsRevealed = it })
+                        OneUiSwitch(checked = passwordsRevealed, onCheckedChange = toggleReveal)
                     }
 
                     if (passwordsRevealed) {

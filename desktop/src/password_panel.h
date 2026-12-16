@@ -27,10 +27,14 @@ public:
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     void RebuildResources();
+    void ApplyFilter();
     void ComputeLayout();
+    void LayoutSearchBox();
+    void BeginWindowsHelloUnlock();
     void Paint(HDC hdc);
     int Scale(int px) const;
 
@@ -40,24 +44,30 @@ private:
 
     HWND m_owner = nullptr;
     HWND m_hwnd = nullptr;
+    HWND m_searchEdit = nullptr;
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
     int m_railWidth = 42;
     bool m_isHiding = false;
+    bool m_authenticating = false;
     ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;
     int m_hoveredRow = -1;
     int m_hoveredSpecial = 0; // 1=close, 2=importCsv, 3=revealToggle
     int m_scrollOffset = 0;
     bool m_revealed = false;
+    std::wstring m_authError;
 
     std::wstring m_currentHost;
-    std::vector<SavedCredential> m_sortedCreds;
+    std::wstring m_searchQuery;
+    std::vector<SavedCredential> m_allSortedCreds;
+    std::vector<SavedCredential> m_filteredCreds;
     size_t m_matchingCount = 0;
 
     HFONT m_headerFont = nullptr;
     HFONT m_titleFont = nullptr;
     HFONT m_subFont = nullptr;
+    HFONT m_searchFont = nullptr;
     HFONT m_smallIconFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
     HBRUSH m_rowBrush = nullptr;
@@ -71,6 +81,7 @@ private:
 
     RECT m_closeRect{};
     RECT m_revealRect{};
+    RECT m_searchRect{};
     RECT m_importRect{};
     std::vector<RECT> m_itemRects;
 };
