@@ -1,8 +1,6 @@
 #include "spotlight.h"
 #include "core_bridge.h"
 
-#include <objidl.h>
-#include <gdiplus.h>
 #include <dwmapi.h>
 #include <commctrl.h>
 #include <algorithm>
@@ -12,7 +10,14 @@ namespace {
 constexpr wchar_t kSpotlightClassName[] = L"NanamiSpotlightPopup";
 constexpr int kEditControlId = 1001;
 
-// DWM attributes (compatible with Windows 10/11 SDK headers)
+constexpr COLORREF kCardBg = RGB(0x16, 0x17, 0x1C);
+constexpr COLORREF kAccent = RGB(0x2A, 0x7F, 0xFF);
+constexpr COLORREF kPillBg = RGB(0x1D, 0x2A, 0x42);
+constexpr COLORREF kDivider = RGB(0x25, 0x28, 0x33);
+constexpr COLORREF kTextPrimary = RGB(0xF3, 0xF4, 0xF8);
+constexpr COLORREF kTextSecondary = RGB(0xC8, 0xCD, 0xDC);
+constexpr COLORREF kTextMuted = RGB(0x7D, 0x84, 0x98);
+
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
@@ -24,13 +29,20 @@ enum DwmCornerPref : DWORD {
     kDwmCornerRound = 2
 };
 
-void AddRoundedRectPath(Gdiplus::GraphicsPath& path, Gdiplus::RectF r, float radius) {
-    float d = radius * 2.0f;
-    path.AddArc(r.X, r.Y, d, d, 180.0f, 90.0f);
-    path.AddArc(r.X + r.Width - d, r.Y, d, d, 270.0f, 90.0f);
-    path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0.0f, 90.0f);
-    path.AddArc(r.X, r.Y + r.Height - d, d, d, 90.0f, 90.0f);
-    path.CloseFigure();
+HFONT CreateFluentIconFont(int pixelHeight) {
+    HFONT f = CreateFontW(
+        -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons"
+    );
+    if (!f) {
+        f = CreateFontW(
+            -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets"
+        );
+    }
+    return f;
 }
 
 } // namespace
@@ -40,12 +52,65 @@ SpotlightWindow::SpotlightWindow(CoreBridge& core, SubmitCallback onSubmit, Dism
 
 SpotlightWindow::~SpotlightWindow() {
     if (m_editFont) DeleteObject(m_editFont);
-    if (m_editBgBrush) DeleteObject(m_editBgBrush);
+    if (m_iconFont) DeleteObject(m_iconFont);
+    if (m_badgeFont) DeleteObject(m_badgeFont);
+    if (m_labelFont) DeleteObject(m_labelFont);
+    if (m_hintFont) DeleteObject(m_hintFont);
+    if (m_bgBrush) DeleteObject(m_bgBrush);
+    if (m_pillBrush) DeleteObject(m_pillBrush);
+    if (m_borderPen) DeleteObject(m_borderPen);
+    if (m_divPen) DeleteObject(m_divPen);
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int SpotlightWindow::Scale(int px) const {
     return MulDiv(px, static_cast<int>(m_dpi), 96);
+}
+
+void SpotlightWindow::RebuildResources() {
+    if (m_resDpi == m_dpi && m_editFont) return;
+    m_resDpi = m_dpi;
+
+    if (m_editFont) DeleteObject(m_editFont);
+    if (m_iconFont) DeleteObject(m_iconFont);
+    if (m_badgeFont) DeleteObject(m_badgeFont);
+    if (m_labelFont) DeleteObject(m_labelFont);
+    if (m_hintFont) DeleteObject(m_hintFont);
+    if (m_bgBrush) DeleteObject(m_bgBrush);
+    if (m_pillBrush) DeleteObject(m_pillBrush);
+    if (m_borderPen) DeleteObject(m_borderPen);
+    if (m_divPen) DeleteObject(m_divPen);
+
+    m_editFont = CreateFontW(
+        -Scale(18), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
+    );
+    m_iconFont = CreateFluentIconFont(Scale(16));
+    m_badgeFont = CreateFontW(
+        -Scale(10), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
+    );
+    m_labelFont = CreateFontW(
+        -Scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
+    );
+    m_hintFont = CreateFontW(
+        -Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
+    );
+
+    m_bgBrush = CreateSolidBrush(kCardBg);
+    m_pillBrush = CreateSolidBrush(kPillBg);
+    m_borderPen = CreatePen(PS_SOLID, 1, kAccent);
+    m_divPen = CreatePen(PS_SOLID, 1, kDivider);
+
+    if (m_edit && m_editFont) {
+        SendMessageW(m_edit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
+    }
 }
 
 bool SpotlightWindow::Create(HINSTANCE hInstance, HWND owner) {
@@ -67,7 +132,7 @@ bool SpotlightWindow::Create(HINSTANCE hInstance, HWND owner) {
         kSpotlightClassName,
         L"",
         WS_POPUP | WS_CLIPCHILDREN,
-        0, 0, Scale(620), Scale(112),
+        0, 0, Scale(580), Scale(92),
         owner,
         nullptr,
         hInstance,
@@ -77,22 +142,15 @@ bool SpotlightWindow::Create(HINSTANCE hInstance, HWND owner) {
 
     DWORD cornerPref = kDwmCornerRound;
     DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
-    COLORREF borderCol = RGB(0x28, 0x2C, 0x3A);
+    COLORREF borderCol = RGB(0x2F, 0x35, 0x45);
     DwmSetWindowAttribute(m_hwnd, DWMWA_BORDER_COLOR, &borderCol, sizeof(borderCol));
-
-    m_editBgBrush = CreateSolidBrush(RGB(0x12, 0x12, 0x18));
-    m_editFont = CreateFontW(
-        -Scale(20), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
-    );
 
     m_edit = CreateWindowExW(
         0,
         L"EDIT",
         L"",
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT,
-        0, 0, 100, 30,
+        0, 0, 100, 26,
         m_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEditControlId)),
         hInstance,
@@ -100,9 +158,8 @@ bool SpotlightWindow::Create(HINSTANCE hInstance, HWND owner) {
     );
     if (!m_edit) return false;
 
-    SendMessageW(m_edit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
+    RebuildResources();
     SetWindowSubclass(m_edit, SpotlightWindow::EditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(this));
-
     LayoutChildren();
     return true;
 }
@@ -111,10 +168,10 @@ void SpotlightWindow::LayoutChildren() {
     if (!m_hwnd || !m_edit) return;
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
-    int left = Scale(52);
-    int top = Scale(18);
-    int width = (std::max)(Scale(120), static_cast<int>(rc.right - rc.left) - left - Scale(22));
-    int height = Scale(30);
+    int left = Scale(46);
+    int top = Scale(14);
+    int width = (std::max)(Scale(120), static_cast<int>(rc.right - rc.left) - left - Scale(18));
+    int height = Scale(26);
     MoveWindow(m_edit, left, top, width, height, TRUE);
 }
 
@@ -122,17 +179,18 @@ void SpotlightWindow::Reposition() {
     if (!m_hwnd || !m_owner) return;
     m_dpi = GetDpiForWindow(m_owner);
     if (m_dpi == 0) m_dpi = 96;
+    RebuildResources();
 
     RECT ownerRect{};
     GetWindowRect(m_owner, &ownerRect);
     int ownerW = ownerRect.right - ownerRect.left;
     int ownerH = ownerRect.bottom - ownerRect.top;
 
-    int targetW = (std::min)(Scale(640), (std::max)(Scale(340), ownerW - Scale(120)));
-    int targetH = Scale(112);
+    int targetW = (std::min)(Scale(580), (std::max)(Scale(320), ownerW - Scale(100)));
+    int targetH = Scale(92);
 
     int x = ownerRect.left + (ownerW - targetW) / 2;
-    int y = ownerRect.top + (std::max)(Scale(72), ownerH / 5);
+    int y = ownerRect.top + (std::max)(Scale(64), ownerH / 5);
 
     SetWindowPos(m_hwnd, HWND_TOP, x, y, targetW, targetH, SWP_NOACTIVATE);
     LayoutChildren();
@@ -180,16 +238,19 @@ void SpotlightWindow::UpdatePreview() {
     }
 
     if (buf.empty()) {
-        m_previewLabel = L"Type a URL, search, !yt / !gh, or :default";
-        m_previewUrl.clear();
+        m_previewLabel = L"Enter address, search, !yt / !gh, or :default";
         m_previewKind = static_cast<int>(NavKind::Search);
     } else {
         ResolvedNav nav = m_core.ResolveInput(buf);
         m_previewLabel = nav.label;
-        m_previewUrl = nav.url;
         m_previewKind = static_cast<int>(nav.kind);
     }
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+
+    // Repaint only the bottom preview strip (zero edit-box flicker)
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    RECT strip{ 1, Scale(52), rc.right - 1, rc.bottom - 1 };
+    InvalidateRect(m_hwnd, &strip, FALSE);
 }
 
 void SpotlightWindow::Paint(HDC hdc) {
@@ -199,97 +260,58 @@ void SpotlightWindow::Paint(HDC hdc) {
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
-    Gdiplus::Bitmap buffer(w, h, PixelFormat32bppARGB);
-    Gdiplus::Graphics g(&buffer);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+    // Ultra-fast pure GDI paint (zero per-frame heap/bitmap allocations)
+    FillRect(hdc, &rc, m_bgBrush);
 
-    // Card background
-    g.Clear(Gdiplus::Color(255, 0x12, 0x12, 0x18));
+    // Subtle 1px accent frame
+    HGDIOBJ oldPen = SelectObject(hdc, m_borderPen);
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    Rectangle(hdc, 0, 0, w, h);
 
-    // Subtle emerald top glow border
-    Gdiplus::Pen borderPen(Gdiplus::Color(150, 0x10, 0xB9, 0x81), static_cast<Gdiplus::REAL>(Scale(1)));
-    g.DrawRectangle(&borderPen, 0, 0, w - 1, h - 1);
+    // Divider line
+    int divY = Scale(52);
+    SelectObject(hdc, m_divPen);
+    MoveToEx(hdc, Scale(14), divY, nullptr);
+    LineTo(hdc, w - Scale(14), divY);
 
-    // Search icon on left of input
-    float cx = static_cast<float>(Scale(26));
-    float cy = static_cast<float>(Scale(30));
-    float r = static_cast<float>(Scale(7));
-    Gdiplus::Pen iconPen(Gdiplus::Color(255, 0x10, 0xB9, 0x81), static_cast<Gdiplus::REAL>(Scale(2)));
-    iconPen.SetStartCap(Gdiplus::LineCapRound);
-    iconPen.SetEndCap(Gdiplus::LineCapRound);
-    g.DrawEllipse(&iconPen, cx - r, cy - r, r * 2.0f, r * 2.0f);
-    g.DrawLine(&iconPen, cx + r * 0.72f, cy + r * 0.72f, cx + r * 1.45f, cy + r * 1.45f);
+    SetBkMode(hdc, TRANSPARENT);
 
-    // Divider line between input and preview strip
-    int divY = Scale(62);
-    Gdiplus::Pen divPen(Gdiplus::Color(255, 0x22, 0x24, 0x30), 1.0f);
-    g.DrawLine(&divPen, Scale(16), divY, w - Scale(16), divY);
+    // Fluent search icon glyph on left
+    HGDIOBJ oldFont = SelectObject(hdc, m_iconFont);
+    SetTextColor(hdc, kAccent);
+    RECT iconRc{ Scale(14), Scale(12), Scale(40), Scale(42) };
+    DrawTextW(hdc, L"\uE721", 1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // Action kind pill + preview label
-    Gdiplus::Color badgeBg(38, 0x10, 0xB9, 0x81);
-    Gdiplus::Color badgeFg(255, 0x10, 0xB9, 0x81);
+    // Action badge pill
     const wchar_t* badgeText = L"GO";
-    if (m_previewKind == static_cast<int>(NavKind::Search)) {
-        badgeText = L"SEARCH";
-    } else if (m_previewKind == static_cast<int>(NavKind::Bang)) {
-        badgeText = L"BANG";
-    } else if (m_previewKind == static_cast<int>(NavKind::Command)) {
-        badgeText = L"CMD";
-    }
+    if (m_previewKind == static_cast<int>(NavKind::Search)) badgeText = L"SEARCH";
+    else if (m_previewKind == static_cast<int>(NavKind::Bang)) badgeText = L"BANG";
+    else if (m_previewKind == static_cast<int>(NavKind::Command)) badgeText = L"CMD";
 
-    Gdiplus::Font badgeFont(L"Segoe UI", static_cast<Gdiplus::REAL>(Scale(9)), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font labelFont(L"Segoe UI", static_cast<Gdiplus::REAL>(Scale(13)), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-    Gdiplus::Font hintFont(L"Segoe UI", static_cast<Gdiplus::REAL>(Scale(11)), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    RECT pillRc{ Scale(14), Scale(62), Scale(68), Scale(82) };
+    SelectObject(hdc, GetStockObject(NULL_PEN));
+    SelectObject(hdc, m_pillBrush);
+    RoundRect(hdc, pillRc.left, pillRc.top, pillRc.right, pillRc.bottom, Scale(6), Scale(6));
 
-    Gdiplus::RectF pillRect(
-        static_cast<Gdiplus::REAL>(Scale(18)),
-        static_cast<Gdiplus::REAL>(Scale(75)),
-        static_cast<Gdiplus::REAL>(Scale(56)),
-        static_cast<Gdiplus::REAL>(Scale(22))
-    );
-    Gdiplus::GraphicsPath pillPath;
-    AddRoundedRectPath(pillPath, pillRect, static_cast<Gdiplus::REAL>(Scale(6)));
-    Gdiplus::SolidBrush pillBrush(badgeBg);
-    g.FillPath(&pillBrush, &pillPath);
-
-    Gdiplus::StringFormat centerFmt;
-    centerFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-    centerFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    Gdiplus::SolidBrush badgeTextBrush(badgeFg);
-    g.DrawString(badgeText, -1, &badgeFont, pillRect, &centerFmt, &badgeTextBrush);
+    SelectObject(hdc, m_badgeFont);
+    SetTextColor(hdc, kAccent);
+    DrawTextW(hdc, badgeText, -1, &pillRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     // Preview text
-    Gdiplus::RectF labelRect(
-        static_cast<Gdiplus::REAL>(Scale(84)),
-        static_cast<Gdiplus::REAL>(Scale(74)),
-        static_cast<Gdiplus::REAL>((std::max)(Scale(100), w - Scale(310))),
-        static_cast<Gdiplus::REAL>(Scale(24))
-    );
-    Gdiplus::StringFormat leftFmt;
-    leftFmt.SetAlignment(Gdiplus::StringAlignmentNear);
-    leftFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    leftFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-    leftFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    Gdiplus::SolidBrush labelBrush(Gdiplus::Color(255, 0xDF, 0xE3, 0xEE));
-    g.DrawString(m_previewLabel.c_str(), -1, &labelFont, labelRect, &leftFmt, &labelBrush);
+    RECT labelRc{ Scale(76), Scale(60), (std::max)(Scale(120), w - Scale(196)), Scale(84) };
+    SelectObject(hdc, m_labelFont);
+    SetTextColor(hdc, kTextSecondary);
+    DrawTextW(hdc, m_previewLabel.c_str(), -1, &labelRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    // Right hotkey hint
-    Gdiplus::RectF hintRect(
-        static_cast<Gdiplus::REAL>(w - Scale(220)),
-        static_cast<Gdiplus::REAL>(Scale(74)),
-        static_cast<Gdiplus::REAL>(Scale(202)),
-        static_cast<Gdiplus::REAL>(Scale(24))
-    );
-    Gdiplus::StringFormat rightFmt;
-    rightFmt.SetAlignment(Gdiplus::StringAlignmentFar);
-    rightFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    rightFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    Gdiplus::SolidBrush hintBrush(Gdiplus::Color(255, 0x7A, 0x80, 0x94));
-    g.DrawString(L"Enter  |  Shift+Enter New", -1, &hintFont, hintRect, &rightFmt, &hintBrush);
+    // Hotkey hint
+    RECT hintRc{ w - Scale(190), Scale(60), w - Scale(14), Scale(84) };
+    SelectObject(hdc, m_hintFont);
+    SetTextColor(hdc, kTextMuted);
+    DrawTextW(hdc, L"Enter  |  Shift+Enter New", -1, &hintRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    Gdiplus::Graphics screen(hdc);
-    screen.DrawImage(&buffer, 0, 0);
+    SelectObject(hdc, oldFont);
+    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, oldPen);
 }
 
 LRESULT CALLBACK SpotlightWindow::EditSubclassProc(
@@ -315,7 +337,6 @@ LRESULT CALLBACK SpotlightWindow::EditSubclassProc(
             return 0;
         }
     } else if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
-        // Suppress system beep on Enter/Escape in single-line EDIT
         return 0;
     } else if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, EditSubclassProc, uIdSubclass);
@@ -349,9 +370,9 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_CTLCOLOREDIT: {
             HDC editDc = reinterpret_cast<HDC>(wParam);
-            SetTextColor(editDc, RGB(0xF4, 0xF5, 0xFA));
-            SetBkColor(editDc, RGB(0x12, 0x12, 0x18));
-            return reinterpret_cast<LRESULT>(m_editBgBrush);
+            SetTextColor(editDc, kTextPrimary);
+            SetBkColor(editDc, kCardBg);
+            return reinterpret_cast<LRESULT>(m_bgBrush);
         }
 
         case WM_COMMAND:

@@ -27,6 +27,7 @@ private:
     );
 
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    void RebuildResources();
     void Paint(HDC hdc);
     void UpdatePreview();
     void LayoutChildren();
@@ -39,12 +40,21 @@ private:
     HWND m_owner = nullptr;
     HWND m_hwnd = nullptr;
     HWND m_edit = nullptr;
-    HFONT m_editFont = nullptr;
-    HBRUSH m_editBgBrush = nullptr;
     UINT m_dpi = 96;
+    UINT m_resDpi = 0;
+
+    // Pre-created cached GDI resources (zero per-keystroke allocations)
+    HFONT m_editFont = nullptr;
+    HFONT m_iconFont = nullptr;
+    HFONT m_badgeFont = nullptr;
+    HFONT m_labelFont = nullptr;
+    HFONT m_hintFont = nullptr;
+    HBRUSH m_bgBrush = nullptr;
+    HBRUSH m_pillBrush = nullptr;
+    HPEN m_borderPen = nullptr;
+    HPEN m_divPen = nullptr;
 
     std::wstring m_previewLabel = L"Search Google";
-    std::wstring m_previewUrl;
     int m_previewKind = 1;
     bool m_isHiding = false;
 };

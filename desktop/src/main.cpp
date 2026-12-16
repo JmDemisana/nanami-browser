@@ -1,6 +1,4 @@
 #include <windows.h>
-#include <objidl.h>
-#include <gdiplus.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -10,13 +8,13 @@
 
 #include <algorithm>
 #include <atomic>
-#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "core_bridge.h"
 #include "default_browser.h"
+#include "resource.h"
 #include "spotlight.h"
 #include "start_page.h"
 
@@ -25,6 +23,16 @@ namespace {
 constexpr wchar_t kMainClassName[] = L"NanamiBrowserMainWindow";
 constexpr UINT WM_APP_OPEN_SPOTLIGHT = WM_APP + 1;
 constexpr UINT WM_APP_SPAWN_WINDOW = WM_APP + 2;
+
+constexpr COLORREF kRailBg = RGB(0x14, 0x15, 0x19);
+constexpr COLORREF kRailDivider = RGB(0x23, 0x25, 0x2D);
+constexpr COLORREF kHoverPill = RGB(0x24, 0x27, 0x31);
+constexpr COLORREF kAccentPill = RGB(0x1D, 0x2D, 0x47);
+constexpr COLORREF kAccentHover = RGB(0x25, 0x3A, 0x5E);
+constexpr COLORREF kAccentFg = RGB(0x4D, 0x9A, 0xFF);
+constexpr COLORREF kIconNormal = RGB(0xE2, 0xE5, 0xEE);
+constexpr COLORREF kIconMuted = RGB(0x52, 0x57, 0x66);
+constexpr COLORREF kIconSubtle = RGB(0x88, 0x8F, 0xA3);
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -71,13 +79,20 @@ TInterface* MakeCallback(Fn fn) {
     return new WebViewCallback<TInterface, TArg1, TArg2, Fn>(std::move(fn));
 }
 
-void AddRoundedRect(Gdiplus::GraphicsPath& path, Gdiplus::RectF r, float radius) {
-    float d = radius * 2.0f;
-    path.AddArc(r.X, r.Y, d, d, 180.0f, 90.0f);
-    path.AddArc(r.X + r.Width - d, r.Y, d, d, 270.0f, 90.0f);
-    path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0.0f, 90.0f);
-    path.AddArc(r.X, r.Y + r.Height - d, d, d, 90.0f, 90.0f);
-    path.CloseFigure();
+HFONT CreateFluentFont(int pixelHeight) {
+    HFONT f = CreateFontW(
+        -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons"
+    );
+    if (!f) {
+        f = CreateFontW(
+            -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets"
+        );
+    }
+    return f;
 }
 
 enum class RailAction {
@@ -93,7 +108,8 @@ enum class RailAction {
 
 struct RailItem {
     RailAction action;
-    const wchar_t* label;
+    const wchar_t* glyph;
+    const wchar_t* tooltip;
     RECT rect{};
 };
 
@@ -139,6 +155,7 @@ public:
         : m_hInstance(hInstance), m_initialUrl(std::move(initialUrl)) {}
 
     ~BrowserWindow() {
+        FreePaintResources();
         if (m_webview) m_webview->Release();
         if (m_controller) {
             m_controller->Close();
@@ -148,13 +165,21 @@ public:
     }
 
     bool Create() {
+        HICON bigIcon = static_cast<HICON>(LoadImageW(
+            m_hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR
+        ));
+        HICON smallIcon = static_cast<HICON>(LoadImageW(
+            m_hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR
+        ));
+
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = BrowserWindow::WndProc;
         wc.hInstance = m_hInstance;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIcon = bigIcon ? bigIcon : LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIconSm = smallIcon ? smallIcon : wc.hIcon;
         wc.lpszClassName = kMainClassName;
         RegisterClassExW(&wc);
 
@@ -174,6 +199,9 @@ public:
         BOOL darkTitleBar = TRUE;
         DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkTitleBar, sizeof(darkTitleBar));
 
+        RebuildPaintResources();
+        CreateTooltipControl();
+
         m_spotlight = std::make_unique<SpotlightWindow>(
             m_core,
             [this](const std::wstring& rawInput, bool openInNewWindow) {
@@ -192,11 +220,83 @@ public:
         return true;
     }
 
-    HWND Handle() const { return m_hwnd; }
-
 private:
     int Scale(int px) const { return MulDiv(px, static_cast<int>(m_dpi), 96); }
-    int RailWidth() const { return m_compactRail ? Scale(52) : Scale(78); }
+    int RailWidth() const { return m_hideRail ? 0 : Scale(42); }
+
+    void FreePaintResources() {
+        if (m_railBufferBmp) { DeleteObject(m_railBufferBmp); m_railBufferBmp = nullptr; }
+        if (m_railBufferDc) { DeleteDC(m_railBufferDc); m_railBufferDc = nullptr; }
+        m_bufW = 0;
+        m_bufH = 0;
+
+        if (m_iconFont) { DeleteObject(m_iconFont); m_iconFont = nullptr; }
+        if (m_brandIcon) { DestroyIcon(m_brandIcon); m_brandIcon = nullptr; }
+        if (m_railBgBrush) { DeleteObject(m_railBgBrush); m_railBgBrush = nullptr; }
+        if (m_divBrush) { DeleteObject(m_divBrush); m_divBrush = nullptr; }
+        if (m_hoverBrush) { DeleteObject(m_hoverBrush); m_hoverBrush = nullptr; }
+        if (m_accentBrush) { DeleteObject(m_accentBrush); m_accentBrush = nullptr; }
+        if (m_accentHoverBrush) { DeleteObject(m_accentHoverBrush); m_accentHoverBrush = nullptr; }
+        if (m_blackBrush) { DeleteObject(m_blackBrush); m_blackBrush = nullptr; }
+    }
+
+    void RebuildPaintResources() {
+        if (m_resDpi == m_dpi && m_iconFont) return;
+        FreePaintResources();
+        m_resDpi = m_dpi;
+
+        m_iconFont = CreateFluentFont(Scale(14));
+        int brandPx = Scale(26);
+        m_brandIcon = static_cast<HICON>(LoadImageW(
+            m_hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, brandPx, brandPx, LR_DEFAULTCOLOR
+        ));
+
+        m_railBgBrush = CreateSolidBrush(kRailBg);
+        m_divBrush = CreateSolidBrush(kRailDivider);
+        m_hoverBrush = CreateSolidBrush(kHoverPill);
+        m_accentBrush = CreateSolidBrush(kAccentPill);
+        m_accentHoverBrush = CreateSolidBrush(kAccentHover);
+        m_blackBrush = CreateSolidBrush(RGB(0x00, 0x00, 0x00));
+    }
+
+    void CreateTooltipControl() {
+        m_tooltip = CreateWindowExW(
+            WS_EX_TOPMOST,
+            TOOLTIPS_CLASSW,
+            nullptr,
+            WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+            CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+            m_hwnd, nullptr, m_hInstance, nullptr
+        );
+        if (!m_tooltip) return;
+
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.uFlags = TTF_SUBCLASS;
+        ti.hwnd = m_hwnd;
+        ti.uId = 1;
+        ti.lpszText = const_cast<LPWSTR>(L"");
+        GetClientRect(m_hwnd, &ti.rect);
+        SendMessageW(m_tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+        SendMessageW(m_tooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 350);
+    }
+
+    void UpdateTooltip(RailAction action) {
+        if (!m_tooltip) return;
+        const wchar_t* tip = L"";
+        for (const auto& item : m_railItems) {
+            if (item.action == action) {
+                tip = item.tooltip;
+                break;
+            }
+        }
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.hwnd = m_hwnd;
+        ti.uId = 1;
+        ti.lpszText = const_cast<LPWSTR>(tip);
+        SendMessageW(m_tooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+    }
 
     void InitWebView2() {
         std::wstring userData = GetProfileDataFolder();
@@ -268,23 +368,24 @@ private:
             settings->Release();
         }
 
-        // Match dark OLED canvas before first paint
+        // Solid black default background matching blank homepage (zero white flash)
         ICoreWebView2Controller2* ctrl2 = nullptr;
         if (SUCCEEDED(m_controller->QueryInterface(IID_PPV_ARGS(&ctrl2))) && ctrl2) {
-            COREWEBVIEW2_COLOR bg{ 255, 0x0A, 0x0A, 0x0D };
+            COREWEBVIEW2_COLOR bg{ 255, 0x00, 0x00, 0x00 };
             ctrl2->put_DefaultBackgroundColor(bg);
             ctrl2->Release();
         }
 
         EventRegistrationToken token{};
 
+        // NOTE: Never call ResizeWebView() on navigation events to avoid WebView2 GPU resize stutter!
         auto* navStart = MakeCallback<
             ICoreWebView2NavigationStartingEventHandler,
             ICoreWebView2*,
             ICoreWebView2NavigationStartingEventArgs*
         >([this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) -> HRESULT {
             m_isLoading = true;
-            InvalidateRailAndBar();
+            InvalidateRailOnly();
             return S_OK;
         });
         m_webview->add_NavigationStarting(navStart, &token);
@@ -297,7 +398,7 @@ private:
         >([this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
             m_isLoading = false;
             SyncNavigationState();
-            InvalidateRailAndBar();
+            InvalidateRailOnly();
             return S_OK;
         });
         m_webview->add_NavigationCompleted(navDone, &token);
@@ -309,7 +410,7 @@ private:
             ICoreWebView2SourceChangedEventArgs*
         >([this](ICoreWebView2*, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
             SyncNavigationState();
-            InvalidateRailAndBar();
+            InvalidateRailOnly();
             return S_OK;
         });
         m_webview->add_SourceChanged(srcChanged, &token);
@@ -321,7 +422,7 @@ private:
             IUnknown*
         >([this](ICoreWebView2*, IUnknown*) -> HRESULT {
             SyncNavigationState();
-            InvalidateRailAndBar();
+            InvalidateRailOnly();
             return S_OK;
         });
         m_webview->add_HistoryChanged(histChanged, &token);
@@ -338,7 +439,6 @@ private:
         m_webview->add_DocumentTitleChanged(titleChanged, &token);
         titleChanged->Release();
 
-        // Intercept target="_blank" / middle-click and open a new Nanami Browser window!
         auto* newWin = MakeCallback<
             ICoreWebView2NewWindowRequestedEventHandler,
             ICoreWebView2*,
@@ -358,25 +458,6 @@ private:
         m_webview->add_NewWindowRequested(newWin, &token);
         newWin->Release();
 
-        // Receive click from Start Page Spotlight button
-        auto* webMsg = MakeCallback<
-            ICoreWebView2WebMessageReceivedEventHandler,
-            ICoreWebView2*,
-            ICoreWebView2WebMessageReceivedEventArgs*
-        >([this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-            LPWSTR msg = nullptr;
-            if (SUCCEEDED(args->TryGetWebMessageAsString(&msg)) && msg) {
-                if (wcscmp(msg, L"open-spotlight") == 0) {
-                    PostMessageW(m_hwnd, WM_APP_OPEN_SPOTLIGHT, 0, 0);
-                }
-                CoTaskMemFree(msg);
-            }
-            return S_OK;
-        });
-        m_webview->add_WebMessageReceived(webMsg, &token);
-        webMsg->Release();
-
-        // Global shortcuts even while WebView2 holds keyboard focus
         auto* accel = MakeCallback<
             ICoreWebView2AcceleratorKeyPressedEventHandler,
             ICoreWebView2Controller*,
@@ -413,7 +494,7 @@ private:
                 GoForward();
             } else if (vk == VK_F11) {
                 args->put_Handled(TRUE);
-                ToggleCompactRail();
+                ToggleHideRail();
             }
             return S_OK;
         });
@@ -428,7 +509,7 @@ private:
             m_webview->NavigateToString(kStartPageHtml);
         }
         SetWindowTextW(m_hwnd, L"Nanami Browser");
-        InvalidateRailAndBar();
+        InvalidateRailOnly();
     }
 
     void NavigateTo(const std::wstring& url) {
@@ -495,7 +576,7 @@ private:
             std::wstring t(title);
             CoTaskMemFree(title);
             if (!t.empty()) {
-                SetWindowTextW(m_hwnd, (t + L" | Nanami Browser").c_str());
+                SetWindowTextW(m_hwnd, (t + L" - Nanami Browser").c_str());
                 return;
             }
         }
@@ -521,8 +602,8 @@ private:
         }
     }
 
-    void ToggleCompactRail() {
-        m_compactRail = !m_compactRail;
+    void ToggleHideRail() {
+        m_hideRail = !m_hideRail;
         ResizeWebView();
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
@@ -544,58 +625,67 @@ private:
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
         int railW = RailWidth();
-        int topPad = m_isLoading ? Scale(2) : 0;
+        int webLeft = railW > 0 ? (railW + 1) : 0;
         if (m_controller) {
-            RECT bounds{ railW + 1, topPad, rc.right, rc.bottom };
+            RECT bounds{ webLeft, 0, rc.right, rc.bottom };
             m_controller->put_Bounds(bounds);
         }
         ComputeRailLayout(rc.bottom - rc.top);
+
+        if (m_tooltip) {
+            TOOLINFOW ti{};
+            ti.cbSize = sizeof(ti);
+            ti.hwnd = m_hwnd;
+            ti.uId = 1;
+            ti.rect = { 0, 0, railW, rc.bottom };
+            SendMessageW(m_tooltip, TTM_NEWTOOLRECTW, 0, reinterpret_cast<LPARAM>(&ti));
+        }
     }
 
-    void InvalidateRailAndBar() {
-        if (!m_hwnd) return;
+    void InvalidateRailOnly() {
+        if (!m_hwnd || m_hideRail) return;
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
-        RECT railRect{ 0, 0, RailWidth() + 2, rc.bottom };
+        RECT railRect{ 0, 0, RailWidth() + 1, rc.bottom };
         InvalidateRect(m_hwnd, &railRect, FALSE);
-        RECT topBar{ RailWidth(), 0, rc.right, Scale(4) };
-        InvalidateRect(m_hwnd, &topBar, FALSE);
-        ResizeWebView();
     }
 
     void ComputeRailLayout(int height) {
         m_railItems.clear();
+        if (m_hideRail) return;
+
         int railW = RailWidth();
-        int padX = Scale(8);
-        int y = Scale(12);
+        int padX = Scale(5);
+        int btnSize = railW - padX * 2;
+        int y = Scale(8);
 
-        // Brand badge
-        int brandSize = m_compactRail ? Scale(34) : Scale(44);
-        int brandX = (railW - brandSize) / 2;
-        m_railItems.push_back({ RailAction::Brand, L"Nanami", { brandX, y, brandX + brandSize, y + brandSize } });
-        y += brandSize + Scale(16);
+        // Top Nami globe icon
+        m_railItems.push_back({
+            RailAction::Brand,
+            L"",
+            L"Nanami Browser (Home)",
+            { padX, y, padX + btnSize, y + btnSize }
+        });
+        y += btnSize + Scale(10);
 
-        int itemH = m_compactRail ? Scale(38) : Scale(54);
-        int gap = Scale(6);
-
-        auto pushItem = [&](RailAction action, const wchar_t* label) {
-            m_railItems.push_back({ action, label, { padX, y, railW - padX, y + itemH } });
-            y += itemH + gap;
+        int gap = Scale(4);
+        auto pushItem = [&](RailAction action, const wchar_t* glyph, const wchar_t* tip) {
+            m_railItems.push_back({ action, glyph, tip, { padX, y, padX + btnSize, y + btnSize } });
+            y += btnSize + gap;
         };
 
-        pushItem(RailAction::Address, L"Go");
-        pushItem(RailAction::NewWindow, L"New");
-        pushItem(RailAction::Back, L"Back");
-        pushItem(RailAction::Forward, L"Next");
-        pushItem(RailAction::Reload, m_isLoading ? L"Stop" : L"Reload");
+        pushItem(RailAction::Address, L"\uE721", L"Address (Ctrl+L)");
+        pushItem(RailAction::NewWindow, L"\uE710", L"New Window (Ctrl+N)");
+        pushItem(RailAction::Back, L"\uE72B", L"Back (Alt+Left)");
+        pushItem(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
+        pushItem(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
 
-        // Bottom rail item: Default Browser quick settings
-        int bottomH = m_compactRail ? Scale(36) : Scale(48);
-        int bottomY = (std::max)(y + Scale(12), height - bottomH - Scale(12));
+        int bottomY = (std::max)(y + Scale(8), height - btnSize - Scale(8));
         m_railItems.push_back({
             RailAction::DefaultBrowser,
-            L"Default",
-            { padX, bottomY, railW - padX, bottomY + bottomH }
+            L"\uE774",
+            L"Set as Default Browser (:default)",
+            { padX, bottomY, padX + btnSize, bottomY + btnSize }
         });
     }
 
@@ -611,7 +701,7 @@ private:
     void TriggerRailAction(RailAction action) {
         switch (action) {
             case RailAction::Brand:
-                ToggleCompactRail();
+                NavigateToStartPage();
                 break;
             case RailAction::Address:
                 OpenSpotlight();
@@ -636,66 +726,16 @@ private:
         }
     }
 
-    void DrawRailIcon(Gdiplus::Graphics& g, RailAction action, float cx, float cy, Gdiplus::Color color) const {
-        float s = static_cast<float>(Scale(8));
-        Gdiplus::Pen pen(color, static_cast<Gdiplus::REAL>(Scale(2)));
-        pen.SetStartCap(Gdiplus::LineCapRound);
-        pen.SetEndCap(Gdiplus::LineCapRound);
-        pen.SetLineJoin(Gdiplus::LineJoinRound);
-
-        switch (action) {
-            case RailAction::Address: {
-                float r = s * 0.72f;
-                g.DrawEllipse(&pen, cx - r - 1.5f, cy - r - 1.5f, r * 2.0f, r * 2.0f);
-                g.DrawLine(&pen, cx + r * 0.52f, cy + r * 0.52f, cx + s * 1.05f, cy + s * 1.05f);
-                break;
-            }
-            case RailAction::NewWindow: {
-                g.DrawLine(&pen, cx - s * 0.85f, cy, cx + s * 0.85f, cy);
-                g.DrawLine(&pen, cx, cy - s * 0.85f, cx, cy + s * 0.85f);
-                break;
-            }
-            case RailAction::Back: {
-                Gdiplus::PointF pts[3] = {
-                    { cx + s * 0.35f, cy - s * 0.75f },
-                    { cx - s * 0.45f, cy },
-                    { cx + s * 0.35f, cy + s * 0.75f }
-                };
-                g.DrawLines(&pen, pts, 3);
-                break;
-            }
-            case RailAction::Forward: {
-                Gdiplus::PointF pts[3] = {
-                    { cx - s * 0.35f, cy - s * 0.75f },
-                    { cx + s * 0.45f, cy },
-                    { cx - s * 0.35f, cy + s * 0.75f }
-                };
-                g.DrawLines(&pen, pts, 3);
-                break;
-            }
-            case RailAction::Reload: {
-                if (m_isLoading) {
-                    g.DrawLine(&pen, cx - s * 0.65f, cy - s * 0.65f, cx + s * 0.65f, cy + s * 0.65f);
-                    g.DrawLine(&pen, cx + s * 0.65f, cy - s * 0.65f, cx - s * 0.65f, cy + s * 0.65f);
-                } else {
-                    float r = s * 0.8f;
-                    g.DrawArc(&pen, cx - r, cy - r, r * 2.0f, r * 2.0f, -45.0f, 290.0f);
-                    g.DrawLine(&pen, cx + r * 0.65f, cy - r * 0.85f, cx + r * 0.85f, cy - r * 0.2f);
-                    g.DrawLine(&pen, cx + r * 0.85f, cy - r * 0.2f, cx + r * 0.2f, cy - r * 0.25f);
-                }
-                break;
-            }
-            case RailAction::DefaultBrowser: {
-                // Minimal star/globe check icon
-                float r = s * 0.82f;
-                g.DrawEllipse(&pen, cx - r, cy - r, r * 2.0f, r * 2.0f);
-                g.DrawLine(&pen, cx - r, cy, cx + r, cy);
-                g.DrawEllipse(&pen, cx - r * 0.45f, cy - r, r * 0.9f, r * 2.0f);
-                break;
-            }
-            default:
-                break;
+    void EnsureRailBuffer(HDC screenDc, int w, int h) {
+        if (m_railBufferDc && m_bufW == w && m_bufH == h) return;
+        if (m_railBufferBmp) { DeleteObject(m_railBufferBmp); m_railBufferBmp = nullptr; }
+        if (!m_railBufferDc) {
+            m_railBufferDc = CreateCompatibleDC(screenDc);
         }
+        m_railBufferBmp = CreateCompatibleBitmap(screenDc, w, h);
+        SelectObject(m_railBufferDc, m_railBufferBmp);
+        m_bufW = w;
+        m_bufH = h;
     }
 
     void Paint(HDC hdc) {
@@ -706,101 +746,79 @@ private:
         if (w <= 0 || h <= 0) return;
 
         int railW = RailWidth();
-        ComputeRailLayout(h);
+        if (railW > 0) {
+            ComputeRailLayout(h);
+            int stripW = railW + 1;
+            EnsureRailBuffer(hdc, stripW, h);
 
-        // Paint only the sidebar rail + top loading bar into an offscreen buffer
-        Gdiplus::Bitmap buffer(railW + 2, h, PixelFormat32bppARGB);
-        Gdiplus::Graphics g(&buffer);
-        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+            HDC mem = m_railBufferDc;
+            RECT bgRc{ 0, 0, railW, h };
+            FillRect(mem, &bgRc, m_railBgBrush);
 
-        // OLED pitch-dark rail matching Nanami Movies / Nanami Anime
-        g.Clear(Gdiplus::Color(255, 0x0A, 0x0A, 0x0D));
+            RECT divRc{ railW, 0, railW + 1, h };
+            FillRect(mem, &divRc, m_divBrush);
 
-        // 1px vertical divider
-        Gdiplus::SolidBrush divBrush(Gdiplus::Color(255, 0x1A, 0x1A, 0x22));
-        g.FillRectangle(&divBrush, railW, 0, 1, h);
+            SetBkMode(mem, TRANSPARENT);
+            HGDIOBJ oldPen = SelectObject(mem, GetStockObject(NULL_PEN));
+            HGDIOBJ oldFont = SelectObject(mem, m_iconFont);
 
-        Gdiplus::Font brandFont(L"Segoe UI", static_cast<Gdiplus::REAL>(Scale(m_compactRail ? 16 : 20)), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::Font labelFont(L"Segoe UI", static_cast<Gdiplus::REAL>(Scale(10)), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            int corner = Scale(7);
+            for (const auto& item : m_railItems) {
+                bool hovered = (item.action == m_hoveredAction);
+                bool enabled = true;
+                if (item.action == RailAction::Back) enabled = m_canGoBack;
+                if (item.action == RailAction::Forward) enabled = m_canGoForward;
 
-        Gdiplus::StringFormat centerFmt;
-        centerFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-        centerFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                if (item.action == RailAction::Brand) {
+                    if (hovered) {
+                        HGDIOBJ oldBr = SelectObject(mem, m_hoverBrush);
+                        RoundRect(mem, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, corner, corner);
+                        SelectObject(mem, oldBr);
+                    }
+                    if (m_brandIcon) {
+                        int iconSz = Scale(26);
+                        int ix = item.rect.left + ((item.rect.right - item.rect.left) - iconSz) / 2;
+                        int iy = item.rect.top + ((item.rect.bottom - item.rect.top) - iconSz) / 2;
+                        DrawIconEx(mem, ix, iy, m_brandIcon, iconSz, iconSz, 0, nullptr, DI_NORMAL);
+                    }
+                    continue;
+                }
 
-        for (const auto& item : m_railItems) {
-            bool hovered = (item.action == m_hoveredAction);
-            bool enabled = true;
-            if (item.action == RailAction::Back) enabled = m_canGoBack;
-            if (item.action == RailAction::Forward) enabled = m_canGoForward;
+                bool isAddress = (item.action == RailAction::Address);
+                if (isAddress) {
+                    HGDIOBJ oldBr = SelectObject(mem, hovered ? m_accentHoverBrush : m_accentBrush);
+                    RoundRect(mem, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, corner, corner);
+                    SelectObject(mem, oldBr);
+                } else if (hovered && enabled) {
+                    HGDIOBJ oldBr = SelectObject(mem, m_hoverBrush);
+                    RoundRect(mem, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, corner, corner);
+                    SelectObject(mem, oldBr);
+                }
 
-            Gdiplus::RectF r(
-                static_cast<Gdiplus::REAL>(item.rect.left),
-                static_cast<Gdiplus::REAL>(item.rect.top),
-                static_cast<Gdiplus::REAL>(item.rect.right - item.rect.left),
-                static_cast<Gdiplus::REAL>(item.rect.bottom - item.rect.top)
-            );
+                COLORREF fg = kIconNormal;
+                if (!enabled) {
+                    fg = kIconMuted;
+                } else if (isAddress || (item.action == RailAction::Reload && m_isLoading)) {
+                    fg = kAccentFg;
+                } else if (item.action == RailAction::DefaultBrowser && !hovered) {
+                    fg = kIconSubtle;
+                }
 
-            if (item.action == RailAction::Brand) {
-                Gdiplus::GraphicsPath p;
-                AddRoundedRect(p, r, static_cast<Gdiplus::REAL>(Scale(11)));
-                Gdiplus::SolidBrush bg(hovered ? Gdiplus::Color(68, 0x10, 0xB9, 0x81) : Gdiplus::Color(42, 0x10, 0xB9, 0x81));
-                g.FillPath(&bg, &p);
-                Gdiplus::Pen border(Gdiplus::Color(115, 0x10, 0xB9, 0x81), 1.0f);
-                g.DrawPath(&border, &p);
-                Gdiplus::SolidBrush fg(Gdiplus::Color(255, 0x10, 0xB9, 0x81));
-                g.DrawString(L"N", -1, &brandFont, r, &centerFmt, &fg);
-                continue;
+                SetTextColor(mem, fg);
+                RECT textRc = item.rect;
+                DrawTextW(mem, item.glyph, 1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
 
-            // Highlight pill
-            bool accent = (item.action == RailAction::Address);
-            if (hovered && enabled) {
-                Gdiplus::GraphicsPath p;
-                AddRoundedRect(p, r, static_cast<Gdiplus::REAL>(Scale(10)));
-                Gdiplus::SolidBrush bg(accent ? Gdiplus::Color(52, 0x10, 0xB9, 0x81) : Gdiplus::Color(22, 255, 255, 255));
-                g.FillPath(&bg, &p);
-            } else if (accent) {
-                Gdiplus::GraphicsPath p;
-                AddRoundedRect(p, r, static_cast<Gdiplus::REAL>(Scale(10)));
-                Gdiplus::SolidBrush bg(Gdiplus::Color(30, 0x10, 0xB9, 0x81));
-                g.FillPath(&bg, &p);
-            }
+            SelectObject(mem, oldFont);
+            SelectObject(mem, oldPen);
 
-            Gdiplus::Color fgColor = Gdiplus::Color(255, 0xD5, 0xD7, 0xDF);
-            if (!enabled) {
-                fgColor = Gdiplus::Color(90, 0x8A, 0x8E, 0x9E);
-            } else if (accent) {
-                fgColor = Gdiplus::Color(255, 0x10, 0xB9, 0x81);
-            } else if (hovered) {
-                fgColor = Gdiplus::Color(255, 255, 255, 255);
-            }
-
-            float cx = r.X + r.Width * 0.5f;
-            float iconCy = m_compactRail ? (r.Y + r.Height * 0.5f) : (r.Y + r.Height * 0.36f);
-            DrawRailIcon(g, item.action, cx, iconCy, fgColor);
-
-            if (!m_compactRail) {
-                Gdiplus::RectF textRect(r.X, r.Y + r.Height * 0.58f, r.Width, r.Height * 0.38f);
-                Gdiplus::SolidBrush textBrush(fgColor);
-                g.DrawString(item.label, -1, &labelFont, textRect, &centerFmt, &textBrush);
-            }
+            BitBlt(hdc, 0, 0, stripW, h, mem, 0, 0, SRCCOPY);
         }
 
-        Gdiplus::Graphics screen(hdc);
-        screen.DrawImage(&buffer, 0, 0);
-
-        // Background behind WebView2 + subtle emerald loading bar
-        RECT webBg{ railW + 1, 0, w, h };
-        HBRUSH darkBrush = CreateSolidBrush(RGB(0x0A, 0x0A, 0x0D));
-        FillRect(hdc, &webBg, darkBrush);
-        DeleteObject(darkBrush);
-
-        if (m_isLoading) {
-            RECT prog{ railW + 1, 0, w, Scale(2) };
-            HBRUSH accentBrush = CreateSolidBrush(RGB(0x10, 0xB9, 0x81));
-            FillRect(hdc, &prog, accentBrush);
-            DeleteObject(accentBrush);
+        // Only fill WebView area before WebView2 finishes attaching
+        if (!m_controller) {
+            RECT webRc{ railW > 0 ? railW + 1 : 0, 0, w, h };
+            FillRect(hdc, &webRc, m_blackBrush);
         }
     }
 
@@ -825,7 +843,7 @@ private:
             case WM_SIZE:
                 ResizeWebView();
                 if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Reposition();
-                InvalidateRect(hwnd, nullptr, FALSE);
+                InvalidateRailOnly();
                 return 0;
 
             case WM_MOVE:
@@ -834,6 +852,7 @@ private:
 
             case WM_DPICHANGED: {
                 m_dpi = HIWORD(wParam);
+                RebuildPaintResources();
                 auto* suggested = reinterpret_cast<RECT*>(lParam);
                 SetWindowPos(
                     hwnd, nullptr,
@@ -842,7 +861,7 @@ private:
                     SWP_NOZORDER | SWP_NOACTIVATE
                 );
                 ResizeWebView();
-                InvalidateRect(hwnd, nullptr, FALSE);
+                InvalidateRailOnly();
                 return 0;
             }
 
@@ -852,8 +871,8 @@ private:
                 RailAction hit = HitTestRail(x, y);
                 if (hit != m_hoveredAction) {
                     m_hoveredAction = hit;
-                    RECT railRect{ 0, 0, RailWidth() + 2, 4096 };
-                    InvalidateRect(hwnd, &railRect, FALSE);
+                    UpdateTooltip(hit);
+                    InvalidateRailOnly();
                 }
                 if (!m_trackingMouse) {
                     TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
@@ -867,8 +886,8 @@ private:
                 m_trackingMouse = false;
                 if (m_hoveredAction != RailAction::None) {
                     m_hoveredAction = RailAction::None;
-                    RECT railRect{ 0, 0, RailWidth() + 2, 4096 };
-                    InvalidateRect(hwnd, &railRect, FALSE);
+                    UpdateTooltip(RailAction::None);
+                    InvalidateRailOnly();
                 }
                 return 0;
 
@@ -910,7 +929,7 @@ private:
                     return 0;
                 }
                 if (wParam == VK_F11) {
-                    ToggleCompactRail();
+                    ToggleHideRail();
                     return 0;
                 }
                 break;
@@ -944,7 +963,23 @@ private:
 
     HINSTANCE m_hInstance = nullptr;
     HWND m_hwnd = nullptr;
+    HWND m_tooltip = nullptr;
     UINT m_dpi = 96;
+    UINT m_resDpi = 0;
+
+    // Cached pure-GDI resources (zero per-frame heap allocations)
+    HDC m_railBufferDc = nullptr;
+    HBITMAP m_railBufferBmp = nullptr;
+    int m_bufW = 0;
+    int m_bufH = 0;
+    HFONT m_iconFont = nullptr;
+    HICON m_brandIcon = nullptr;
+    HBRUSH m_railBgBrush = nullptr;
+    HBRUSH m_divBrush = nullptr;
+    HBRUSH m_hoverBrush = nullptr;
+    HBRUSH m_accentBrush = nullptr;
+    HBRUSH m_accentHoverBrush = nullptr;
+    HBRUSH m_blackBrush = nullptr;
 
     CoreBridge m_core;
     std::unique_ptr<SpotlightWindow> m_spotlight;
@@ -959,7 +994,7 @@ private:
     bool m_isLoading = false;
     bool m_canGoBack = false;
     bool m_canGoForward = false;
-    bool m_compactRail = false;
+    bool m_hideRail = false;
     bool m_trackingMouse = false;
     RailAction m_hoveredAction = RailAction::None;
     std::vector<RailItem> m_railItems;
@@ -971,17 +1006,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES };
+    INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES };
     InitCommonControlsEx(&icc);
 
-    Gdiplus::GdiplusStartupInput gdipInput;
-    ULONG_PTR gdipToken = 0;
-    Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr);
-
-    // Keep HKCU default-browser registration fresh on every launch (instant, no admin needed)
     RegisterDefaultBrowserHKCU();
 
-    // Parse optional CLI URL or --register-default flag
     std::wstring initialUrl;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -991,7 +1020,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             if (arg == L"--register-default") {
                 OpenDefaultAppsSettings(nullptr);
                 LocalFree(argv);
-                Gdiplus::GdiplusShutdown(gdipToken);
                 CoUninitialize();
                 return 0;
             }
@@ -1004,7 +1032,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     BrowserWindow app(hInstance, std::move(initialUrl));
     if (!app.Create()) {
-        Gdiplus::GdiplusShutdown(gdipToken);
         CoUninitialize();
         return 1;
     }
@@ -1015,7 +1042,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         DispatchMessageW(&msg);
     }
 
-    Gdiplus::GdiplusShutdown(gdipToken);
     CoUninitialize();
     return static_cast<int>(msg.wParam);
 }

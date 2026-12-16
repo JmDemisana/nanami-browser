@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.Message
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -18,6 +17,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +48,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -57,17 +59,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.maru.nanamibrowser.R
 import io.maru.nanamibrowser.core.NanamiCore
 import io.maru.nanamibrowser.core.ResolvedNavigation
 import kotlinx.coroutines.delay
 
-private val RailBg = Color(0xFF0A0A0D)
-private val RailDivider = Color(0xFF1A1A22)
-private val CardBg = Color(0xFF121218)
-private val CardBorder = Color(0xFF282B38)
-private val Emerald = Color(0xFF10B981)
+private val RailBg = Color(0xFF141519)
+private val RailDivider = Color(0xFF23252D)
+private val CardBg = Color(0xFF16171C)
+private val CardBorder = Color(0xFF252833)
+private val Accent = Color(0xFF2A7FFF)
+private val AccentPill = Color(0xFF1D2D47)
 private val TextPrimary = Color(0xFFF3F4F8)
-private val TextMuted = Color(0xFF8F95A6)
+private val TextMuted = Color(0xFF888FA3)
 
 private const val START_PAGE_HTML = """<!doctype html>
 <html lang="en">
@@ -76,75 +80,31 @@ private const val START_PAGE_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Nanami Browser</title>
 <style>
-  :root {
-    color-scheme: dark;
-    --bg: #0a0a0d;
-    --surface: #121218;
-    --border: #232530;
-    --text: #f3f4f8;
-    --muted: #8f95a6;
-    --accent: #10b981;
-  }
-  * { box-sizing: border-box; }
   html, body {
     margin: 0;
     height: 100%;
-    background: radial-gradient(circle at 50% 28%, rgba(16, 185, 129, 0.12), transparent 58%), var(--bg);
-    color: var(--text);
+    background: #000000;
+    color: #ffffff;
     font-family: system-ui, -apple-system, sans-serif;
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: 0 24px;
+    text-align: center;
     user-select: none;
   }
-  .wrap { width: min(460px, 86vw); text-align: center; }
-  .badge {
-    width: 52px; height: 52px; margin: 0 auto 16px; border-radius: 14px;
-    background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(16, 185, 129, 0.42);
-    color: var(--accent); display: grid; place-items: center;
-    font-size: 24px; font-weight: 800;
+  p {
+    margin: 0;
+    font-size: 15px;
+    color: #ffffff;
+    opacity: 0.92;
   }
-  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; }
-  .sub { margin: 0 0 22px; font-size: 13px; color: var(--muted); }
-  .btn {
-    width: 100%; padding: 14px 16px; border-radius: 14px;
-    background: var(--surface); border: 1px solid var(--border);
-    color: var(--muted); font-size: 14px; text-align: left;
-  }
-  .hints {
-    margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px;
-    justify-content: center; font-size: 11px; color: var(--muted);
-  }
-  .chip {
-    padding: 4px 9px; border-radius: 8px;
-    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.07);
-  }
-  .chip b { color: #d7dbe7; }
 </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="badge">N</div>
-    <h1>Nanami Browser</h1>
-    <p class="sub">Zero clutter. One window per page.</p>
-    <button class="btn" type="button" onclick="if(window.NanamiBridge){window.NanamiBridge.openSpotlight();}">
-      Search or enter address...
-    </button>
-    <div class="hints">
-      <span class="chip"><b>!yt</b> YouTube</span>
-      <span class="chip"><b>!gh</b> GitHub</span>
-      <span class="chip"><b>:default</b> Default App</span>
-    </div>
-  </div>
+  <p>Open a site by clicking on the address button</p>
 </body>
 </html>"""
-
-private class StartPageBridge(private val onOpenSpotlight: () -> Unit) {
-    @JavascriptInterface
-    fun openSpotlight() {
-        onOpenSpotlight()
-    }
-}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -158,7 +118,6 @@ fun NanamiBrowserScreen(
     var currentUrl by remember { mutableStateOf(initialUrl.orEmpty()) }
     var isStartPage by remember { mutableStateOf(initialUrl.isNullOrBlank()) }
     var isLoading by remember { mutableStateOf(false) }
-    var loadProgress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
 
@@ -208,7 +167,6 @@ fun NanamiBrowserScreen(
         }
     }
 
-    // Intercept system back button: dismiss Spotlight first, then WebView history
     BackHandler(enabled = spotlightVisible || canGoBack) {
         if (spotlightVisible) {
             spotlightVisible = false
@@ -220,11 +178,10 @@ fun NanamiBrowserScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(RailBg)
+            .background(Color.Black)
             .systemBarsPadding()
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            // Slim Nanami Navigation Rail (matches Nanami Movies / Anime aesthetic)
             AnimatedVisibility(
                 visible = railExpanded,
                 enter = slideInHorizontally { -it } + fadeIn(),
@@ -260,18 +217,17 @@ fun NanamiBrowserScreen(
                 }
             }
 
-            // Main WebView viewport
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(RailBg)
+                    .background(Color.Black)
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
-                            setBackgroundColor(android.graphics.Color.parseColor("#0A0A0D"))
+                            setBackgroundColor(android.graphics.Color.BLACK)
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
@@ -287,13 +243,6 @@ fun NanamiBrowserScreen(
                                 setSupportMultipleWindows(true)
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             }
-
-                            addJavascriptInterface(
-                                StartPageBridge {
-                                    post { spotlightVisible = true }
-                                },
-                                "NanamiBridge"
-                            )
 
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
@@ -336,7 +285,6 @@ fun NanamiBrowserScreen(
 
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress
                                     isLoading = newProgress in 1..99
                                 }
 
@@ -374,41 +322,28 @@ fun NanamiBrowserScreen(
                     }
                 )
 
-                // Slim emerald progress bar along top of WebView
-                if (isLoading) {
-                    val fraction = (loadProgress.coerceIn(5, 100)) / 100f
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(fraction)
-                            .height(2.dp)
-                            .background(Emerald)
-                            .align(Alignment.TopStart)
-                    )
-                }
-
-                // Subtle edge restore pill when sidebar rail is collapsed for full-width reading
                 if (!railExpanded) {
                     Surface(
-                        shape = RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp),
-                        color = RailBg.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp),
+                        color = RailBg.copy(alpha = 0.90f),
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .border(
                                 width = 1.dp,
-                                color = Emerald.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
+                                color = RailDivider,
+                                shape = RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
                             )
                             .clickable { railExpanded = true }
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "N",
-                                color = Emerald,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 14.sp
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_nanami_browser_logo),
+                                contentDescription = "Show Sidebar",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -416,7 +351,6 @@ fun NanamiBrowserScreen(
             }
         }
 
-        // Spotlight Search Overlay
         AnimatedVisibility(
             visible = spotlightVisible,
             enter = fadeIn() + scaleIn(initialScale = 0.96f),
@@ -446,126 +380,79 @@ private fun NanamiNavigationRail(
 ) {
     Column(
         modifier = Modifier
-            .width(62.dp)
+            .width(46.dp)
             .fillMaxHeight()
             .background(RailBg)
-            .padding(vertical = 12.dp),
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Brand tile (tap to collapse rail for full-width reading)
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(Emerald.copy(alpha = 0.18f))
-                .border(1.dp, Emerald.copy(alpha = 0.42f), RoundedCornerShape(11.dp))
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onToggleRail),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "N",
-                color = Emerald,
-                fontWeight = FontWeight.Black,
-                fontSize = 18.sp
+            Image(
+                painter = painterResource(id = R.drawable.ic_nanami_browser_logo),
+                contentDescription = "Nanami Browser",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(28.dp)
             )
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
-        RailButton(
-            icon = Icons.Rounded.Search,
-            label = "Go",
-            accent = true,
-            enabled = true,
-            onClick = onOpenSpotlight
-        )
-        Spacer(Modifier.height(6.dp))
-        RailButton(
-            icon = Icons.Rounded.Add,
-            label = "New",
-            accent = false,
-            enabled = true,
-            onClick = onNewWindow
-        )
-        Spacer(Modifier.height(6.dp))
-        RailButton(
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            label = "Back",
-            accent = false,
-            enabled = canGoBack,
-            onClick = onBack
-        )
-        Spacer(Modifier.height(6.dp))
-        RailButton(
-            icon = Icons.AutoMirrored.Rounded.ArrowForward,
-            label = "Next",
-            accent = false,
-            enabled = canGoForward,
-            onClick = onForward
-        )
-        Spacer(Modifier.height(6.dp))
-        RailButton(
-            icon = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-            label = if (isLoading) "Stop" else "Reload",
-            accent = false,
+        RailIconButton(Icons.Rounded.Search, "Address", accent = true, enabled = true, onClick = onOpenSpotlight)
+        Spacer(Modifier.height(4.dp))
+        RailIconButton(Icons.Rounded.Add, "New Window", accent = false, enabled = true, onClick = onNewWindow)
+        Spacer(Modifier.height(4.dp))
+        RailIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", accent = false, enabled = canGoBack, onClick = onBack)
+        Spacer(Modifier.height(4.dp))
+        RailIconButton(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", accent = false, enabled = canGoForward, onClick = onForward)
+        Spacer(Modifier.height(4.dp))
+        RailIconButton(
+            if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+            if (isLoading) "Stop" else "Reload",
+            accent = isLoading,
             enabled = true,
             onClick = onReloadOrStop
         )
 
         Spacer(Modifier.weight(1f))
 
-        RailButton(
-            icon = Icons.Rounded.Public,
-            label = "Default",
-            accent = false,
-            enabled = true,
-            onClick = onDefaultSettings
-        )
+        RailIconButton(Icons.Rounded.Public, "Default Browser", accent = false, enabled = true, onClick = onDefaultSettings)
     }
 }
 
 @Composable
-private fun RailButton(
+private fun RailIconButton(
     icon: ImageVector,
-    label: String,
+    description: String,
     accent: Boolean,
     enabled: Boolean,
     onClick: () -> Unit
 ) {
-    val bg = when {
-        accent -> Emerald.copy(alpha = 0.14f)
-        else -> Color.Transparent
-    }
+    val bg = if (accent) AccentPill else Color.Transparent
     val tint = when {
         !enabled -> TextMuted.copy(alpha = 0.35f)
-        accent -> Emerald
-        else -> Color(0xFFD5D7DF)
+        accent -> Color(0xFF4D9AFF)
+        else -> Color(0xFFE2E5EE)
     }
 
-    Column(
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(34.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = description,
             tint = tint,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = label,
-            color = tint,
-            fontSize = 9.sp,
-            fontWeight = if (accent) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Clip
+            modifier = Modifier.size(18.dp)
         )
     }
 }
@@ -610,9 +497,9 @@ private fun SpotlightOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(CardBg)
-                .border(1.dp, Emerald.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                .border(1.dp, Accent.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -622,16 +509,16 @@ private fun SpotlightOverlay(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = Emerald,
-                    modifier = Modifier.size(20.dp)
+                    tint = Accent,
+                    modifier = Modifier.size(19.dp)
                 )
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (field.text.isEmpty()) {
                         Text(
@@ -646,7 +533,7 @@ private fun SpotlightOverlay(
                         value = field,
                         onValueChange = { field = it },
                         singleLine = true,
-                        cursorBrush = SolidColor(Emerald),
+                        cursorBrush = SolidColor(Accent),
                         textStyle = TextStyle(
                             color = TextPrimary,
                             fontSize = 15.sp,
@@ -667,7 +554,7 @@ private fun SpotlightOverlay(
                         contentDescription = "Clear",
                         tint = TextMuted,
                         modifier = Modifier
-                            .size(20.dp)
+                            .size(18.dp)
                             .clickable { field = TextFieldValue("") }
                     )
                 }
@@ -683,7 +570,7 @@ private fun SpotlightOverlay(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val badge = when (preview?.kind) {
@@ -695,12 +582,12 @@ private fun SpotlightOverlay(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Emerald.copy(alpha = 0.16f))
+                        .background(AccentPill)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = badge,
-                        color = Emerald,
+                        color = Color(0xFF4D9AFF),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -708,7 +595,7 @@ private fun SpotlightOverlay(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = preview?.label ?: "Enter address or search",
-                    color = Color(0xFFDFE3EE),
+                    color = Color(0xFFD5D9E6),
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -717,10 +604,10 @@ private fun SpotlightOverlay(
                 Spacer(Modifier.width(8.dp))
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(7.dp))
                         .background(Color.White.copy(alpha = 0.06f))
                         .clickable { onSubmit(field.text, true) }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(

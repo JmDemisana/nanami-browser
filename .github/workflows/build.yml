@@ -57,7 +57,7 @@ jobs:
             desktop\build\app.res ^
             /link /SUBSYSTEM:WINDOWS ^
             desktop\packages\webview2\build\native\x64\WebView2LoaderStatic.lib ^
-            user32.lib gdi32.lib gdiplus.lib dwmapi.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib advapi32.lib version.lib uuid.lib
+            user32.lib gdi32.lib dwmapi.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib advapi32.lib version.lib uuid.lib
 
       - name: Package portable Windows zip
         shell: pwsh

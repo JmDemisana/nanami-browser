@@ -5,6 +5,7 @@ core/target/
 # Windows desktop build outputs
 desktop/build/
 desktop/packages/
+dist/
 *.exe
 *.dll
 *.pdb
