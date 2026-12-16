@@ -2003,12 +2003,12 @@ private:
             CoTaskMemFree(title);
             if (!t.empty()) {
                 m_currentTitle = t;
-                SetWindowTextW(m_hwnd, (t + L" - Nanami Browser").c_str());
+                SetWindowTextW(m_hwnd, t.c_str());
                 return;
             }
         }
         m_currentTitle = m_core.FormatHost(m_currentUrl);
-        SetWindowTextW(m_hwnd, L"Nanami Browser");
+        SetWindowTextW(m_hwnd, m_currentTitle.empty() ? L"Nanami Browser" : m_currentTitle.c_str());
     }
 
     void TogglePageTranslate() {
