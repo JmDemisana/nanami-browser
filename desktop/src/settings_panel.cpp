@@ -12,6 +12,8 @@ constexpr COLORREF kCardBg = RGB(0x19, 0x1B, 0x22);
 constexpr COLORREF kCardHover = RGB(0x22, 0x25, 0x2F);
 constexpr COLORREF kDividerCol = RGB(0x26, 0x29, 0x34);
 constexpr COLORREF kOneUiBlue = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kSwitchOff = RGB(0x4A, 0x4E, 0x5C);
+constexpr COLORREF kThumbWhite = RGB(0xFA, 0xFB, 0xFF);
 constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
 constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
 
@@ -46,6 +48,9 @@ SettingsPanel::~SettingsPanel() {
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_cardHoverBrush) DeleteObject(m_cardHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
+    if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
+    if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
+    if (m_thumbBrush) DeleteObject(m_thumbBrush);
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
@@ -66,6 +71,9 @@ void SettingsPanel::RebuildResources() {
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_cardHoverBrush) DeleteObject(m_cardHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
+    if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
+    if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
+    if (m_thumbBrush) DeleteObject(m_thumbBrush);
 
     m_headerFont = CreateFontW(-Scale(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_sectionFont = CreateFontW(-Scale(11), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
@@ -77,6 +85,9 @@ void SettingsPanel::RebuildResources() {
     m_cardBrush = CreateSolidBrush(kCardBg);
     m_cardHoverBrush = CreateSolidBrush(kCardHover);
     m_divBrush = CreateSolidBrush(kDividerCol);
+    m_switchOnBrush = CreateSolidBrush(kOneUiBlue);
+    m_switchOffBrush = CreateSolidBrush(kSwitchOff);
+    m_thumbBrush = CreateSolidBrush(kThumbWhite);
 }
 
 bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
@@ -156,9 +167,9 @@ void SettingsPanel::ComputeLayout() {
         { pad, g0Top + rowH, w - pad, g0Top + rowH * 2 }
     });
 
-    // Group 1: System (Default Browser + New Window)
+    // Group 1: General (Default Browser + Allow Antigravity Control + New Window)
     int g1Top = m_group0Rect.bottom + Scale(30);
-    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 2 };
+    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 3 };
     m_rows.push_back({
         SettingsItemId::SetDefaultBrowser,
         L"Default browser",
@@ -167,15 +178,22 @@ void SettingsPanel::ComputeLayout() {
         { pad, g1Top, w - pad, g1Top + rowH }
     });
     m_rows.push_back({
+        SettingsItemId::ToggleAgentBridge,
+        L"Allow Antigravity control",
+        m_agentBridgeEnabled ? L"Enabled on this PC" : L"Turned off",
+        m_agentBridgeEnabled, 1, false, false,
+        { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
+    });
+    m_rows.push_back({
         SettingsItemId::NewWindow,
         L"New window",
         L"Open a separate browser window (Ctrl+N)",
         false, 1, false, true,
-        { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
+        { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
     });
 }
 
-void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName) {
+void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -183,6 +201,7 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     }
     m_deviceName = deviceName;
     m_browserName = browserName;
+    m_agentBridgeEnabled = agentBridgeEnabled;
     m_isHiding = false;
     m_hovered = SettingsItemId::None;
     Reposition(railWidthPx);
@@ -193,9 +212,10 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void SettingsPanel::UpdateIdentity(const std::wstring& deviceName, const std::wstring& browserName) {
+void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled) {
     m_deviceName = deviceName;
     m_browserName = browserName;
+    m_agentBridgeEnabled = agentBridgeEnabled;
     if (IsVisible()) {
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
@@ -250,9 +270,7 @@ void SettingsPanel::Paint(HDC screenDc) {
     DrawTextW(hdc, L"Settings", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (m_hovered == SettingsItemId::Close) {
-        HGDIOBJ oldBr = SelectObject(hdc, m_cardHoverBrush);
-        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(14), Scale(14));
-        SelectObject(hdc, oldBr);
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
     }
     SelectObject(hdc, m_smallIconFont);
     SetTextColor(hdc, m_hovered == SettingsItemId::Close ? kTextPrimary : kTextMuted);
@@ -266,25 +284,25 @@ void SettingsPanel::Paint(HDC screenDc) {
     RECT sec1{ Scale(22), m_group1Rect.top - Scale(20), w - Scale(16), m_group1Rect.top - Scale(4) };
     DrawTextW(hdc, L"General", -1, &sec1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    int cardR = Scale(18);
-    HGDIOBJ oldBr = SelectObject(hdc, m_cardBrush);
-    RoundRect(hdc, m_group0Rect.left, m_group0Rect.top, m_group0Rect.right, m_group0Rect.bottom, cardR, cardR);
-    RoundRect(hdc, m_group1Rect.left, m_group1Rect.top, m_group1Rect.right, m_group1Rect.bottom, cardR, cardR);
-    SelectObject(hdc, oldBr);
+    float cardR = static_cast<float>(Scale(16));
+    FillSmoothRoundRect(hdc, m_group0Rect, cardR, kCardBg);
+    FillSmoothRoundRect(hdc, m_group1Rect, cardR, kCardBg);
 
     for (const auto& row : m_rows) {
         bool hov = (m_hovered == row.id);
         if (hov) {
-            oldBr = SelectObject(hdc, m_cardHoverBrush);
-            RoundRect(hdc, row.rect.left, row.rect.top, row.rect.right, row.rect.bottom, cardR, cardR);
-            if (row.isFirstInGroup) {
-                RECT sq{ row.rect.left, row.rect.bottom - Scale(10), row.rect.right, row.rect.bottom };
-                FillRect(hdc, &sq, m_cardHoverBrush);
-            } else if (row.isLastInGroup) {
-                RECT sq{ row.rect.left, row.rect.top, row.rect.right, row.rect.top + Scale(10) };
-                FillRect(hdc, &sq, m_cardHoverBrush);
+            if (!row.isFirstInGroup && !row.isLastInGroup) {
+                FillRect(hdc, &row.rect, m_cardHoverBrush);
+            } else {
+                FillSmoothRoundRect(hdc, row.rect, cardR, kCardHover);
+                if (row.isFirstInGroup) {
+                    RECT sq{ row.rect.left, row.rect.bottom - Scale(10), row.rect.right, row.rect.bottom };
+                    FillRect(hdc, &sq, m_cardHoverBrush);
+                } else if (row.isLastInGroup) {
+                    RECT sq{ row.rect.left, row.rect.top, row.rect.right, row.rect.top + Scale(10) };
+                    FillRect(hdc, &sq, m_cardHoverBrush);
+                }
             }
-            SelectObject(hdc, oldBr);
         }
 
         if (!row.isFirstInGroup) {
@@ -292,20 +310,29 @@ void SettingsPanel::Paint(HDC screenDc) {
             FillRect(hdc, &div, m_divBrush);
         }
 
-        RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(10), row.rect.right - Scale(34), row.rect.top + Scale(30) };
+        int rightPad = (row.id == SettingsItemId::ToggleAgentBridge) ? Scale(62) : Scale(34);
+        RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(10), row.rect.right - rightPad, row.rect.top + Scale(30) };
         SelectObject(hdc, m_titleFont);
         SetTextColor(hdc, kTextPrimary);
         DrawTextW(hdc, row.title.c_str(), -1, &rTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(30), row.rect.right - Scale(34), row.rect.bottom - Scale(8) };
+        RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(30), row.rect.right - rightPad, row.rect.bottom - Scale(8) };
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, row.accentSubtitle ? kOneUiBlue : kTextMuted);
         DrawTextW(hdc, row.subtitle.c_str(), -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        RECT chevRc{ row.rect.right - Scale(28), row.rect.top, row.rect.right - Scale(10), row.rect.bottom };
-        SelectObject(hdc, m_smallIconFont);
-        SetTextColor(hdc, hov ? kTextPrimary : kTextMuted);
-        DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (row.id == SettingsItemId::ToggleAgentBridge) {
+            int swW = Scale(38);
+            int swH = Scale(22);
+            int swX = row.rect.right - Scale(14) - swW;
+            int swY = row.rect.top + ((row.rect.bottom - row.rect.top) - swH) / 2;
+            DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, m_agentBridgeEnabled, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
+        } else {
+            RECT chevRc{ row.rect.right - Scale(28), row.rect.top, row.rect.right - Scale(10), row.rect.bottom };
+            SelectObject(hdc, m_smallIconFont);
+            SetTextColor(hdc, hov ? kTextPrimary : kTextMuted);
+            DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
     }
 
     SelectObject(hdc, oldFont);
@@ -373,7 +400,7 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             SettingsItemId hit = HitTest(x, y);
             if (hit == SettingsItemId::Close) {
                 Hide();
-            } else if (hit == SettingsItemId::CycleDeviceUa || hit == SettingsItemId::CycleBrowserAs) {
+            } else if (hit == SettingsItemId::CycleDeviceUa || hit == SettingsItemId::CycleBrowserAs || hit == SettingsItemId::ToggleAgentBridge) {
                 if (m_onAction) m_onAction(hit);
             } else if (hit != SettingsItemId::None) {
                 Hide();

@@ -247,9 +247,7 @@ void HistoryPanel::Paint(HDC screenDc) {
 
     // Close button
     if (m_hoveredSpecial == 1) {
-        HGDIOBJ oldBr = SelectObject(hdc, m_rowHoverBrush);
-        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(14), Scale(14));
-        SelectObject(hdc, oldBr);
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kRowHover);
     }
     SelectObject(hdc, m_smallIconFont);
     SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
@@ -257,10 +255,8 @@ void HistoryPanel::Paint(HDC screenDc) {
 
     // One UI pill tabs: History | Devices
     auto drawTab = [&](const RECT& tr, const wchar_t* label, bool active, bool hov) {
-        HBRUSH br = active ? m_accentPillBrush : (hov ? m_rowHoverBrush : m_rowBrush);
-        HGDIOBJ oldBr = SelectObject(hdc, br);
-        RoundRect(hdc, tr.left, tr.top, tr.right, tr.bottom, Scale(14), Scale(14));
-        SelectObject(hdc, oldBr);
+        COLORREF col = active ? kAccentPill : (hov ? kRowHover : kRowBg);
+        FillSmoothRoundRect(hdc, tr, static_cast<float>(Scale(12)), col);
         SelectObject(hdc, m_tabFont);
         SetTextColor(hdc, active ? kAccentFg : kTextMuted);
         RECT copy = tr;
@@ -292,9 +288,7 @@ void HistoryPanel::Paint(HDC screenDc) {
             if (r.bottom < listTop || r.top > listBottom) continue;
 
             bool hov = (static_cast<int>(i) == m_hoveredRow);
-            HGDIOBJ oldBr = SelectObject(hdc, hov ? m_rowHoverBrush : m_rowBrush);
-            RoundRect(hdc, r.left, r.top, r.right, r.bottom, Scale(14), Scale(14));
-            SelectObject(hdc, oldBr);
+            FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(12)), hov ? kRowHover : kRowBg);
 
             std::wstring line1, line2, rightTag;
             if (m_activeTab == 0) {
@@ -326,12 +320,10 @@ void HistoryPanel::Paint(HDC screenDc) {
     RestoreDC(hdc, saved);
 
     // Bottom One UI action pill (Clear history OR Sync nearby devices toggle slider)
-    HBRUSH actBr = (m_activeTab == 1 && m_lanSyncEnabled)
-        ? m_accentPillBrush
-        : (m_hoveredSpecial == 4 ? m_rowHoverBrush : m_rowBrush);
-    HGDIOBJ oldBr = SelectObject(hdc, actBr);
-    RoundRect(hdc, m_actionBtnRect.left, m_actionBtnRect.top, m_actionBtnRect.right, m_actionBtnRect.bottom, Scale(16), Scale(16));
-    SelectObject(hdc, oldBr);
+    COLORREF actCol = (m_activeTab == 1 && m_lanSyncEnabled)
+        ? kAccentPill
+        : (m_hoveredSpecial == 4 ? kRowHover : kRowBg);
+    FillSmoothRoundRect(hdc, m_actionBtnRect, static_cast<float>(Scale(14)), actCol);
 
     if (m_activeTab == 0) {
         SelectObject(hdc, m_tabFont);
@@ -348,14 +340,7 @@ void HistoryPanel::Paint(HDC screenDc) {
         int swH = Scale(22);
         int swX = m_actionBtnRect.right - Scale(12) - swW;
         int swY = m_actionBtnRect.top + ((m_actionBtnRect.bottom - m_actionBtnRect.top) - swH) / 2;
-        oldBr = SelectObject(hdc, m_lanSyncEnabled ? m_switchOnBrush : m_switchOffBrush);
-        RoundRect(hdc, swX, swY, swX + swW, swY + swH, swH, swH);
-        int inset = Scale(3);
-        int thumbSz = swH - inset * 2;
-        int tx = m_lanSyncEnabled ? (swX + swW - inset - thumbSz) : (swX + inset);
-        SelectObject(hdc, m_thumbBrush);
-        Ellipse(hdc, tx, swY + inset, tx + thumbSz, swY + inset + thumbSz);
-        SelectObject(hdc, oldBr);
+        DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, m_lanSyncEnabled, kAccentFg, kSwitchOff, kThumbWhite, Scale(3));
     }
 
     SelectObject(hdc, oldFont);

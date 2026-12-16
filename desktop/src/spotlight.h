@@ -1,9 +1,12 @@
 #pragma once
 
 #include <windows.h>
+#include <atomic>
 #include <functional>
 #include <string>
+#include <vector>
 
+#include "browser_store.h"
 #include "gdi_buffer.h"
 
 class CoreBridge;
@@ -32,7 +35,10 @@ private:
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     void RebuildResources();
     void Paint(HDC hdc);
-    void UpdatePreview();
+    void UpdatePreviewAndSuggestions();
+    void MergeSuggestions();
+    void ResizeForSuggestions();
+    void SubmitSelection(bool openInNewWindow);
     void LayoutChildren();
     int Scale(int px) const;
 
@@ -46,20 +52,29 @@ private:
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
 
-    // Pre-created cached GDI resources (zero per-keystroke allocations)
     HFONT m_editFont = nullptr;
     HFONT m_iconFont = nullptr;
+    HFONT m_smallIconFont = nullptr;
     HFONT m_badgeFont = nullptr;
     HFONT m_labelFont = nullptr;
     HFONT m_hintFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
     HBRUSH m_pillBrush = nullptr;
+    HBRUSH m_rowHoverBrush = nullptr;
     HPEN m_borderPen = nullptr;
     HPEN m_divPen = nullptr;
     GdiDoubleBuffer m_buf;
 
+    std::wstring m_currentQuery;
     std::wstring m_previewLabel = L"Search Bing";
     int m_previewKind = 1;
     bool m_isHiding = false;
     ULONGLONG m_lastHideTick = 0;
+
+    std::vector<SpotlightSuggestion> m_localSugs;
+    std::vector<SpotlightSuggestion> m_webSugs;
+    std::vector<SpotlightSuggestion> m_mergedSugs;
+    std::vector<RECT> m_sugRects;
+    int m_selectedIndex = -1;
+    std::atomic<uint64_t> m_querySeq{ 0 };
 };

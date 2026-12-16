@@ -249,21 +249,17 @@ void PasswordPanel::Paint(HDC screenDc) {
     DrawTextW(hdc, L"Passwords", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (m_hoveredSpecial == 1) {
-        HGDIOBJ oldBr = SelectObject(hdc, m_rowHoverBrush);
-        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(14), Scale(14));
-        SelectObject(hdc, oldBr);
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kRowHover);
     }
     SelectObject(hdc, m_smallIconFont);
     SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     // One UI Show/Hide logins toggle pill (hidden by default for privacy)
-    HBRUSH revBr = m_revealed
-        ? m_accentPillBrush
-        : (m_hoveredSpecial == 3 ? m_rowHoverBrush : m_rowBrush);
-    HGDIOBJ oldBr = SelectObject(hdc, revBr);
-    RoundRect(hdc, m_revealRect.left, m_revealRect.top, m_revealRect.right, m_revealRect.bottom, Scale(18), Scale(18));
-    SelectObject(hdc, oldBr);
+    COLORREF revCol = m_revealed
+        ? kAccentPill
+        : (m_hoveredSpecial == 3 ? kRowHover : kRowBg);
+    FillSmoothRoundRect(hdc, m_revealRect, static_cast<float>(Scale(16)), revCol);
 
     SelectObject(hdc, m_titleFont);
     SetTextColor(hdc, m_revealed ? kAccentFg : kTextPrimary);
@@ -274,14 +270,7 @@ void PasswordPanel::Paint(HDC screenDc) {
     int swH = Scale(22);
     int swX = m_revealRect.right - Scale(12) - swW;
     int swY = m_revealRect.top + ((m_revealRect.bottom - m_revealRect.top) - swH) / 2;
-    oldBr = SelectObject(hdc, m_revealed ? m_switchOnBrush : m_switchOffBrush);
-    RoundRect(hdc, swX, swY, swX + swW, swY + swH, swH, swH);
-    int inset = Scale(3);
-    int thumbSz = swH - inset * 2;
-    int tx = m_revealed ? (swX + swW - inset - thumbSz) : (swX + inset);
-    SelectObject(hdc, m_thumbBrush);
-    Ellipse(hdc, tx, swY + inset, tx + thumbSz, swY + inset + thumbSz);
-    SelectObject(hdc, oldBr);
+    DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, m_revealed, kAccentFg, kSwitchOff, kThumbWhite, Scale(3));
 
     int listTop = Scale(110);
     int listBottom = h - Scale(58);
@@ -310,10 +299,7 @@ void PasswordPanel::Paint(HDC screenDc) {
 
             bool isMatch = i < m_matchingCount;
             bool hov = (static_cast<int>(i) == m_hoveredRow);
-            HBRUSH br = hov ? m_rowHoverBrush : (isMatch ? m_accentPillBrush : m_rowBrush);
-            HGDIOBJ oldBr = SelectObject(hdc, br);
-            RoundRect(hdc, r.left, r.top, r.right, r.bottom, Scale(14), Scale(14));
-            SelectObject(hdc, oldBr);
+            FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(12)), hov ? kRowHover : (isMatch ? kAccentPill : kRowBg));
 
             const auto& c = m_sortedCreds[i];
             RECT r1{ r.left + Scale(12), r.top + Scale(6), r.right - Scale(54), r.top + Scale(26) };
@@ -335,9 +321,7 @@ void PasswordPanel::Paint(HDC screenDc) {
 
     RestoreDC(hdc, saved);
 
-    oldBr = SelectObject(hdc, m_hoveredSpecial == 2 ? m_rowHoverBrush : m_accentPillBrush);
-    RoundRect(hdc, m_importRect.left, m_importRect.top, m_importRect.right, m_importRect.bottom, Scale(16), Scale(16));
-    SelectObject(hdc, oldBr);
+    FillSmoothRoundRect(hdc, m_importRect, static_cast<float>(Scale(14)), m_hoveredSpecial == 2 ? kRowHover : kAccentPill);
 
     SelectObject(hdc, m_titleFont);
     SetTextColor(hdc, kAccentFg);

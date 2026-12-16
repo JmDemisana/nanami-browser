@@ -1,9 +1,12 @@
 #include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <shlwapi.h>
 #include <wincodec.h>
 
 #include <WebView2.h>
@@ -15,7 +18,9 @@
 #include <thread>
 #include <vector>
 
+#include "agent_bridge.h"
 #include "browser_store.h"
+#include "context_menu.h"
 #include "core_bridge.h"
 #include "default_browser.h"
 #include "history_panel.h"
@@ -34,6 +39,7 @@ constexpr UINT WM_APP_OPEN_SPOTLIGHT = WM_APP + 1;
 constexpr UINT WM_APP_SPAWN_WINDOW = WM_APP + 2;
 constexpr UINT WM_APP_FILTERS_READY = WM_APP + 3;
 constexpr UINT WM_APP_TRANSLATE_RESULT = WM_APP + 4;
+constexpr UINT WM_APP_AGENT_CMD = WM_APP + 5;
 
 struct TranslateBatchResult {
     int batchId = 0;
@@ -92,6 +98,37 @@ private:
 template <typename TInterface, typename TArg1, typename TArg2, typename Fn>
 TInterface* MakeCallback(Fn fn) {
     return new WebViewCallback<TInterface, TArg1, TArg2, Fn>(std::move(fn));
+}
+
+template <typename TInterface, typename TArg1, typename Fn>
+class WebViewCallback1 final : public TInterface {
+public:
+    explicit WebViewCallback1(Fn fn) : m_fn(std::move(fn)) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == __uuidof(TInterface)) {
+            *ppv = static_cast<TInterface*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++m_refCount); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG count = static_cast<ULONG>(--m_refCount);
+        if (count == 0) delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(TArg1 arg1) override { return m_fn(arg1); }
+private:
+    std::atomic<long> m_refCount{ 1 };
+    Fn m_fn;
+};
+
+template <typename TInterface, typename TArg1, typename Fn>
+TInterface* MakeCallback1(Fn fn) {
+    return new WebViewCallback1<TInterface, TArg1, Fn>(std::move(fn));
 }
 
 HFONT CreateFluentFont(int pixelHeight) {
@@ -193,6 +230,24 @@ std::wstring PermissionKindLabel(COREWEBVIEW2_PERMISSION_KIND kind) {
     }
 }
 
+std::string JsonEscapeUtf8(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c >= 0x20) out.push_back(static_cast<char>(c));
+                break;
+        }
+    }
+    return out;
+}
+
 std::wstring EscapeJsString(const std::wstring& s) {
     std::wstring out;
     out.reserve(s.size() + 32);
@@ -280,6 +335,7 @@ public:
         if (m_wicFactory) m_wicFactory->Release();
         if (m_webview18) m_webview18->Release();
         if (m_webview15) m_webview15->Release();
+        if (m_webview11) m_webview11->Release();
         if (m_webview2) m_webview2->Release();
         if (m_webview) m_webview->Release();
         if (m_controller) {
@@ -293,6 +349,7 @@ public:
         m_devicePresetIndex = LoadDevicePresetIndex();
         m_browserPresetIndex = LoadBrowserPresetIndex();
         m_lanSyncEnabled = LoadLanSyncEnabled();
+        m_agentBridgeEnabled = LoadAgentBridgeEnabled();
         LoadPausedDomainsIntoCore(m_core);
 
         m_core.SyncSetEnabled(m_lanSyncEnabled);
@@ -317,12 +374,18 @@ public:
         wc.lpszClassName = kMainClassName;
         RegisterClassExW(&wc);
 
+        SavedWindowState winState = LoadWindowState();
+        int winX = winState.valid ? winState.left : CW_USEDEFAULT;
+        int winY = winState.valid ? winState.top : CW_USEDEFAULT;
+        int winW = winState.valid ? winState.width : 1240;
+        int winH = winState.valid ? winState.height : 820;
+
         m_hwnd = CreateWindowExW(
             0,
             kMainClassName,
             L"Nanami Browser",
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1240, 820,
+            winX, winY, winW, winH,
             nullptr, nullptr, m_hInstance, this
         );
         if (!m_hwnd) return false;
@@ -353,6 +416,8 @@ public:
                     CycleDevicePreset();
                 } else if (item == SettingsItemId::CycleBrowserAs) {
                     CycleBrowserPreset();
+                } else if (item == SettingsItemId::ToggleAgentBridge) {
+                    ToggleAgentBridge();
                 } else if (item == SettingsItemId::NewWindow) {
                     SpawnNewBrowserWindow(L"");
                 }
@@ -398,7 +463,21 @@ public:
         m_prompt = std::make_unique<PromptCard>();
         m_prompt->Create(m_hInstance, m_hwnd);
 
-        ShowWindow(m_hwnd, SW_SHOW);
+        m_contextMenu = std::make_unique<ContextMenuPopup>();
+        m_contextMenu->Create(m_hInstance, m_hwnd);
+
+        m_agentBridge = std::make_unique<AgentBridge>([this](AgentBridgeCommand* cmd) {
+            if (IsWindow(m_hwnd)) {
+                PostMessageW(m_hwnd, WM_APP_AGENT_CMD, 0, reinterpret_cast<LPARAM>(cmd));
+            } else if (cmd && cmd->doneEvent) {
+                SetEvent(cmd->doneEvent);
+            }
+        });
+        if (m_agentBridgeEnabled) {
+            m_agentBridge->Start();
+        }
+
+        ShowWindow(m_hwnd, (winState.valid && winState.maximized) ? SW_SHOWMAXIMIZED : SW_SHOW);
         UpdateWindow(m_hwnd);
 
         // Load cached official filter lists in the background (and auto-fetch once if empty)
@@ -429,6 +508,22 @@ private:
         if (m_shield && m_shield->IsVisible()) m_shield->Hide();
         if (m_history && m_history->IsVisible()) m_history->Hide();
         if (m_passwords && m_passwords->IsVisible()) m_passwords->Hide();
+        if (m_contextMenu && m_contextMenu->IsVisible()) m_contextMenu->Hide();
+    }
+
+    std::wstring ReadClipboardText() {
+        std::wstring result;
+        if (!OpenClipboard(m_hwnd)) return result;
+        HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+        if (hData) {
+            const wchar_t* ptr = static_cast<const wchar_t*>(GlobalLock(hData));
+            if (ptr) {
+                result = ptr;
+                GlobalUnlock(hData);
+            }
+        }
+        CloseClipboard();
+        return result;
     }
 
     void CopyTextToClipboard(const std::wstring& text) {
@@ -603,7 +698,7 @@ private:
         SaveDevicePresetIndex(m_devicePresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateIdentity(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex));
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_agentBridgeEnabled);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -613,9 +708,133 @@ private:
         SaveBrowserPresetIndex(m_browserPresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateIdentity(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex));
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_agentBridgeEnabled);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
+    }
+
+    void ToggleAgentBridge() {
+        m_agentBridgeEnabled = !m_agentBridgeEnabled;
+        SaveAgentBridgeEnabled(m_agentBridgeEnabled);
+        if (m_agentBridge) {
+            if (m_agentBridgeEnabled) m_agentBridge->Start();
+            else m_agentBridge->Stop();
+        }
+        if (m_settings) {
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_agentBridgeEnabled);
+        }
+    }
+
+    void ExecuteAgentCommand(AgentBridgeCommand* cmd) {
+        if (!cmd) return;
+        auto finish = [cmd](std::string json) {
+            cmd->response = std::move(json);
+            if (cmd->doneEvent) SetEvent(cmd->doneEvent);
+        };
+
+        if (cmd->path == "/status") {
+            std::string url = JsonEscapeUtf8(WideToUtf8(m_currentUrl));
+            std::string title = JsonEscapeUtf8(WideToUtf8(m_currentTitle));
+            finish(
+                std::string("{\"ok\":true,\"url\":\"") + url +
+                "\",\"title\":\"" + title +
+                "\",\"loading\":" + (m_isLoading ? "true" : "false") +
+                ",\"canGoBack\":" + (m_canGoBack ? "true" : "false") +
+                ",\"canGoForward\":" + (m_canGoForward ? "true" : "false") +
+                ",\"blockedOnPage\":" + std::to_string(m_blockedOnPage) + "}"
+            );
+            return;
+        }
+        if (cmd->path == "/navigate") {
+            std::wstring raw = Utf8ToWide(cmd->body);
+            ResolvedNav nav = m_core.ResolveInput(raw);
+            NavigateTo(nav.url);
+            finish("{\"ok\":true,\"url\":\"" + JsonEscapeUtf8(WideToUtf8(nav.url)) + "\"}");
+            return;
+        }
+        if (cmd->path == "/back") {
+            GoBack();
+            finish("{\"ok\":true}");
+            return;
+        }
+        if (cmd->path == "/forward") {
+            GoForward();
+            finish("{\"ok\":true}");
+            return;
+        }
+        if (cmd->path == "/reload") {
+            ReloadOrStop();
+            finish("{\"ok\":true}");
+            return;
+        }
+        if (cmd->path == "/eval") {
+            if (!m_webview) {
+                finish("{\"ok\":false,\"error\":\"no_webview\"}");
+                return;
+            }
+            std::wstring js = Utf8ToWide(cmd->body);
+            auto* cb = MakeCallback<
+                ICoreWebView2ExecuteScriptCompletedHandler,
+                HRESULT,
+                LPCWSTR
+            >([cmd](HRESULT hr, LPCWSTR resultJson) -> HRESULT {
+                if (SUCCEEDED(hr) && resultJson) {
+                    cmd->response = "{\"ok\":true,\"result\":" + WideToUtf8(resultJson) + "}";
+                } else {
+                    cmd->response = "{\"ok\":false,\"error\":\"eval_failed\"}";
+                }
+                if (cmd->doneEvent) SetEvent(cmd->doneEvent);
+                return S_OK;
+            });
+            if (FAILED(m_webview->ExecuteScript(js.c_str(), cb))) {
+                cb->Release();
+                finish("{\"ok\":false,\"error\":\"eval_dispatch_failed\"}");
+                return;
+            }
+            cb->Release();
+            return;
+        }
+        if (cmd->path == "/screenshot") {
+            if (!m_webview) {
+                finish("{\"ok\":false,\"error\":\"no_webview\"}");
+                return;
+            }
+            std::wstring outPath = GetAppDataRoot() + L"\\last_capture.png";
+            IStream* stream = nullptr;
+            if (FAILED(SHCreateStreamOnFileEx(
+                    outPath.c_str(),
+                    STGM_CREATE | STGM_WRITE | STGM_SHARE_DENY_WRITE,
+                    FILE_ATTRIBUTE_NORMAL,
+                    TRUE,
+                    nullptr,
+                    &stream)) || !stream) {
+                finish("{\"ok\":false,\"error\":\"file_open_failed\"}");
+                return;
+            }
+            auto* cb = MakeCallback1<
+                ICoreWebView2CapturePreviewCompletedHandler,
+                HRESULT
+            >([cmd, stream, outPath](HRESULT hr) -> HRESULT {
+                stream->Commit(STGC_DEFAULT);
+                stream->Release();
+                if (SUCCEEDED(hr)) {
+                    cmd->response = "{\"ok\":true,\"path\":\"" + JsonEscapeUtf8(WideToUtf8(outPath)) + "\"}";
+                } else {
+                    cmd->response = "{\"ok\":false,\"error\":\"capture_failed\"}";
+                }
+                if (cmd->doneEvent) SetEvent(cmd->doneEvent);
+                return S_OK;
+            });
+            if (FAILED(m_webview->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream, cb))) {
+                cb->Release();
+                stream->Release();
+                finish("{\"ok\":false,\"error\":\"capture_dispatch_failed\"}");
+                return;
+            }
+            cb->Release();
+            return;
+        }
+        finish("{\"ok\":false,\"error\":\"unknown_endpoint\"}");
     }
 
     void ToggleShieldForCurrentSite() {
@@ -795,6 +1014,118 @@ private:
             });
             m_webview2->add_DOMContentLoaded(domLoaded, &token);
             domLoaded->Release();
+        }
+
+        // 2b. Minimal dark custom right-click context menu
+        if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview11))) && m_webview11) {
+            auto* ctxMenu = MakeCallback<
+                ICoreWebView2ContextMenuRequestedEventHandler,
+                ICoreWebView2*,
+                ICoreWebView2ContextMenuRequestedEventArgs*
+            >([this](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                args->put_Handled(TRUE);
+
+                POINT loc{};
+                args->get_Location(&loc);
+                POINT screenPt{ loc.x + (RailWidth() > 0 ? RailWidth() + 1 : 0), loc.y };
+                ClientToScreen(m_hwnd, &screenPt);
+
+                bool hasLink = false;
+                bool hasSel = false;
+                bool isEdit = false;
+                std::wstring linkUri;
+                std::wstring selText;
+
+                ICoreWebView2ContextMenuTarget* target = nullptr;
+                if (SUCCEEDED(args->get_ContextMenuTarget(&target)) && target) {
+                    BOOL bLink = FALSE, bSel = FALSE, bEdit = FALSE;
+                    target->get_HasLinkUri(&bLink);
+                    target->get_HasSelection(&bSel);
+                    target->get_IsEditable(&bEdit);
+                    hasLink = (bLink == TRUE);
+                    hasSel = (bSel == TRUE);
+                    isEdit = (bEdit == TRUE);
+
+                    LPWSTR ptr = nullptr;
+                    if (hasLink && SUCCEEDED(target->get_LinkUri(&ptr)) && ptr) {
+                        linkUri = ptr;
+                        CoTaskMemFree(ptr);
+                    }
+                    if (hasSel && SUCCEEDED(target->get_SelectionText(&ptr)) && ptr) {
+                        selText = ptr;
+                        CoTaskMemFree(ptr);
+                    }
+                    target->Release();
+                }
+
+                std::vector<ContextMenuItem> items;
+                if (isEdit) {
+                    items.push_back({ 1, L"Cut", hasSel, false });
+                }
+                items.push_back({ 2, L"Copy", hasSel, false });
+                if (isEdit) {
+                    items.push_back({ 3, L"Paste", true, false });
+                    items.push_back({ 4, L"Paste as plain text", true, true });
+                } else {
+                    items.back().separatorAfter = true;
+                }
+
+                if (hasLink && !linkUri.empty()) {
+                    items.push_back({ 5, L"Open link in new window", true, false });
+                    items.push_back({ 6, L"Copy link URL", true, true });
+                } else {
+                    items.push_back({ 6, L"Copy URL", !m_isStartPage && !m_currentUrl.empty(), true });
+                }
+
+                items.push_back({ 7, L"Delete element", !m_isStartPage, false });
+                items.push_back({ 8, L"Inspect element", true, false });
+
+                if (m_contextMenu) {
+                    m_contextMenu->Show(screenPt, items, [this, loc, hasLink, linkUri, selText](int id) {
+                        if (!m_webview) return;
+                        switch (id) {
+                            case 1: // Cut
+                                if (!selText.empty()) CopyTextToClipboard(selText);
+                                m_webview->ExecuteScript(L"document.execCommand('cut');", nullptr);
+                                break;
+                            case 2: // Copy
+                                if (!selText.empty()) CopyTextToClipboard(selText);
+                                break;
+                            case 3: // Paste
+                            case 4: { // Paste as plain text
+                                std::wstring clip = ReadClipboardText();
+                                if (!clip.empty()) {
+                                    std::wstring js = L"document.execCommand('insertText', false, '" + EscapeJsString(clip) + L"');";
+                                    m_webview->ExecuteScript(js.c_str(), nullptr);
+                                }
+                                break;
+                            }
+                            case 5: // Open link in new window
+                                if (!linkUri.empty()) SpawnNewBrowserWindow(linkUri);
+                                break;
+                            case 6: // Copy URL
+                                CopyTextToClipboard((hasLink && !linkUri.empty()) ? linkUri : m_currentUrl);
+                                break;
+                            case 7: { // Delete element under cursor
+                                std::wstring js = L"(() => { const dpr = window.devicePixelRatio || 1; const el = document.elementFromPoint(" +
+                                    std::to_wstring(loc.x) + L" / dpr, " + std::to_wstring(loc.y) +
+                                    L" / dpr); if (el && el !== document.body && el !== document.documentElement) el.remove(); })();";
+                                m_webview->ExecuteScript(js.c_str(), nullptr);
+                                break;
+                            }
+                            case 8: // Inspect element
+                                m_webview->OpenDevToolsWindow();
+                                break;
+                            default:
+                                break;
+                        }
+                        FocusWebView();
+                    });
+                }
+                return S_OK;
+            });
+            m_webview11->add_ContextMenuRequested(ctxMenu, &token);
+            ctxMenu->Release();
         }
 
         // 3. Lower-Left Prompt Card for External App URI launches (discord://, steam://, mailto:, etc.)
@@ -1449,20 +1780,26 @@ private:
         pushTop(RailAction::Back, L"\uE72B", L"Back (Alt+Left)");
         pushTop(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
         pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
-        pushTop(RailAction::Translate, L"\uE8C1", m_isTranslated ? L"Show original page" : L"Translate page to English");
 
-        // Bottom 4 icons: Passwords -> Ad Blocking -> History & Devices -> Settings
-        int bottomCount = 4;
+        // Bottom 5 tool icons: Translate -> Passwords -> Ad Blocking -> History & Devices -> Settings
+        int bottomCount = 5;
         int bottomTotalH = bottomCount * btnSize + (bottomCount - 1) * gap;
         int bottomStart = (std::max)(y + Scale(8), height - bottomTotalH - Scale(8));
 
         m_railItems.push_back({
+            RailAction::Translate,
+            L"\uE8C1",
+            m_isTranslated ? L"Show original page" : L"Translate page to English",
+            { padX, bottomStart, padX + btnSize, bottomStart + btnSize }
+        });
+        int pwY = bottomStart + btnSize + gap;
+        m_railItems.push_back({
             RailAction::Passwords,
             L"\uE8D7",
             L"Password Manager",
-            { padX, bottomStart, padX + btnSize, bottomStart + btnSize }
+            { padX, pwY, padX + btnSize, pwY + btnSize }
         });
-        int shieldY = bottomStart + btnSize + gap;
+        int shieldY = pwY + btnSize + gap;
         m_railItems.push_back({
             RailAction::Shield,
             L"\uEA18",
@@ -1552,7 +1889,8 @@ private:
                     m_settings->Show(
                         RailWidth(),
                         GetDevicePresetName(m_devicePresetIndex),
-                        GetBrowserPresetName(m_browserPresetIndex)
+                        GetBrowserPresetName(m_browserPresetIndex),
+                        m_agentBridgeEnabled
                     );
                 }
                 break;
@@ -1641,7 +1979,7 @@ private:
                     fg = kAccentFg;
                 } else if (item.action == RailAction::Shield) {
                     fg = shieldPaused ? kIconMuted : kAccentFg;
-                } else if ((item.action == RailAction::Settings || item.action == RailAction::HistoryDevices || item.action == RailAction::Passwords) && !hovered) {
+                } else if ((item.action == RailAction::Settings || item.action == RailAction::HistoryDevices || item.action == RailAction::Passwords || (item.action == RailAction::Translate && !m_isTranslated)) && !hovered) {
                     fg = kIconSubtle;
                 }
 
@@ -1822,6 +2160,21 @@ private:
                 return 0;
             }
 
+            case WM_APP_AGENT_CMD: {
+                auto* cmd = reinterpret_cast<AgentBridgeCommand*>(lParam);
+                ExecuteAgentCommand(cmd);
+                return 0;
+            }
+
+            case WM_CLOSE:
+                SaveWindowState(hwnd);
+                DestroyWindow(hwnd);
+                return 0;
+
+            case WM_EXITSIZEMOVE:
+                SaveWindowState(hwnd);
+                return 0;
+
             case WM_ERASEBKGND:
                 return 1;
 
@@ -1834,6 +2187,8 @@ private:
             }
 
             case WM_DESTROY:
+                SaveWindowState(hwnd);
+                if (m_agentBridge) m_agentBridge->Stop();
                 if (m_prompt) m_prompt->DismissCancel();
                 PostQuitMessage(0);
                 return 0;
@@ -1873,11 +2228,14 @@ private:
     std::unique_ptr<HistoryPanel> m_history;
     std::unique_ptr<PasswordPanel> m_passwords;
     std::unique_ptr<PromptCard> m_prompt;
+    std::unique_ptr<ContextMenuPopup> m_contextMenu;
+    std::unique_ptr<AgentBridge> m_agentBridge;
 
     ICoreWebView2Environment* m_env = nullptr;
     ICoreWebView2Controller* m_controller = nullptr;
     ICoreWebView2* m_webview = nullptr;
     ICoreWebView2_2* m_webview2 = nullptr;
+    ICoreWebView2_11* m_webview11 = nullptr;
     ICoreWebView2_15* m_webview15 = nullptr;
     ICoreWebView2_18* m_webview18 = nullptr;
 
@@ -1888,6 +2246,7 @@ private:
     int m_browserPresetIndex = 0;
     int m_blockedOnPage = 0;
     bool m_lanSyncEnabled = true;
+    bool m_agentBridgeEnabled = true;
     bool m_updatingFilters = false;
     bool m_isTranslated = false;
     bool m_isStartPage = true;
@@ -1906,6 +2265,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+    Gdiplus::GdiplusStartupInput gdipIn;
+    ULONG_PTR gdipToken = 0;
+    Gdiplus::GdiplusStartup(&gdipToken, &gdipIn, nullptr);
+
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES };
     InitCommonControlsEx(&icc);
 
@@ -1920,6 +2283,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             if (arg == L"--register-default") {
                 OpenDefaultAppsSettings(nullptr);
                 LocalFree(argv);
+                Gdiplus::GdiplusShutdown(gdipToken);
                 CoUninitialize();
                 return 0;
             }
@@ -1932,6 +2296,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     BrowserWindow app(hInstance, std::move(initialUrl));
     if (!app.Create()) {
+        Gdiplus::GdiplusShutdown(gdipToken);
         CoUninitialize();
         return 1;
     }
@@ -1942,6 +2307,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         DispatchMessageW(&msg);
     }
 
+    Gdiplus::GdiplusShutdown(gdipToken);
     CoUninitialize();
     return static_cast<int>(msg.wParam);
 }

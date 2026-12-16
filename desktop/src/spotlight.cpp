@@ -4,15 +4,19 @@
 #include <dwmapi.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <thread>
 
 namespace {
 
 constexpr wchar_t kSpotlightClassName[] = L"NanamiSpotlightPopup";
 constexpr int kEditControlId = 1001;
+constexpr UINT_PTR kBingDebounceTimerId = 2001;
+constexpr UINT WM_SPOTLIGHT_BING_READY = WM_APP + 40;
 
 constexpr COLORREF kCardBg = RGB(0x16, 0x17, 0x1C);
-constexpr COLORREF kAccent = RGB(0x2A, 0x7F, 0xFF);
-constexpr COLORREF kPillBg = RGB(0x1D, 0x2A, 0x42);
+constexpr COLORREF kAccent = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kPillBg = RGB(0x18, 0x27, 0x42);
+constexpr COLORREF kRowHover = RGB(0x22, 0x25, 0x2F);
 constexpr COLORREF kDivider = RGB(0x25, 0x28, 0x33);
 constexpr COLORREF kTextPrimary = RGB(0xF3, 0xF4, 0xF8);
 constexpr COLORREF kTextSecondary = RGB(0xC8, 0xCD, 0xDC);
@@ -25,8 +29,9 @@ constexpr COLORREF kTextMuted = RGB(0x7D, 0x84, 0x98);
 #define DWMWA_BORDER_COLOR 34
 #endif
 
-enum DwmCornerPref : DWORD {
-    kDwmCornerRound = 2
+struct BingFetchResult {
+    uint64_t seq = 0;
+    std::vector<SpotlightSuggestion> items;
 };
 
 HFONT CreateFluentIconFont(int pixelHeight) {
@@ -53,11 +58,13 @@ SpotlightWindow::SpotlightWindow(CoreBridge& core, SubmitCallback onSubmit, Dism
 SpotlightWindow::~SpotlightWindow() {
     if (m_editFont) DeleteObject(m_editFont);
     if (m_iconFont) DeleteObject(m_iconFont);
+    if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_badgeFont) DeleteObject(m_badgeFont);
     if (m_labelFont) DeleteObject(m_labelFont);
     if (m_hintFont) DeleteObject(m_hintFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_pillBrush) DeleteObject(m_pillBrush);
+    if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
     if (m_divPen) DeleteObject(m_divPen);
     if (m_hwnd) DestroyWindow(m_hwnd);
@@ -73,38 +80,26 @@ void SpotlightWindow::RebuildResources() {
 
     if (m_editFont) DeleteObject(m_editFont);
     if (m_iconFont) DeleteObject(m_iconFont);
+    if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_badgeFont) DeleteObject(m_badgeFont);
     if (m_labelFont) DeleteObject(m_labelFont);
     if (m_hintFont) DeleteObject(m_hintFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_pillBrush) DeleteObject(m_pillBrush);
+    if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
     if (m_divPen) DeleteObject(m_divPen);
 
-    m_editFont = CreateFontW(
-        -Scale(18), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
-    );
+    m_editFont = CreateFontW(-Scale(18), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_iconFont = CreateFluentIconFont(Scale(16));
-    m_badgeFont = CreateFontW(
-        -Scale(10), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
-    );
-    m_labelFont = CreateFontW(
-        -Scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
-    );
-    m_hintFont = CreateFontW(
-        -Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
-    );
+    m_smallIconFont = CreateFluentIconFont(Scale(12));
+    m_badgeFont = CreateFontW(-Scale(10), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_labelFont = CreateFontW(-Scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_hintFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
     m_bgBrush = CreateSolidBrush(kCardBg);
     m_pillBrush = CreateSolidBrush(kPillBg);
+    m_rowHoverBrush = CreateSolidBrush(kRowHover);
     m_borderPen = CreatePen(PS_SOLID, 1, kAccent);
     m_divPen = CreatePen(PS_SOLID, 1, kDivider);
 
@@ -133,28 +128,22 @@ bool SpotlightWindow::Create(HINSTANCE hInstance, HWND owner) {
         L"",
         WS_POPUP | WS_CLIPCHILDREN,
         0, 0, Scale(580), Scale(92),
-        owner,
-        nullptr,
-        hInstance,
-        this
+        owner, nullptr, hInstance, this
     );
     if (!m_hwnd) return false;
 
-    DWORD cornerPref = kDwmCornerRound;
+    DWORD cornerPref = 2;
     DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
     COLORREF borderCol = RGB(0x2F, 0x35, 0x45);
     DwmSetWindowAttribute(m_hwnd, DWMWA_BORDER_COLOR, &borderCol, sizeof(borderCol));
 
     m_edit = CreateWindowExW(
-        0,
-        L"EDIT",
-        L"",
+        0, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT,
         0, 0, 100, 26,
         m_hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEditControlId)),
-        hInstance,
-        nullptr
+        hInstance, nullptr
     );
     if (!m_edit) return false;
 
@@ -175,30 +164,48 @@ void SpotlightWindow::LayoutChildren() {
     MoveWindow(m_edit, left, top, width, height, TRUE);
 }
 
-void SpotlightWindow::Reposition() {
+void SpotlightWindow::ResizeForSuggestions() {
     if (!m_hwnd || !m_owner) return;
-    m_dpi = GetDpiForWindow(m_owner);
-    if (m_dpi == 0) m_dpi = 96;
-    RebuildResources();
-
     RECT ownerRect{};
     GetWindowRect(m_owner, &ownerRect);
     int ownerW = ownerRect.right - ownerRect.left;
     int ownerH = ownerRect.bottom - ownerRect.top;
 
     int targetW = (std::min)(Scale(580), (std::max)(Scale(320), ownerW - Scale(100)));
-    int targetH = Scale(92);
+    int baseH = Scale(92);
+    int extraH = m_mergedSugs.empty() ? 0 : (Scale(8) + static_cast<int>(m_mergedSugs.size()) * Scale(36) + Scale(8));
+    int targetH = baseH + extraH;
 
     int x = ownerRect.left + (ownerW - targetW) / 2;
-    int y = ownerRect.top + (std::max)(Scale(64), ownerH / 5);
+    int y = ownerRect.top + (std::max)(Scale(60), ownerH / 6);
 
     SetWindowPos(m_hwnd, HWND_TOP, x, y, targetW, targetH, SWP_NOACTIVATE);
     LayoutChildren();
+
+    m_sugRects.clear();
+    int rowY = baseH + Scale(6);
+    int pad = Scale(10);
+    for (size_t i = 0; i < m_mergedSugs.size(); ++i) {
+        m_sugRects.push_back({ pad, rowY, targetW - pad, rowY + Scale(34) });
+        rowY += Scale(36);
+    }
+}
+
+void SpotlightWindow::Reposition() {
+    if (!m_hwnd || !m_owner) return;
+    m_dpi = GetDpiForWindow(m_owner);
+    if (m_dpi == 0) m_dpi = 96;
+    RebuildResources();
+    ResizeForSuggestions();
 }
 
 void SpotlightWindow::Show(const std::wstring& initialUrl) {
     if (!m_hwnd || !m_edit) return;
     m_isHiding = false;
+    m_localSugs.clear();
+    m_webSugs.clear();
+    m_mergedSugs.clear();
+    m_selectedIndex = -1;
     Reposition();
 
     std::wstring text = initialUrl;
@@ -206,7 +213,7 @@ void SpotlightWindow::Show(const std::wstring& initialUrl) {
         text.clear();
     }
     SetWindowTextW(m_edit, text.c_str());
-    UpdatePreview();
+    UpdatePreviewAndSuggestions();
 
     ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
@@ -218,11 +225,11 @@ void SpotlightWindow::Show(const std::wstring& initialUrl) {
 void SpotlightWindow::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
+    KillTimer(m_hwnd, kBingDebounceTimerId);
+    ++m_querySeq;
     m_lastHideTick = GetTickCount64();
     ShowWindow(m_hwnd, SW_HIDE);
-    if (m_onDismiss) {
-        m_onDismiss();
-    }
+    if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
 }
 
@@ -230,28 +237,65 @@ bool SpotlightWindow::IsVisible() const {
     return m_hwnd && IsWindowVisible(m_hwnd);
 }
 
-void SpotlightWindow::UpdatePreview() {
+void SpotlightWindow::MergeSuggestions() {
+    m_mergedSugs.clear();
+    for (const auto& s : m_localSugs) {
+        if (m_mergedSugs.size() >= 3) break;
+        m_mergedSugs.push_back(s);
+    }
+    for (const auto& s : m_webSugs) {
+        if (m_mergedSugs.size() >= 6) break;
+        m_mergedSugs.push_back(s);
+    }
+    if (m_selectedIndex >= static_cast<int>(m_mergedSugs.size())) {
+        m_selectedIndex = -1;
+    }
+    ResizeForSuggestions();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SpotlightWindow::UpdatePreviewAndSuggestions() {
     if (!m_edit) return;
     int len = GetWindowTextLengthW(m_edit);
     std::wstring buf(static_cast<size_t>(len), L'\0');
     if (len > 0) {
         GetWindowTextW(m_edit, buf.data(), len + 1);
     }
+    m_currentQuery = buf;
+    m_selectedIndex = -1;
 
     if (buf.empty()) {
-        m_previewLabel = L"Enter address, search, !yt / !gh, or :default";
+        m_previewLabel = L"Enter address or search";
         m_previewKind = static_cast<int>(NavKind::Search);
+        m_localSugs.clear();
+        m_webSugs.clear();
+        KillTimer(m_hwnd, kBingDebounceTimerId);
+        ++m_querySeq;
     } else {
         ResolvedNav nav = m_core.ResolveInput(buf);
         m_previewLabel = nav.label;
         m_previewKind = static_cast<int>(nav.kind);
+        m_localSugs = QueryLocalSiteSuggestions(buf, 3);
+        m_webSugs.clear();
+        KillTimer(m_hwnd, kBingDebounceTimerId);
+        if (buf.size() >= 2 && buf[0] != L':' && buf[0] != L'!' && nav.kind != NavKind::Url) {
+            SetTimer(m_hwnd, kBingDebounceTimerId, 130, nullptr);
+        }
     }
+    MergeSuggestions();
+}
 
-    // Repaint only the bottom preview strip (zero edit-box flicker)
-    RECT rc{};
-    GetClientRect(m_hwnd, &rc);
-    RECT strip{ 1, Scale(52), rc.right - 1, rc.bottom - 1 };
-    InvalidateRect(m_hwnd, &strip, FALSE);
+void SpotlightWindow::SubmitSelection(bool openInNewWindow) {
+    std::wstring chosen;
+    if (m_selectedIndex >= 0 && static_cast<size_t>(m_selectedIndex) < m_mergedSugs.size()) {
+        chosen = m_mergedSugs[static_cast<size_t>(m_selectedIndex)].value;
+    } else {
+        chosen = m_currentQuery;
+    }
+    Hide();
+    if (m_onSubmit) {
+        m_onSubmit(chosen, openInNewWindow);
+    }
 }
 
 void SpotlightWindow::Paint(HDC screenDc) {
@@ -304,6 +348,50 @@ void SpotlightWindow::Paint(HDC screenDc) {
     SetTextColor(hdc, kTextMuted);
     DrawTextW(hdc, L"Enter  |  Shift+Enter New", -1, &hintRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
+    // Suggestions list (local bookmarks/history + live Bing autocomplete)
+    if (!m_mergedSugs.empty()) {
+        int sugDivY = Scale(92);
+        SelectObject(hdc, m_divPen);
+        MoveToEx(hdc, Scale(14), sugDivY, nullptr);
+        LineTo(hdc, w - Scale(14), sugDivY);
+        SelectObject(hdc, GetStockObject(NULL_PEN));
+
+        for (size_t i = 0; i < m_mergedSugs.size() && i < m_sugRects.size(); ++i) {
+            const RECT& r = m_sugRects[i];
+            const auto& item = m_mergedSugs[i];
+            bool sel = (static_cast<int>(i) == m_selectedIndex);
+
+            if (sel) {
+                SelectObject(hdc, m_rowHoverBrush);
+                RoundRect(hdc, r.left, r.top, r.right, r.bottom, Scale(8), Scale(8));
+            }
+
+            RECT gRc{ r.left + Scale(8), r.top, r.left + Scale(30), r.bottom };
+            SelectObject(hdc, m_smallIconFont);
+            SetTextColor(hdc, item.isSite ? kAccent : kTextMuted);
+            DrawTextW(hdc, item.isSite ? L"\uE774" : L"\uE721", 1, &gRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            if (item.isSite) {
+                int midX = r.left + ((r.right - r.left) * 58) / 100;
+                RECT tRc{ r.left + Scale(34), r.top, midX, r.bottom };
+                SelectObject(hdc, m_labelFont);
+                SetTextColor(hdc, kTextPrimary);
+                DrawTextW(hdc, item.title.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+                RECT uRc{ midX + Scale(8), r.top, r.right - Scale(10), r.bottom };
+                SelectObject(hdc, m_hintFont);
+                SetTextColor(hdc, kTextMuted);
+                std::wstring host = m_core.FormatHost(item.value);
+                DrawTextW(hdc, host.c_str(), -1, &uRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            } else {
+                RECT tRc{ r.left + Scale(34), r.top, r.right - Scale(10), r.bottom };
+                SelectObject(hdc, m_labelFont);
+                SetTextColor(hdc, sel ? kTextPrimary : kTextSecondary);
+                DrawTextW(hdc, item.title.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            }
+        }
+    }
+
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldBrush);
     SelectObject(hdc, oldPen);
@@ -319,17 +407,20 @@ LRESULT CALLBACK SpotlightWindow::EditSubclassProc(
             self->Hide();
             return 0;
         }
+        if (wParam == VK_DOWN && !self->m_mergedSugs.empty()) {
+            self->m_selectedIndex = (self->m_selectedIndex + 1) % static_cast<int>(self->m_mergedSugs.size());
+            InvalidateRect(self->m_hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (wParam == VK_UP && !self->m_mergedSugs.empty()) {
+            if (self->m_selectedIndex <= 0) self->m_selectedIndex = static_cast<int>(self->m_mergedSugs.size()) - 1;
+            else --self->m_selectedIndex;
+            InvalidateRect(self->m_hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (wParam == VK_RETURN) {
             bool newWindow = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            int len = GetWindowTextLengthW(hwnd);
-            std::wstring input(static_cast<size_t>(len), L'\0');
-            if (len > 0) {
-                GetWindowTextW(hwnd, input.data(), len + 1);
-            }
-            self->Hide();
-            if (self->m_onSubmit) {
-                self->m_onSubmit(input, newWindow);
-            }
+            self->SubmitSelection(newWindow);
             return 0;
         }
     } else if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
@@ -349,20 +440,76 @@ LRESULT CALLBACK SpotlightWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
     } else {
         self = reinterpret_cast<SpotlightWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
-
-    if (self) {
-        return self->HandleMessage(hwnd, msg, wParam, lParam);
-    }
+    if (self) return self->HandleMessage(hwnd, msg, wParam, lParam);
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_ACTIVATE:
-            if (LOWORD(wParam) == WA_INACTIVE) {
-                Hide();
+            if (LOWORD(wParam) == WA_INACTIVE) Hide();
+            return 0;
+
+        case WM_TIMER:
+            if (wParam == kBingDebounceTimerId) {
+                KillTimer(hwnd, kBingDebounceTimerId);
+                uint64_t seq = ++m_querySeq;
+                std::wstring query = m_currentQuery;
+                HWND targetHwnd = m_hwnd;
+                std::thread([targetHwnd, seq, query = std::move(query)]() {
+                    auto items = FetchBingSuggestions(query, 4);
+                    if (IsWindow(targetHwnd)) {
+                        auto* res = new BingFetchResult{ seq, std::move(items) };
+                        PostMessageW(targetHwnd, WM_SPOTLIGHT_BING_READY, 0, reinterpret_cast<LPARAM>(res));
+                    }
+                }).detach();
             }
             return 0;
+
+        case WM_SPOTLIGHT_BING_READY: {
+            auto* res = reinterpret_cast<BingFetchResult*>(lParam);
+            if (res) {
+                if (res->seq == m_querySeq.load() && IsVisible()) {
+                    m_webSugs = std::move(res->items);
+                    MergeSuggestions();
+                }
+                delete res;
+            }
+            return 0;
+        }
+
+        case WM_MOUSEMOVE: {
+            int x = static_cast<short>(LOWORD(lParam));
+            int y = static_cast<short>(HIWORD(lParam));
+            int newSel = -1;
+            for (size_t i = 0; i < m_sugRects.size(); ++i) {
+                const RECT& r = m_sugRects[i];
+                if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                    newSel = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (newSel != m_selectedIndex) {
+                m_selectedIndex = newSel;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+
+        case WM_LBUTTONUP: {
+            int x = static_cast<short>(LOWORD(lParam));
+            int y = static_cast<short>(HIWORD(lParam));
+            bool newWin = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            for (size_t i = 0; i < m_sugRects.size(); ++i) {
+                const RECT& r = m_sugRects[i];
+                if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                    m_selectedIndex = static_cast<int>(i);
+                    SubmitSelection(newWin);
+                    return 0;
+                }
+            }
+            return 0;
+        }
 
         case WM_CTLCOLOREDIT: {
             HDC editDc = reinterpret_cast<HDC>(wParam);
@@ -373,7 +520,7 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_COMMAND:
             if (LOWORD(wParam) == kEditControlId && HIWORD(wParam) == EN_CHANGE) {
-                UpdatePreview();
+                UpdatePreviewAndSuggestions();
             }
             return 0;
 

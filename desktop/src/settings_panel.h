@@ -13,7 +13,8 @@ enum class SettingsItemId {
     CycleDeviceUa = 1,
     CycleBrowserAs = 2,
     SetDefaultBrowser = 3,
-    NewWindow = 4
+    ToggleAgentBridge = 4,
+    NewWindow = 5
 };
 
 // Samsung One UI inspired Settings slideout with grouped rounded cards.
@@ -26,8 +27,8 @@ public:
     ~SettingsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName);
-    void UpdateIdentity(const std::wstring& deviceName, const std::wstring& browserName);
+    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled);
+    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled);
     void Hide();
     bool IsVisible() const;
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
@@ -69,6 +70,7 @@ private:
 
     std::wstring m_deviceName = L"My PC (Windows)";
     std::wstring m_browserName = L"Nanami Browser";
+    bool m_agentBridgeEnabled = true;
 
     HFONT m_headerFont = nullptr;
     HFONT m_sectionFont = nullptr;
@@ -79,6 +81,9 @@ private:
     HBRUSH m_cardBrush = nullptr;
     HBRUSH m_cardHoverBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
+    HBRUSH m_switchOnBrush = nullptr;
+    HBRUSH m_switchOffBrush = nullptr;
+    HBRUSH m_thumbBrush = nullptr;
     GdiDoubleBuffer m_buf;
 
     RECT m_closeRect{};

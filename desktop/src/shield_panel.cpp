@@ -169,17 +169,7 @@ void ShieldPanel::ComputeLayout() {
 }
 
 void ShieldPanel::DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const {
-    int h = trackRc.bottom - trackRc.top;
-    HGDIOBJ oldBr = SelectObject(hdc, isOn ? m_switchOnBrush : m_switchOffBrush);
-    RoundRect(hdc, trackRc.left, trackRc.top, trackRc.right, trackRc.bottom, h, h);
-
-    int inset = Scale(3);
-    int thumbSz = h - inset * 2;
-    int thumbX = isOn ? (trackRc.right - inset - thumbSz) : (trackRc.left + inset);
-    int thumbY = trackRc.top + inset;
-    SelectObject(hdc, m_thumbBrush);
-    Ellipse(hdc, thumbX, thumbY, thumbX + thumbSz, thumbY + thumbSz);
-    SelectObject(hdc, oldBr);
+    DrawOneUiToggle(hdc, trackRc, isOn, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
 }
 
 void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, int blockedOnPage, int totalRules, bool updating) {
@@ -259,9 +249,7 @@ void ShieldPanel::Paint(HDC screenDc) {
     DrawTextW(hdc, L"Ad Blocking", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (m_hovered == HitZone::Close) {
-        HGDIOBJ oldBr = SelectObject(hdc, m_cardHoverBrush);
-        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(14), Scale(14));
-        SelectObject(hdc, oldBr);
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
     }
     SelectObject(hdc, m_smallIconFont);
     SetTextColor(hdc, m_hovered == HitZone::Close ? kTextPrimary : kTextMuted);
@@ -269,12 +257,10 @@ void ShieldPanel::Paint(HDC screenDc) {
 
     // Samsung One UI Master Toggle Pill Bar
     bool isOn = !m_paused;
-    HBRUSH masterBr = isOn
-        ? (m_hovered == HitZone::MasterToggle ? m_masterOnHoverBrush : m_masterOnBrush)
-        : (m_hovered == HitZone::MasterToggle ? m_cardHoverBrush : m_cardBrush);
-    HGDIOBJ oldBr = SelectObject(hdc, masterBr);
-    RoundRect(hdc, m_masterRect.left, m_masterRect.top, m_masterRect.right, m_masterRect.bottom, Scale(22), Scale(22));
-    SelectObject(hdc, oldBr);
+    COLORREF masterCol = isOn
+        ? (m_hovered == HitZone::MasterToggle ? kMasterOnHover : kMasterOnBg)
+        : (m_hovered == HitZone::MasterToggle ? kCardHover : kCardBg);
+    FillSmoothRoundRect(hdc, m_masterRect, static_cast<float>(Scale(18)), masterCol);
 
     std::wstring masterLabel = isOn ? L"On" : L"Off";
     std::wstring masterSub = m_host.empty()
@@ -298,16 +284,12 @@ void ShieldPanel::Paint(HDC screenDc) {
     DrawOneUiSwitch(hdc, { swX, swY, swX + swW, swY + swH }, isOn);
 
     // Grouped Samsung One UI Rounded Card
-    oldBr = SelectObject(hdc, m_cardBrush);
-    RoundRect(hdc, m_groupRect.left, m_groupRect.top, m_groupRect.right, m_groupRect.bottom, Scale(18), Scale(18));
-    SelectObject(hdc, oldBr);
+    FillSmoothRoundRect(hdc, m_groupRect, static_cast<float>(Scale(16)), kCardBg);
 
     if (m_hovered == HitZone::UpdateRow) {
-        oldBr = SelectObject(hdc, m_cardHoverBrush);
-        RoundRect(hdc, m_updateRowRect.left, m_updateRowRect.top, m_updateRowRect.right, m_updateRowRect.bottom, Scale(18), Scale(18));
+        FillSmoothRoundRect(hdc, m_updateRowRect, static_cast<float>(Scale(16)), kCardHover);
         RECT topFill{ m_updateRowRect.left, m_updateRowRect.top, m_updateRowRect.right, m_updateRowRect.top + Scale(10) };
         FillRect(hdc, &topFill, m_cardHoverBrush);
-        SelectObject(hdc, oldBr);
     }
 
     // Row 1: Blocked on this page

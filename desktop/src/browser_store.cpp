@@ -669,3 +669,211 @@ std::wstring TranslateTextToEnglish(const std::wstring& inputText) {
     if (translated.empty()) return inputText;
     return Utf8ToWide(translated);
 }
+
+namespace {
+
+std::wstring BookmarksFilePath() {
+    return EnsureSubdir(L"") + L"\\bookmarks.tsv";
+}
+
+std::wstring ToLowerW(std::wstring s) {
+    for (auto& c : s) c = static_cast<wchar_t>(towlower(c));
+    return s;
+}
+
+} // namespace
+
+bool LoadAgentBridgeEnabled() {
+    return GetPrivateProfileIntW(L"Bridge", L"AntigravityEnabled", 1, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveAgentBridgeEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Bridge", L"AntigravityEnabled", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
+std::vector<BookmarkEntry> LoadBookmarkEntries(size_t maxCount) {
+    std::vector<BookmarkEntry> out;
+    std::ifstream ifs(BookmarksFilePath(), std::ios::binary);
+    if (!ifs) return out;
+    std::string line;
+    while (std::getline(ifs, line) && out.size() < maxCount) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t tab = line.find('\t');
+        if (tab == std::string::npos) continue;
+        BookmarkEntry b;
+        b.title = Utf8ToWide(std::string_view(line).substr(0, tab));
+        b.url = Utf8ToWide(std::string_view(line).substr(tab + 1));
+        if (!b.url.empty()) out.push_back(std::move(b));
+    }
+    return out;
+}
+
+std::vector<SpotlightSuggestion> QueryLocalSiteSuggestions(const std::wstring& query, size_t maxCount) {
+    std::vector<SpotlightSuggestion> out;
+    std::wstring q = ToLowerW(query);
+    while (!q.empty() && iswspace(q.front())) q.erase(q.begin());
+    while (!q.empty() && iswspace(q.back())) q.pop_back();
+    if (q.empty() || q[0] == L':' || q[0] == L'!') return out;
+
+    std::set<std::wstring> seenUrls;
+    auto tryAdd = [&](const std::wstring& title, const std::wstring& url) {
+        if (out.size() >= maxCount || url.empty() || seenUrls.count(url)) return;
+        std::wstring lt = ToLowerW(title);
+        std::wstring lu = ToLowerW(url);
+        if (lt.find(q) != std::wstring::npos || lu.find(q) != std::wstring::npos) {
+            seenUrls.insert(url);
+            out.push_back({ title.empty() ? url : title, url, true });
+        }
+    };
+
+    for (const auto& b : LoadBookmarkEntries(200)) {
+        tryAdd(b.title, b.url);
+        if (out.size() >= maxCount) return out;
+    }
+    for (const auto& h : LoadHistoryEntries(200)) {
+        tryAdd(h.title, h.url);
+        if (out.size() >= maxCount) return out;
+    }
+    return out;
+}
+
+std::vector<SpotlightSuggestion> FetchBingSuggestions(const std::wstring& query, size_t maxCount) {
+    std::vector<SpotlightSuggestion> out;
+    std::wstring q = query;
+    while (!q.empty() && iswspace(q.front())) q.erase(q.begin());
+    while (!q.empty() && iswspace(q.back())) q.pop_back();
+    if (q.size() < 2 || q[0] == L':' || q[0] == L'!') return out;
+
+    std::string encoded = UrlEncodeUtf8(WideToUtf8(q));
+    std::wstring path = L"/osjson.aspx?query=" + Utf8ToWide(encoded);
+
+    HINTERNET hSession = WinHttpOpen(L"NanamiBrowser/0.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return out;
+    WinHttpSetTimeouts(hSession, 2500, 2500, 3500, 3500);
+
+    HINTERNET hConnect = WinHttpConnect(hSession, L"api.bing.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        return out;
+    }
+
+    HINTERNET hRequest = WinHttpOpenRequest(
+        hConnect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE
+    );
+    std::string body;
+    if (hRequest) {
+        if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(hRequest, nullptr)) {
+            DWORD avail = 0;
+            while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+                std::vector<char> chunk(avail);
+                DWORD read = 0;
+                if (!WinHttpReadData(hRequest, chunk.data(), avail, &read) || read == 0) break;
+                body.append(chunk.data(), read);
+                if (body.size() > 64 * 1024) break;
+            }
+        }
+        WinHttpCloseHandle(hRequest);
+    }
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+
+    // Response format: ["query", ["suggestion 1", "suggestion 2", ...]]
+    size_t secondArr = body.find('[', 1);
+    if (secondArr == std::string::npos) return out;
+
+    size_t i = secondArr + 1;
+    while (i < body.size() && out.size() < maxCount) {
+        while (i < body.size() && body[i] != '"' && body[i] != ']') ++i;
+        if (i >= body.size() || body[i] == ']') break;
+        ++i;
+        std::string item;
+        while (i < body.size()) {
+            char c = body[i++];
+            if (c == '"') break;
+            if (c == '\\' && i < body.size()) {
+                char esc = body[i++];
+                if (esc == '"' || esc == '\\' || esc == '/') item.push_back(esc);
+                else if (esc == 'u' && i + 4 <= body.size()) {
+                    unsigned int cp = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        char h = body[i + k];
+                        cp <<= 4;
+                        if (h >= '0' && h <= '9') cp |= static_cast<unsigned int>(h - '0');
+                        else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned int>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned int>(h - 'A' + 10);
+                    }
+                    i += 4;
+                    if (cp < 0x80) item.push_back(static_cast<char>(cp));
+                }
+            } else {
+                item.push_back(c);
+            }
+        }
+        if (!item.empty()) {
+            std::wstring w = Utf8ToWide(item);
+            out.push_back({ w, w, false });
+        }
+    }
+    return out;
+}
+
+SavedWindowState LoadWindowState() {
+    SavedWindowState st;
+    std::wstring ini = SettingsIniPath();
+    int valid = GetPrivateProfileIntW(L"Window", L"Saved", 0, ini.c_str());
+    if (!valid) return st;
+
+    int left = static_cast<int>(GetPrivateProfileIntW(L"Window", L"Left", 100, ini.c_str()));
+    int top = static_cast<int>(GetPrivateProfileIntW(L"Window", L"Top", 100, ini.c_str()));
+    int width = static_cast<int>(GetPrivateProfileIntW(L"Window", L"Width", 1240, ini.c_str()));
+    int height = static_cast<int>(GetPrivateProfileIntW(L"Window", L"Height", 820, ini.c_str()));
+    bool maximized = GetPrivateProfileIntW(L"Window", L"Maximized", 0, ini.c_str()) != 0;
+
+    if (width < 400) width = 1240;
+    if (height < 300) height = 820;
+
+    // Ensure restored normal rect is visible on a connected monitor
+    RECT target{ left, top, left + width, top + height };
+    HMONITOR mon = MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        RECT work = mi.rcWork;
+        int maxW = work.right - work.left;
+        int maxH = work.bottom - work.top;
+        if (width > maxW) width = maxW;
+        if (height > maxH) height = maxH;
+        if (left < work.left - 80 || left > work.right - 120) left = work.left + (maxW - width) / 2;
+        if (top < work.top - 40 || top > work.bottom - 120) top = work.top + (maxH - height) / 2;
+    }
+
+    st.valid = true;
+    st.left = left;
+    st.top = top;
+    st.width = width;
+    st.height = height;
+    st.maximized = maximized;
+    return st;
+}
+
+void SaveWindowState(HWND hwnd) {
+    if (!hwnd) return;
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+
+    bool maximized = (wp.showCmd == SW_SHOWMAXIMIZED) || IsZoomed(hwnd);
+    RECT r = wp.rcNormalPosition;
+    int width = r.right - r.left;
+    int height = r.bottom - r.top;
+    if (width < 320 || height < 240) return;
+
+    std::wstring ini = SettingsIniPath();
+    WritePrivateProfileStringW(L"Window", L"Saved", L"1", ini.c_str());
+    WritePrivateProfileStringW(L"Window", L"Left", std::to_wstring(r.left).c_str(), ini.c_str());
+    WritePrivateProfileStringW(L"Window", L"Top", std::to_wstring(r.top).c_str(), ini.c_str());
+    WritePrivateProfileStringW(L"Window", L"Width", std::to_wstring(width).c_str(), ini.c_str());
+    WritePrivateProfileStringW(L"Window", L"Height", std::to_wstring(height).c_str(), ini.c_str());
+    WritePrivateProfileStringW(L"Window", L"Maximized", maximized ? L"1" : L"0", ini.c_str());
+}
