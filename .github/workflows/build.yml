@@ -3,7 +3,17 @@ name: Build Nanami Browser
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel to publish'
+        required: true
+        default: 'rotator'
+        type: choice
+        options:
+          - rotator
+          - stable
 
 permissions:
   contents: write
@@ -13,6 +23,8 @@ jobs:
     name: Resolve Rotator Build Number
     runs-on: ubuntu-latest
     outputs:
+      channel: ${{ steps.calc.outputs.channel }}
+      release_tag: ${{ steps.calc.outputs.release_tag }}
       next_release: ${{ steps.calc.outputs.next_release }}
       sequence: ${{ steps.calc.outputs.sequence }}
       build_code: ${{ steps.calc.outputs.build_code }}
@@ -21,35 +33,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compute Nanami Rotator build number
+      - name: Compute Nanami Release / Rotator build number
         id: calc
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
         run: |
           CURRENT_REL=$(tr -d '[:space:]' < NANAMI_RELEASE || echo "1")
-          NEXT_REL=$((CURRENT_REL + 1))
-
-          SEQ=1
-          PREV_JSON=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/update.json" 2>/dev/null || true)
-          if [ -n "$PREV_JSON" ]; then
-            PREV_REL=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("release", 0)))' "$PREV_JSON" 2>/dev/null || echo "0")
-            PREV_SEQ=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("sequence", 0)))' "$PREV_JSON" 2>/dev/null || echo "0")
-            if [ "$PREV_REL" = "$NEXT_REL" ]; then
-              SEQ=$((PREV_SEQ + 1))
-            fi
+          CHANNEL="rotator"
+          if [ "$INPUT_CHANNEL" = "stable" ] || [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            CHANNEL="stable"
           fi
 
-          SEQ_PAD=$(printf "%02d" "$SEQ")
-          BUILD_CODE=$((NEXT_REL * 1000 + SEQ))
-          BUILD_LABEL="Rotator ${NEXT_REL}-${SEQ_PAD}"
-          VERSION_NAME="${NEXT_REL}.0-rotator.${SEQ_PAD}"
+          if [ "$CHANNEL" = "stable" ]; then
+            NEXT_REL="$CURRENT_REL"
+            SEQ=0
+            BUILD_CODE=$((CURRENT_REL * 1000))
+            BUILD_LABEL="Release ${CURRENT_REL}"
+            VERSION_NAME="${CURRENT_REL}.0.0"
+            RELEASE_TAG="nanami-browser-stable"
+          else
+            NEXT_REL=$((CURRENT_REL + 1))
+            SEQ=1
+            PREV_JSON=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/update.json" 2>/dev/null || true)
+            if [ -n "$PREV_JSON" ]; then
+              PREV_REL=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("release", 0)))' "$PREV_JSON" 2>/dev/null || echo "0")
+              PREV_SEQ=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("sequence", 0)))' "$PREV_JSON" 2>/dev/null || echo "0")
+              if [ "$PREV_REL" = "$NEXT_REL" ]; then
+                SEQ=$((PREV_SEQ + 1))
+              fi
+            fi
+            SEQ_PAD=$(printf "%02d" "$SEQ")
+            BUILD_CODE=$((NEXT_REL * 1000 + SEQ))
+            BUILD_LABEL="Rotator ${NEXT_REL}-${SEQ_PAD}"
+            VERSION_NAME="${NEXT_REL}.0-rotator.${SEQ_PAD}"
+            RELEASE_TAG="nanami-browser-rotator"
+          fi
 
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "next_release=$NEXT_REL" >> "$GITHUB_OUTPUT"
           echo "sequence=$SEQ" >> "$GITHUB_OUTPUT"
           echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
           echo "build_label=$BUILD_LABEL" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "Resolved: $BUILD_LABEL (code=$BUILD_CODE, version=$VERSION_NAME)"
+          echo "Resolved ($CHANNEL -> $RELEASE_TAG): $BUILD_LABEL (code=$BUILD_CODE, version=$VERSION_NAME)"
 
   test-core:
     name: Test Rust Core
@@ -210,9 +238,11 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate update.json and publish nanami-browser-rotator
+      - name: Generate update.json and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.resolve-build.outputs.channel }}
+          RELEASE_TAG: ${{ needs.resolve-build.outputs.release_tag }}
           NEXT_REL: ${{ needs.resolve-build.outputs.next_release }}
           SEQ: ${{ needs.resolve-build.outputs.sequence }}
           BUILD_CODE: ${{ needs.resolve-build.outputs.build_code }}
@@ -223,6 +253,7 @@ jobs:
           SHORT_SHA=$(git rev-parse --short HEAD)
           cat > release-assets/update.json <<EOF
           {
+            "channel": "${CHANNEL}",
             "release": ${NEXT_REL},
             "sequence": ${SEQ},
             "buildCode": ${BUILD_CODE},
@@ -230,21 +261,21 @@ jobs:
             "versionName": "${VERSION_NAME}",
             "commit": "${SHORT_SHA}",
             "publishedAt": "${PUBLISHED_AT}",
-            "windowsUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/NanamiBrowser-win64.zip",
-            "androidUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/NanamiBrowser-android-arm64.apk"
+            "windowsUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/NanamiBrowser-win64.zip",
+            "androidUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/NanamiBrowser-android-arm64.apk"
           }
           EOF
           cat release-assets/update.json
           ls -lh release-assets/
 
-          NOTES="Rolling build **${BUILD_LABEL}** (buildCode \`${BUILD_CODE}\`, commit \`${SHORT_SHA}\`)."
-          if gh release view nanami-browser-rotator >/dev/null 2>&1; then
-            gh release edit nanami-browser-rotator \
+          NOTES="Channel: **${CHANNEL}** — **${BUILD_LABEL}** (buildCode \`${BUILD_CODE}\`, commit \`${SHORT_SHA}\`)."
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release edit "${RELEASE_TAG}" \
               --title "Nanami Browser (${BUILD_LABEL})" \
               --notes "${NOTES}"
-            gh release upload nanami-browser-rotator release-assets/* --clobber
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber
           else
-            gh release create nanami-browser-rotator release-assets/* \
+            gh release create "${RELEASE_TAG}" release-assets/* \
               --title "Nanami Browser (${BUILD_LABEL})" \
               --notes "${NOTES}"
           fi

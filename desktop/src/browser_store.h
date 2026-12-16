@@ -87,16 +87,18 @@ int DownloadAndReloadOfficialFilters(const CoreBridge& core);
 // Native CSP-proof sitewide translation (auto-detect -> English) via WinHTTP
 std::wstring TranslateTextToEnglish(const std::wstring& inputText);
 
-// Rotator build-number update system (mirrors Nanami Anime rotator)
+// Stable & Rotator build-number update system (mirrors Nanami Anime)
 struct UpdateCheckResult {
     bool ok = false;
     bool available = false;
+    bool isRotator = true;
     int remoteBuildCode = 0;
     std::wstring remoteLabel;
     std::wstring downloadUrl;
 };
 int GetInstalledBuildCode();
 std::wstring GetInstalledBuildLabel();
+UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel);
 UpdateCheckResult CheckForRotatorUpdate();
 bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl);
 bool DownloadUrlBytes(const std::wstring& url, std::string& outBody);

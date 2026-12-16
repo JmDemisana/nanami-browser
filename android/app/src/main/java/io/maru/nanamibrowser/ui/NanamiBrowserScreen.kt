@@ -724,8 +724,10 @@ fun NanamiBrowserScreen(
     var browserPresetIdx by remember { mutableIntStateOf(prefs.getInt("browser_preset_idx", 0).coerceIn(0, BROWSER_PRESETS.lastIndex)) }
     var desktopSiteMode by remember { mutableStateOf(false) }
     var lanSyncEnabled by remember { mutableStateOf(prefs.getBoolean("lan_sync_enabled", true)) }
-    var updateStatus by remember { mutableStateOf(BuildConfig.BUILD_LABEL) }
-    var pendingUpdateUrl by remember { mutableStateOf<String?>(null) }
+    var stableStatus by remember { mutableStateOf("Install latest stable release") }
+    var pendingStableUrl by remember { mutableStateOf<String?>(null) }
+    var rotatorStatus by remember { mutableStateOf(BuildConfig.BUILD_LABEL) }
+    var pendingRotatorUrl by remember { mutableStateOf<String?>(null) }
 
     var historyList by remember { mutableStateOf(loadHistoryFromPrefs(context)) }
     var userScripts by remember { mutableStateOf(loadScriptsFromPrefs(context)) }
@@ -825,18 +827,22 @@ fun NanamiBrowserScreen(
         if (openInNewWindow) onOpenNewWindow(resolved.url) else navigate(resolved.url)
     }
 
-    fun checkForUpdates() {
-        val readyUrl = pendingUpdateUrl
+    fun checkUpdateChannel(rotator: Boolean) {
+        val readyUrl = if (rotator) pendingRotatorUrl else pendingStableUrl
         if (readyUrl != null) {
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(readyUrl))) }
             return
         }
-        updateStatus = "Checking for updates..."
+        if (rotator) rotatorStatus = "Checking rotator..." else stableStatus = "Checking stable..."
+        val manifestUrl = if (rotator) {
+            "https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json"
+        } else {
+            "https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-stable/update.json"
+        }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val conn = URL("https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json")
-                        .openConnection() as HttpURLConnection
+                    val conn = URL(manifestUrl).openConnection() as HttpURLConnection
                     conn.connectTimeout = 8000
                     conn.readTimeout = 8000
                     conn.instanceFollowRedirects = true
@@ -845,16 +851,28 @@ fun NanamiBrowserScreen(
                 }.getOrNull()
             }
             if (result == null) {
-                updateStatus = "Could not check updates (${BuildConfig.BUILD_LABEL})"
+                if (rotator) rotatorStatus = "Could not reach rotator (${BuildConfig.BUILD_LABEL})"
+                else stableStatus = "No stable release found yet"
             } else {
                 val remoteCode = result.optInt("buildCode", 0)
                 val remoteLabel = result.optString("buildLabel", "Build $remoteCode")
                 val apkUrl = result.optString("androidUrl", "")
-                if (remoteCode > BuildConfig.VERSION_CODE && apkUrl.isNotBlank()) {
-                    pendingUpdateUrl = apkUrl
-                    updateStatus = "Tap to install $remoteLabel"
+                val canInstall = if (rotator) {
+                    remoteCode > BuildConfig.VERSION_CODE && apkUrl.isNotBlank()
                 } else {
-                    updateStatus = "Up to date (${BuildConfig.BUILD_LABEL})"
+                    remoteCode != BuildConfig.VERSION_CODE && apkUrl.isNotBlank()
+                }
+                if (canInstall) {
+                    if (rotator) {
+                        pendingRotatorUrl = apkUrl
+                        rotatorStatus = "Tap to install $remoteLabel"
+                    } else {
+                        pendingStableUrl = apkUrl
+                        stableStatus = "Tap to install $remoteLabel"
+                    }
+                } else {
+                    if (rotator) rotatorStatus = "Up to date (${BuildConfig.BUILD_LABEL})"
+                    else stableStatus = "Up to date ($remoteLabel)"
                 }
             }
         }
@@ -1491,8 +1509,12 @@ fun NanamiBrowserScreen(
                                 onOpenDefaultSettings()
                             }
                             Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                            OneUiSettingsRow("Check for updates", updateStatus, accentSubtitle = pendingUpdateUrl != null) {
-                                checkForUpdates()
+                            OneUiSettingsRow("Check for updates", stableStatus, accentSubtitle = pendingStableUrl != null) {
+                                checkUpdateChannel(rotator = false)
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                            OneUiSettingsRow("Install latest rotator", rotatorStatus, accentSubtitle = true) {
+                                checkUpdateChannel(rotator = true)
                             }
                             Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
                             OneUiSettingsRow("New window", "Open a separate browser window") {

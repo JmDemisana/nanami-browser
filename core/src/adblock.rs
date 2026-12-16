@@ -153,19 +153,27 @@ impl AdblockEngine {
 
             // Cosmetic rules (`domain##selector` or `##selector`)
             if let Some((dom_part, sel_part)) = line.split_once("##") {
-                // Skip extended procedural selectors (`:has-text`, `+js`, `:xpath`)
+                // Skip extended/non-standard procedural selectors that invalidate standard CSS
                 if sel_part.is_empty()
                     || sel_part.contains("+js(")
                     || sel_part.contains(":has-text(")
+                    || sel_part.contains(":-abp-")
+                    || sel_part.contains(":matches-")
                     || sel_part.contains(":xpath(")
                     || sel_part.contains(":upward(")
                     || sel_part.contains(":style(")
                     || sel_part.contains(":remove(")
+                    || sel_part.contains(":watch-attr(")
+                    || sel_part.contains(":others(")
+                    || sel_part.contains(":min-text-length(")
+                    || sel_part.contains('{')
+                    || sel_part.contains('}')
+                    || sel_part.starts_with('^')
                 {
                     continue;
                 }
                 if dom_part.is_empty() {
-                    if self.cosmetic_generic.len() < 300 {
+                    if self.cosmetic_generic.len() < 3000 {
                         self.cosmetic_generic.push(sel_part.to_string());
                         self.total_rules += 1;
                     }
@@ -260,9 +268,10 @@ impl AdblockEngine {
             }
 
             // Compact path-pattern rules (keep bounded so matching stays microseconds)
-            if self.url_substr_rules.len() < 400 {
+            if self.url_substr_rules.len() < 2500 {
                 let clean = pattern.trim_matches(['|', '^', '*']).to_ascii_lowercase();
-                if clean.len() >= 10 && !clean.contains('*') && !clean.contains('^') {
+                let min_len = if clean.starts_with('/') { 7 } else { 10 };
+                if clean.len() >= min_len && !clean.contains('*') && !clean.contains('^') {
                     self.url_substr_rules.push(FilterRule {
                         domain: String::new(),
                         path_substr: clean,
@@ -364,7 +373,13 @@ impl AdblockEngine {
         if selectors.is_empty() {
             return String::new();
         }
-        format!("{}{{display:none!important;}}", selectors.join(","))
+        // Emit in small chunks so a single unusual selector from an external list can never invalidate all other rules
+        let mut out = String::with_capacity(selectors.len() * 24);
+        for chunk in selectors.chunks(16) {
+            out.push_str(&chunk.join(","));
+            out.push_str("{display:none!important;}\n");
+        }
+        out
     }
 }
 
@@ -643,14 +658,48 @@ const BUILTIN_STARTER_FILTERS: &str = r#"
 ||ads-twitter.com^
 ||ads.reddit.com^
 ||events.redditmedia.com^
+||metrika.yandex.ru^
+||mc.yandex.ru^
 ||connect.facebook.net/signals^
 ||youtube.com/api/stats/ads^
 ||youtube.com/pagead/^
 ||youtube.com/ptracking^
+/ads.js
+/pagead.js
+/adsbygoogle.js
+/adframe.js
+/show_ads.js
+/prebid.js
 ##.adsbygoogle
 ##ins.adsbygoogle
 ##[id^="google_ads_iframe"]
 ##.sponsored-content
+##.adsbox
+##.ad-box
+##.ad_box
+##.ad-banner
+##.banner-ad
+##.banner_ad
+##.ad-slot
+##.ad-unit
+##.ad-container
+##.ad-wrapper
+##.textAd
+##.text_ad
+##.text_ads
+##.text-ad
+##.text-ads
+##.text-ad-links
+##.pub_300x250
+##.pub_300x250m
+##.pub_728x90
+###AdHeader
+###AdContainer
+###AD_Top
+###ad-banner
+###adsbox
+##[data-ad-slot]
+##[data-ad-client]
 youtube.com##ytd-ad-slot-renderer
 youtube.com##ytd-promoted-sparkles-web-renderer
 youtube.com##ytd-display-ad-renderer

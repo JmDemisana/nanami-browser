@@ -142,7 +142,7 @@ void SettingsPanel::ComputeLayout() {
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int pad = Scale(14);
-    int rowH = Scale(56);
+    int rowH = Scale(52);
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
@@ -150,7 +150,7 @@ void SettingsPanel::ComputeLayout() {
     m_rows.clear();
 
     // Group 0: Identity (Device User Agent + Broadcast Browser As)
-    int g0Top = Scale(74);
+    int g0Top = Scale(72);
     m_group0Rect = { pad, g0Top, w - pad, g0Top + rowH * 2 };
     m_rows.push_back({
         SettingsItemId::CycleDeviceUa,
@@ -167,9 +167,9 @@ void SettingsPanel::ComputeLayout() {
         { pad, g0Top + rowH, w - pad, g0Top + rowH * 2 }
     });
 
-    // Group 1: General (Default Browser + Allow Antigravity Control + Check for Updates + New Window)
-    int g1Top = m_group0Rect.bottom + Scale(30);
-    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 4 };
+    // Group 1: General (Default Browser + Allow Antigravity + Check for Updates (Stable) + Install Latest Rotator + New Window)
+    int g1Top = m_group0Rect.bottom + Scale(28);
+    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 5 };
     m_rows.push_back({
         SettingsItemId::SetDefaultBrowser,
         L"Default browser",
@@ -187,16 +187,23 @@ void SettingsPanel::ComputeLayout() {
     m_rows.push_back({
         SettingsItemId::CheckUpdates,
         L"Check for updates",
-        m_buildLabel,
+        L"Install latest stable release",
         false, 1, false, false,
         { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
+    });
+    m_rows.push_back({
+        SettingsItemId::InstallRotator,
+        L"Install latest rotator",
+        m_buildLabel,
+        true, 1, false, false,
+        { pad, g1Top + rowH * 3, w - pad, g1Top + rowH * 4 }
     });
     m_rows.push_back({
         SettingsItemId::NewWindow,
         L"New window",
         L"Open a separate browser window (Ctrl+N)",
         false, 1, false, true,
-        { pad, g1Top + rowH * 3, w - pad, g1Top + rowH * 4 }
+        { pad, g1Top + rowH * 4, w - pad, g1Top + rowH * 5 }
     });
 }
 

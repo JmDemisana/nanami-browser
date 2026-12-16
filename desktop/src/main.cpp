@@ -448,7 +448,9 @@ public:
                 } else if (item == SettingsItemId::ToggleAgentBridge) {
                     ToggleAgentBridge();
                 } else if (item == SettingsItemId::CheckUpdates) {
-                    StartUpdateCheck();
+                    StartUpdateCheck(false);
+                } else if (item == SettingsItemId::InstallRotator) {
+                    StartUpdateCheck(true);
                 } else if (item == SettingsItemId::NewWindow) {
                     SpawnNewBrowserWindow(L"");
                 }
@@ -781,10 +783,10 @@ private:
         }
     }
 
-    void StartUpdateCheck() {
+    void StartUpdateCheck(bool rotatorChannel) {
         HWND targetHwnd = m_hwnd;
-        std::thread([targetHwnd]() {
-            auto* res = new UpdateCheckResult(CheckForRotatorUpdate());
+        std::thread([targetHwnd, rotatorChannel]() {
+            auto* res = new UpdateCheckResult(CheckForUpdateChannel(rotatorChannel));
             if (IsWindow(targetHwnd)) {
                 PostMessageW(targetHwnd, WM_APP_UPDATE_READY, 0, reinterpret_cast<LPARAM>(res));
             } else {
@@ -2605,14 +2607,24 @@ private:
                 if (res) {
                     if (m_prompt) {
                         if (!res->ok) {
-                            m_prompt->Show(RailWidth(), L"Update check failed", L"Could not reach GitHub releases.", L"OK", L"", [this](bool) { FocusWebView(); });
-                        } else if (res->available) {
-                            std::wstring url = res->downloadUrl;
                             m_prompt->Show(
                                 RailWidth(),
-                                L"Update available",
-                                res->remoteLabel + L" is ready to install.",
-                                L"Update now",
+                                res->isRotator ? L"Rotator check failed" : L"Stable check failed",
+                                res->isRotator ? L"Could not reach rotator releases." : L"No stable release published yet or GitHub unreachable.",
+                                L"OK", L"",
+                                [this](bool) { FocusWebView(); }
+                            );
+                        } else if (res->available) {
+                            std::wstring url = res->downloadUrl;
+                            std::wstring title = res->isRotator
+                                ? L"Rotator update available"
+                                : (res->remoteBuildCode < GetInstalledBuildCode() ? L"Install stable release?" : L"Stable update available");
+                            std::wstring body = res->remoteLabel + L" is ready to install.";
+                            m_prompt->Show(
+                                RailWidth(),
+                                title,
+                                body,
+                                L"Install now",
                                 L"Later",
                                 [this, url](bool accepted) {
                                     if (accepted) {
@@ -2626,7 +2638,7 @@ private:
                             m_prompt->Show(
                                 RailWidth(),
                                 L"Up to date",
-                                L"You are running the latest build (" + GetInstalledBuildLabel() + L").",
+                                L"You are running the latest " + std::wstring(res->isRotator ? L"rotator" : L"stable") + L" build (" + GetInstalledBuildLabel() + L").",
                                 L"OK",
                                 L"",
                                 [this](bool) { FocusWebView(); }

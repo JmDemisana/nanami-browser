@@ -984,10 +984,13 @@ std::wstring GetInstalledBuildLabel() {
     return NANAMI_BUILD_LABEL;
 }
 
-UpdateCheckResult CheckForRotatorUpdate() {
+UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel) {
     UpdateCheckResult res;
+    res.isRotator = rotatorChannel;
     std::string body;
-    const std::wstring manifestUrl = L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json";
+    const std::wstring manifestUrl = rotatorChannel
+        ? L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json"
+        : L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-stable/update.json";
     if (!DownloadUrlFollowRedirects(manifestUrl, body)) {
         return res;
     }
@@ -1001,8 +1004,17 @@ UpdateCheckResult CheckForRotatorUpdate() {
     res.remoteBuildCode = remoteCode;
     res.remoteLabel = Utf8ToWide(label.empty() ? ("Build " + std::to_string(remoteCode)) : label);
     res.downloadUrl = Utf8ToWide(winUrl);
-    res.available = (remoteCode > GetInstalledBuildCode());
+    if (rotatorChannel) {
+        res.available = (remoteCode > GetInstalledBuildCode());
+    } else {
+        // Stable update: available if remote stable is newer, or if currently on a rotator build and switching to stable
+        res.available = (remoteCode != GetInstalledBuildCode());
+    }
     return res;
+}
+
+UpdateCheckResult CheckForRotatorUpdate() {
+    return CheckForUpdateChannel(true);
 }
 
 bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {

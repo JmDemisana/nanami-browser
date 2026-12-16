@@ -15,7 +15,8 @@ enum class SettingsItemId {
     SetDefaultBrowser = 3,
     ToggleAgentBridge = 4,
     CheckUpdates = 5,
-    NewWindow = 6
+    InstallRotator = 6,
+    NewWindow = 7
 };
 
 // Samsung One UI inspired Settings slideout with grouped rounded cards.
