@@ -177,7 +177,15 @@ jobs:
           NANAMI_BROWSER_VERSION_CODE: ${{ needs.resolve-build.outputs.build_code }}
           NANAMI_BROWSER_VERSION_NAME: ${{ needs.resolve-build.outputs.version_name }}
           NANAMI_BROWSER_BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/nanami-release.jks"
+            export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/nanami-release.jks"
+          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon

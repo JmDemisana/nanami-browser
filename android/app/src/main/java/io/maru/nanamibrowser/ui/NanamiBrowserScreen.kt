@@ -547,6 +547,46 @@ private fun importPasswordsCsvFromUri(context: Context, uri: Uri, existing: List
     return mutable to added
 }
 
+private fun loadHistoryFromPrefs(context: Context): List<Pair<String, String>> {
+    val prefs = context.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+    val raw = prefs.getString("history_v1", null) ?: return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            o.optString("title", "") to o.optString("url", "")
+        }.filter { it.second.isNotBlank() }
+    }.getOrElse { emptyList() }
+}
+
+private fun saveHistoryToPrefs(context: Context, list: List<Pair<String, String>>) {
+    val arr = JSONArray()
+    list.take(200).forEach { (t, u) ->
+        arr.put(
+            JSONObject().apply {
+                put("title", t)
+                put("url", u)
+            }
+        )
+    }
+    context.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+        .edit()
+        .putString("history_v1", arr.toString())
+        .apply()
+}
+
+private fun recordPersistentHistoryVisit(context: Context, title: String, url: String): List<Pair<String, String>> {
+    if (url.isBlank() || url == "about:blank" || url.startsWith("data:")) {
+        return loadHistoryFromPrefs(context)
+    }
+    val current = loadHistoryFromPrefs(context).toMutableList()
+    current.removeAll { it.second == url }
+    current.add(0, title.ifBlank { url } to url)
+    val trimmed = current.take(200)
+    saveHistoryToPrefs(context, trimmed)
+    return trimmed
+}
+
 private enum class ActiveDrawer { None, Passwords, Scripts, Shield, History, Settings }
 
 private fun buildStartPageHtml(isTablet: Boolean): String {
@@ -600,14 +640,15 @@ fun NanamiBrowserScreen(
     var spotlightVisible by remember { mutableStateOf(false) }
     var activeDrawer by remember { mutableStateOf(ActiveDrawer.None) }
     var blockedOnPage by remember { mutableIntStateOf(0) }
-    var devicePresetIdx by remember { mutableIntStateOf(0) }
-    var browserPresetIdx by remember { mutableIntStateOf(0) }
+    val prefs = remember { context.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE) }
+    var devicePresetIdx by remember { mutableIntStateOf(prefs.getInt("device_preset_idx", 0).coerceIn(0, DEVICE_PRESETS.lastIndex)) }
+    var browserPresetIdx by remember { mutableIntStateOf(prefs.getInt("browser_preset_idx", 0).coerceIn(0, BROWSER_PRESETS.lastIndex)) }
     var desktopSiteMode by remember { mutableStateOf(false) }
-    var lanSyncEnabled by remember { mutableStateOf(true) }
+    var lanSyncEnabled by remember { mutableStateOf(prefs.getBoolean("lan_sync_enabled", true)) }
     var updateStatus by remember { mutableStateOf(BuildConfig.BUILD_LABEL) }
     var pendingUpdateUrl by remember { mutableStateOf<String?>(null) }
 
-    val historyList = remember { mutableStateListOf<Pair<String, String>>() }
+    var historyList by remember { mutableStateOf(loadHistoryFromPrefs(context)) }
     var userScripts by remember { mutableStateOf(loadScriptsFromPrefs(context)) }
     var editingScript by remember { mutableStateOf<UserScriptItem?>(null) }
 
@@ -657,6 +698,7 @@ fun NanamiBrowserScreen(
     }
 
     LaunchedEffect(Unit) {
+        NanamiCore.syncSetEnabled(lanSyncEnabled)
         NanamiCore.syncStart(Build.MODEL ?: "Android", "Android")
     }
 
@@ -871,9 +913,7 @@ fun NanamiBrowserScreen(
                                     if (!isStartPage && !url.isNullOrBlank()) {
                                         val title = view?.title?.takeIf { it.isNotBlank() } ?: NanamiCore.formatHost(url)
                                         onTitleChanged(title)
-                                        historyList.removeAll { it.second == url }
-                                        historyList.add(0, title to url)
-                                        if (historyList.size > 100) historyList.removeAt(historyList.lastIndex)
+                                        historyList = recordPersistentHistoryVisit(context, title, url)
                                         NanamiCore.syncAnnounce(url, title)
                                         injectBingAppUpsellBlocker(view, url)
                                         injectScriptsIntoWebView(view, url, userScripts)
@@ -1240,6 +1280,11 @@ fun NanamiBrowserScreen(
         // History & Devices drawer
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.History, enter = fadeIn(), exit = fadeOut()) {
             var tab by remember { mutableIntStateOf(0) }
+            LaunchedEffect(activeDrawer) {
+                if (activeDrawer == ActiveDrawer.History) {
+                    historyList = loadHistoryFromPrefs(context)
+                }
+            }
             val peers: List<LanPeer> = remember(activeDrawer, tab) { NanamiCore.syncGetPeers() }
             SlideoutShell(railOffset, "History & Devices", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
@@ -1268,7 +1313,8 @@ fun NanamiBrowserScreen(
                     Spacer(Modifier.height(8.dp))
                     if (tab == 0) {
                         DrawerTabChip("Clear history", false, Modifier.fillMaxWidth()) {
-                            historyList.clear()
+                            historyList = emptyList()
+                            saveHistoryToPrefs(context, emptyList())
                         }
                     } else {
                         Row(
@@ -1278,6 +1324,7 @@ fun NanamiBrowserScreen(
                                 .background(CardBg)
                                 .clickable {
                                     lanSyncEnabled = !lanSyncEnabled
+                                    prefs.edit().putBoolean("lan_sync_enabled", lanSyncEnabled).apply()
                                     NanamiCore.syncSetEnabled(lanSyncEnabled)
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1286,6 +1333,7 @@ fun NanamiBrowserScreen(
                             Text("Sync nearby devices", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             OneUiSwitch(checked = lanSyncEnabled, onCheckedChange = {
                                 lanSyncEnabled = it
+                                prefs.edit().putBoolean("lan_sync_enabled", it).apply()
                                 NanamiCore.syncSetEnabled(it)
                             })
                         }
@@ -1333,6 +1381,7 @@ fun NanamiBrowserScreen(
                             ) {
                                 desktopSiteMode = false
                                 devicePresetIdx = (devicePresetIdx + 1) % DEVICE_PRESETS.size
+                                prefs.edit().putInt("device_preset_idx", devicePresetIdx).apply()
                                 applyEffectiveUserAgent(reloadPage = true)
                             }
                             Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
@@ -1342,6 +1391,7 @@ fun NanamiBrowserScreen(
                                 accentSubtitle = true
                             ) {
                                 browserPresetIdx = (browserPresetIdx + 1) % BROWSER_PRESETS.size
+                                prefs.edit().putInt("browser_preset_idx", browserPresetIdx).apply()
                                 applyEffectiveUserAgent(reloadPage = true)
                             }
                         }
