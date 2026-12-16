@@ -86,3 +86,38 @@ int DownloadAndReloadOfficialFilters(const CoreBridge& core);
 
 // Native CSP-proof sitewide translation (auto-detect -> English) via WinHTTP
 std::wstring TranslateTextToEnglish(const std::wstring& inputText);
+
+// Rotator build-number update system (mirrors Nanami Anime rotator)
+struct UpdateCheckResult {
+    bool ok = false;
+    bool available = false;
+    int remoteBuildCode = 0;
+    std::wstring remoteLabel;
+    std::wstring downloadUrl;
+};
+int GetInstalledBuildCode();
+std::wstring GetInstalledBuildLabel();
+UpdateCheckResult CheckForRotatorUpdate();
+bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl);
+bool DownloadUrlBytes(const std::wstring& url, std::string& outBody);
+
+// Built-in UserScripts & UserCSS injector (%LOCALAPPDATA%\NanamiBrowser\scripts\)
+struct UserScriptEntry {
+    std::wstring id;
+    std::wstring name;
+    std::wstring matchLabel;
+    std::vector<std::wstring> matches;
+    bool isCss = false;
+    bool enabled = true;
+    std::wstring code;
+    std::wstring fullPath;
+};
+
+std::wstring GetScriptsFolderPath();
+void EnsureStarterScriptsExist();
+std::vector<UserScriptEntry> LoadUserScripts();
+bool SetUserScriptEnabled(const std::wstring& id, bool enabled);
+bool DoesScriptMatchUrl(const UserScriptEntry& script, const std::wstring& url);
+std::wstring CreateNewUserScript(bool isCss, const std::wstring& hostHint);
+bool ImportUserScriptFile(const std::wstring& srcPath);
+bool DeleteUserScript(const std::wstring& id);

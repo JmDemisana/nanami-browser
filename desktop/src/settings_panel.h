@@ -14,7 +14,8 @@ enum class SettingsItemId {
     CycleBrowserAs = 2,
     SetDefaultBrowser = 3,
     ToggleAgentBridge = 4,
-    NewWindow = 5
+    CheckUpdates = 5,
+    NewWindow = 6
 };
 
 // Samsung One UI inspired Settings slideout with grouped rounded cards.
@@ -27,7 +28,7 @@ public:
     ~SettingsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled);
+    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled, const std::wstring& buildLabel);
     void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled);
     void Hide();
     bool IsVisible() const;
@@ -70,6 +71,7 @@ private:
 
     std::wstring m_deviceName = L"My PC (Windows)";
     std::wstring m_browserName = L"Nanami Browser";
+    std::wstring m_buildLabel = L"Rotator 2-01";
     bool m_agentBridgeEnabled = true;
 
     HFONT m_headerFont = nullptr;

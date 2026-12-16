@@ -4,6 +4,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val releaseNum = run {
+    val f = rootProject.file("../NANAMI_RELEASE")
+    if (f.exists()) f.readText().trim().toIntOrNull() ?: 1 else 1
+}
+val nextRel = releaseNum + 1
+val ciVersionCode = System.getenv("NANAMI_BROWSER_VERSION_CODE")?.toIntOrNull() ?: (nextRel * 1000 + 1)
+val ciVersionName = System.getenv("NANAMI_BROWSER_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "$nextRel.0-rotator.01"
+val ciBuildLabel = System.getenv("NANAMI_BROWSER_BUILD_LABEL")?.takeIf { it.isNotBlank() } ?: "Rotator $nextRel-01"
+
 android {
     namespace = "io.maru.nanamibrowser"
     compileSdk = 35
@@ -12,8 +21,10 @@ android {
         applicationId = "io.maru.nanamibrowser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
+
+        buildConfigField("String", "BUILD_LABEL", "\"${ciBuildLabel.replace("\"", "")}\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -38,6 +49,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

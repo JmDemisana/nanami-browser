@@ -167,9 +167,9 @@ void SettingsPanel::ComputeLayout() {
         { pad, g0Top + rowH, w - pad, g0Top + rowH * 2 }
     });
 
-    // Group 1: General (Default Browser + Allow Antigravity Control + New Window)
+    // Group 1: General (Default Browser + Allow Antigravity Control + Check for Updates + New Window)
     int g1Top = m_group0Rect.bottom + Scale(30);
-    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 3 };
+    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 4 };
     m_rows.push_back({
         SettingsItemId::SetDefaultBrowser,
         L"Default browser",
@@ -185,15 +185,22 @@ void SettingsPanel::ComputeLayout() {
         { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
     });
     m_rows.push_back({
+        SettingsItemId::CheckUpdates,
+        L"Check for updates",
+        m_buildLabel,
+        false, 1, false, false,
+        { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
+    });
+    m_rows.push_back({
         SettingsItemId::NewWindow,
         L"New window",
         L"Open a separate browser window (Ctrl+N)",
         false, 1, false, true,
-        { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
+        { pad, g1Top + rowH * 3, w - pad, g1Top + rowH * 4 }
     });
 }
 
-void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled) {
+void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool agentBridgeEnabled, const std::wstring& buildLabel) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -202,6 +209,7 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_deviceName = deviceName;
     m_browserName = browserName;
     m_agentBridgeEnabled = agentBridgeEnabled;
+    m_buildLabel = buildLabel;
     m_isHiding = false;
     m_hovered = SettingsItemId::None;
     Reposition(railWidthPx);

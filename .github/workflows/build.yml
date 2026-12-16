@@ -9,6 +9,48 @@ permissions:
   contents: write
 
 jobs:
+  resolve-build:
+    name: Resolve Rotator Build Number
+    runs-on: ubuntu-latest
+    outputs:
+      next_release: ${{ steps.calc.outputs.next_release }}
+      sequence: ${{ steps.calc.outputs.sequence }}
+      build_code: ${{ steps.calc.outputs.build_code }}
+      build_label: ${{ steps.calc.outputs.build_label }}
+      version_name: ${{ steps.calc.outputs.version_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute Nanami Rotator build number
+        id: calc
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CURRENT_REL=$(tr -d '[:space:]' < NANAMI_RELEASE || echo "1")
+          NEXT_REL=$((CURRENT_REL + 1))
+
+          SEQ=1
+          PREV_JSON=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/update.json" 2>/dev/null || true)
+          if [ -n "$PREV_JSON" ]; then
+            PREV_REL=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("release", 0)))' "$PREV_JSON" 2>/dev/null || echo "0")
+            PREV_SEQ=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("sequence", 0)))' "$PREV_JSON" 2>/dev/null || echo "0")
+            if [ "$PREV_REL" = "$NEXT_REL" ]; then
+              SEQ=$((PREV_SEQ + 1))
+            fi
+          fi
+
+          SEQ_PAD=$(printf "%02d" "$SEQ")
+          BUILD_CODE=$((NEXT_REL * 1000 + SEQ))
+          BUILD_LABEL="Rotator ${NEXT_REL}-${SEQ_PAD}"
+          VERSION_NAME="${NEXT_REL}.0-rotator.${SEQ_PAD}"
+
+          echo "next_release=$NEXT_REL" >> "$GITHUB_OUTPUT"
+          echo "sequence=$SEQ" >> "$GITHUB_OUTPUT"
+          echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
+          echo "build_label=$BUILD_LABEL" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "Resolved: $BUILD_LABEL (code=$BUILD_CODE, version=$VERSION_NAME)"
+
   test-core:
     name: Test Rust Core
     runs-on: ubuntu-latest
@@ -21,10 +63,24 @@ jobs:
   build-windows:
     name: Build Windows x64
     runs-on: windows-latest
-    needs: [ test-core ]
+    needs: [ test-core, resolve-build ]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Write Rotator build_info.h
+        shell: pwsh
+        env:
+          BUILD_CODE: ${{ needs.resolve-build.outputs.build_code }}
+          BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
+        run: |
+          @"
+          #pragma once
+
+          #define NANAMI_BUILD_CODE $env:BUILD_CODE
+          #define NANAMI_BUILD_LABEL L"$env:BUILD_LABEL"
+          "@ | Set-Content -Path desktop/src/build_info.h -Encoding UTF8
+          Get-Content desktop/src/build_info.h
 
       - name: Build nanami_core.dll (Rust)
         run: cargo build --release --manifest-path core/Cargo.toml
@@ -59,6 +115,7 @@ jobs:
             desktop\src\history_panel.cpp ^
             desktop\src\password_panel.cpp ^
             desktop\src\prompt_card.cpp ^
+            desktop\src\scripts_panel.cpp ^
             desktop\src\settings_panel.cpp ^
             desktop\src\shield_panel.cpp ^
             desktop\src\spotlight.cpp ^
@@ -85,7 +142,7 @@ jobs:
   build-android:
     name: Build Android arm64 APK
     runs-on: ubuntu-latest
-    needs: [ test-core ]
+    needs: [ test-core, resolve-build ]
     steps:
       - uses: actions/checkout@v4
 
@@ -116,6 +173,10 @@ jobs:
 
       - name: Build Android APK
         shell: bash
+        env:
+          NANAMI_BROWSER_VERSION_CODE: ${{ needs.resolve-build.outputs.build_code }}
+          NANAMI_BROWSER_VERSION_NAME: ${{ needs.resolve-build.outputs.version_name }}
+          NANAMI_BROWSER_BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
         run: |
           cd android
           chmod +x gradlew
@@ -130,9 +191,9 @@ jobs:
           path: NanamiBrowser-android-arm64.apk
 
   release:
-    name: Publish Rolling Release
+    name: Publish Rotator Release
     runs-on: ubuntu-latest
-    needs: [ build-windows, build-android ]
+    needs: [ resolve-build, build-windows, build-android ]
     steps:
       - uses: actions/checkout@v4
 
@@ -141,15 +202,41 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Publish v0.1.0-latest release
+      - name: Generate update.json and publish nanami-browser-rotator
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT_REL: ${{ needs.resolve-build.outputs.next_release }}
+          SEQ: ${{ needs.resolve-build.outputs.sequence }}
+          BUILD_CODE: ${{ needs.resolve-build.outputs.build_code }}
+          BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
+          VERSION_NAME: ${{ needs.resolve-build.outputs.version_name }}
         run: |
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          cat > release-assets/update.json <<EOF
+          {
+            "release": ${NEXT_REL},
+            "sequence": ${SEQ},
+            "buildCode": ${BUILD_CODE},
+            "buildLabel": "${BUILD_LABEL}",
+            "versionName": "${VERSION_NAME}",
+            "commit": "${SHORT_SHA}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "windowsUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/NanamiBrowser-win64.zip",
+            "androidUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/NanamiBrowser-android-arm64.apk"
+          }
+          EOF
+          cat release-assets/update.json
           ls -lh release-assets/
-          if gh release view v0.1.0-latest >/dev/null 2>&1; then
-            gh release upload v0.1.0-latest release-assets/* --clobber
+
+          NOTES="Rolling build **${BUILD_LABEL}** (buildCode \`${BUILD_CODE}\`, commit \`${SHORT_SHA}\`)."
+          if gh release view nanami-browser-rotator >/dev/null 2>&1; then
+            gh release edit nanami-browser-rotator \
+              --title "Nanami Browser (${BUILD_LABEL})" \
+              --notes "${NOTES}"
+            gh release upload nanami-browser-rotator release-assets/* --clobber
           else
-            gh release create v0.1.0-latest release-assets/* \
-              --title "Nanami Browser v0.1.0" \
-              --notes "Minimal personal browser for Windows (Win32 + WebView2) and Android (Kotlin + WebView) powered by shared Rust nanami-core."
+            gh release create nanami-browser-rotator release-assets/* \
+              --title "Nanami Browser (${BUILD_LABEL})" \
+              --notes "${NOTES}"
           fi

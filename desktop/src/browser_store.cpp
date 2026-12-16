@@ -1,4 +1,5 @@
 #include "browser_store.h"
+#include "build_info.h"
 #include "core_bridge.h"
 
 #include <windows.h>
@@ -876,4 +877,489 @@ void SaveWindowState(HWND hwnd) {
     WritePrivateProfileStringW(L"Window", L"Width", std::to_wstring(width).c_str(), ini.c_str());
     WritePrivateProfileStringW(L"Window", L"Height", std::to_wstring(height).c_str(), ini.c_str());
     WritePrivateProfileStringW(L"Window", L"Maximized", maximized ? L"1" : L"0", ini.c_str());
+}
+
+#ifndef NANAMI_BUILD_CODE
+#define NANAMI_BUILD_CODE 2001
+#endif
+#ifndef NANAMI_BUILD_LABEL
+#define NANAMI_BUILD_LABEL L"Rotator 2-01"
+#endif
+
+namespace {
+
+std::string ExtractJsonStringField(const std::string& json, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return {};
+    size_t colon = json.find(':', pos + needle.size());
+    if (colon == std::string::npos) return {};
+    size_t q1 = json.find('"', colon + 1);
+    if (q1 == std::string::npos) return {};
+    std::string out;
+    for (size_t i = q1 + 1; i < json.size(); ++i) {
+        if (json[i] == '"') break;
+        if (json[i] == '\\' && i + 1 < json.size()) {
+            out.push_back(json[++i]);
+        } else {
+            out.push_back(json[i]);
+        }
+    }
+    return out;
+}
+
+int ExtractJsonIntField(const std::string& json, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return 0;
+    size_t colon = json.find(':', pos + needle.size());
+    if (colon == std::string::npos) return 0;
+    size_t i = colon + 1;
+    while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) ++i;
+    return std::atoi(json.c_str() + i);
+}
+
+bool DownloadUrlFollowRedirects(const std::wstring& url, std::string& outBody) {
+    URL_COMPONENTSW uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[256]{};
+    wchar_t pathBuf[2048]{};
+    uc.lpszHostName = hostBuf;
+    uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = 2048;
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return false;
+
+    HINTERNET hSession = WinHttpOpen(L"NanamiBrowser/Rotator", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return false;
+    WinHttpSetTimeouts(hSession, 8000, 8000, 15000, 30000);
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    HINTERNET hConnect = WinHttpConnect(hSession, hostBuf, uc.nPort, 0);
+    bool ok = false;
+    if (hConnect) {
+        DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+        HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", pathBuf, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (hRequest) {
+            if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                WinHttpReceiveResponse(hRequest, nullptr)) {
+                DWORD statusCode = 0;
+                DWORD statusSz = sizeof(statusCode);
+                WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSz, WINHTTP_NO_HEADER_INDEX);
+                if (statusCode >= 200 && statusCode < 300) {
+                    outBody.clear();
+                    DWORD avail = 0;
+                    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+                        std::vector<char> chunk(avail);
+                        DWORD read = 0;
+                        if (!WinHttpReadData(hRequest, chunk.data(), avail, &read) || read == 0) break;
+                        outBody.append(chunk.data(), read);
+                        if (outBody.size() > 64 * 1024 * 1024) break;
+                    }
+                    ok = !outBody.empty();
+                }
+            }
+            WinHttpCloseHandle(hRequest);
+        }
+        WinHttpCloseHandle(hConnect);
+    }
+    WinHttpCloseHandle(hSession);
+    return ok;
+}
+
+} // namespace
+
+int GetInstalledBuildCode() {
+    return NANAMI_BUILD_CODE;
+}
+
+bool DownloadUrlBytes(const std::wstring& url, std::string& outBody) {
+    return DownloadUrlFollowRedirects(url, outBody);
+}
+
+std::wstring GetInstalledBuildLabel() {
+    return NANAMI_BUILD_LABEL;
+}
+
+UpdateCheckResult CheckForRotatorUpdate() {
+    UpdateCheckResult res;
+    std::string body;
+    const std::wstring manifestUrl = L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json";
+    if (!DownloadUrlFollowRedirects(manifestUrl, body)) {
+        return res;
+    }
+
+    int remoteCode = ExtractJsonIntField(body, "buildCode");
+    std::string label = ExtractJsonStringField(body, "buildLabel");
+    std::string winUrl = ExtractJsonStringField(body, "windowsUrl");
+    if (remoteCode <= 0 || winUrl.empty()) return res;
+
+    res.ok = true;
+    res.remoteBuildCode = remoteCode;
+    res.remoteLabel = Utf8ToWide(label.empty() ? ("Build " + std::to_string(remoteCode)) : label);
+    res.downloadUrl = Utf8ToWide(winUrl);
+    res.available = (remoteCode > GetInstalledBuildCode());
+    return res;
+}
+
+bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {
+    std::string zipBytes;
+    if (!DownloadUrlFollowRedirects(zipUrl, zipBytes)) return false;
+
+    wchar_t tempDir[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempDir);
+    std::wstring stageDir = std::wstring(tempDir) + L"NanamiBrowserUpdate";
+    CreateDirectoryW(stageDir.c_str(), nullptr);
+    std::wstring zipPath = stageDir + L"\\update.zip";
+
+    {
+        std::ofstream ofs(zipPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(zipBytes.data(), static_cast<std::streamsize>(zipBytes.size()));
+        if (!ofs.good()) return false;
+    }
+
+    wchar_t exePath[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return false;
+    std::wstring exeFull(exePath, len);
+    std::wstring installDir = exeFull.substr(0, exeFull.find_last_of(L"\\/"));
+
+    std::wstring psPath = stageDir + L"\\apply_update.ps1";
+    {
+        std::ofstream ps(psPath, std::ios::binary | std::ios::trunc);
+        if (!ps) return false;
+        std::string script =
+            "Start-Sleep -Milliseconds 600\n"
+            "Get-Process -Name NanamiBrowser -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+            "Start-Sleep -Milliseconds 300\n"
+            "$extract = '" + WideToUtf8(stageDir) + "\\extracted'\n"
+            "Expand-Archive -Path '" + WideToUtf8(zipPath) + "' -DestinationPath $extract -Force\n"
+            "Copy-Item \"$extract\\NanamiBrowser.exe\" '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe' -Force\n"
+            "Copy-Item \"$extract\\nanami_core.dll\" '" + WideToUtf8(installDir) + "\\nanami_core.dll' -Force\n"
+            "Unblock-File -Path '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe', '" + WideToUtf8(installDir) + "\\nanami_core.dll'\n"
+            "Start-Process '" + WideToUtf8(exeFull) + "'\n";
+        ps.write(script.data(), static_cast<std::streamsize>(script.size()));
+    }
+
+    std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + psPath + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+    mutableCmd.push_back(L'\0');
+    if (CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
+    }
+    return false;
+}
+
+namespace {
+
+std::wstring ScriptsStateIniPath() {
+    return EnsureSubdir(L"") + L"\\scripts_state.ini";
+}
+
+bool EndsWithNoCase(const std::wstring& str, const std::wstring& suffix) {
+    if (str.size() < suffix.size()) return false;
+    std::wstring tail = ToLowerW(str.substr(str.size() - suffix.size()));
+    return tail == ToLowerW(suffix);
+}
+
+std::wstring TrimW(std::wstring s) {
+    while (!s.empty() && (s.front() == L' ' || s.front() == L'\t' || s.front() == L'\r' || s.front() == L'\n')) {
+        s.erase(s.begin());
+    }
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\t' || s.back() == L'\r' || s.back() == L'\n')) {
+        s.pop_back();
+    }
+    return s;
+}
+
+bool WildcardMatch(const std::wstring& pat, const std::wstring& text) {
+    size_t pi = 0, ti = 0;
+    size_t starIdx = std::wstring::npos;
+    size_t matchIdx = 0;
+    while (ti < text.size()) {
+        if (pi < pat.size() && pat[pi] == text[ti]) {
+            ++pi;
+            ++ti;
+        } else if (pi < pat.size() && pat[pi] == L'*') {
+            starIdx = pi++;
+            matchIdx = ti;
+        } else if (starIdx != std::wstring::npos) {
+            pi = starIdx + 1;
+            ti = ++matchIdx;
+        } else {
+            return false;
+        }
+    }
+    while (pi < pat.size() && pat[pi] == L'*') ++pi;
+    return pi == pat.size();
+}
+
+std::wstring ExtractHostFromUrl(const std::wstring& url) {
+    size_t start = url.find(L"://");
+    start = (start == std::wstring::npos) ? 0 : start + 3;
+    size_t end = url.find_first_of(L"/:?#", start);
+    if (end == std::wstring::npos) end = url.size();
+    return ToLowerW(url.substr(start, end - start));
+}
+
+void ParseScriptMetadata(const std::wstring& code, UserScriptEntry& entry) {
+    std::wistringstream iss(code);
+    std::wstring line;
+    int scanned = 0;
+    while (std::getline(iss, line) && scanned < 45) {
+        ++scanned;
+        std::wstring trimmed = TrimW(line);
+        // Strip leading comment markers: //, /*, *
+        if (trimmed.rfind(L"//", 0) == 0) trimmed = TrimW(trimmed.substr(2));
+        else if (trimmed.rfind(L"/*", 0) == 0) trimmed = TrimW(trimmed.substr(2));
+        else if (!trimmed.empty() && trimmed[0] == L'*') trimmed = TrimW(trimmed.substr(1));
+
+        // Strip trailing */
+        size_t closeBlock = trimmed.find(L"*/");
+        if (closeBlock != std::wstring::npos) trimmed = TrimW(trimmed.substr(0, closeBlock));
+
+        auto extractTag = [&](const std::wstring& tag, std::wstring& outVal) -> bool {
+            if (trimmed.size() > tag.size() && ToLowerW(trimmed.substr(0, tag.size())) == tag &&
+                (trimmed[tag.size()] == L' ' || trimmed[tag.size()] == L'\t')) {
+                outVal = TrimW(trimmed.substr(tag.size()));
+                return !outVal.empty();
+            }
+            return false;
+        };
+
+        std::wstring val;
+        if (extractTag(L"@name", val)) {
+            entry.name = val;
+        } else if (extractTag(L"@match", val) || extractTag(L"@include", val)) {
+            entry.matches.push_back(val);
+        }
+    }
+
+    if (entry.name.empty()) {
+        std::wstring stem = entry.id;
+        if (EndsWithNoCase(stem, L".user.css")) stem = stem.substr(0, stem.size() - 9);
+        else if (EndsWithNoCase(stem, L".user.js")) stem = stem.substr(0, stem.size() - 8);
+        else {
+            size_t dot = stem.find_last_of(L'.');
+            if (dot != std::wstring::npos) stem = stem.substr(0, dot);
+        }
+        entry.name = stem;
+    }
+
+    if (entry.matches.empty()) {
+        entry.matches.push_back(L"*://*/*");
+    }
+
+    entry.matchLabel = entry.matches[0];
+    if (entry.matchLabel == L"*://*/*" || entry.matchLabel == L"<all_urls>" || entry.matchLabel == L"*") {
+        entry.matchLabel = L"All sites";
+    }
+}
+
+} // namespace
+
+std::wstring GetScriptsFolderPath() {
+    return EnsureSubdir(L"scripts");
+}
+
+void EnsureStarterScriptsExist() {
+    std::wstring dir = GetScriptsFolderPath();
+    std::wstring sentinel = dir + L"\\.seeded";
+    if (GetFileAttributesW(sentinel.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+
+    struct Starter {
+        const wchar_t* filename;
+        const char* content;
+    };
+    const Starter starters[] = {
+        {
+            L"dark-slim-scrollbar.user.css",
+            "/* ==UserStyle==\n"
+            " * @name Dark Slim Scrollbar\n"
+            " * @match *://*/*\n"
+            " * ==/UserStyle== */\n\n"
+            "::-webkit-scrollbar { width: 8px; height: 8px; }\n"
+            "::-webkit-scrollbar-track { background: #0d0e12; }\n"
+            "::-webkit-scrollbar-thumb { background: #2c3140; border-radius: 6px; }\n"
+            "::-webkit-scrollbar-thumb:hover { background: #3e91ff; }\n"
+        },
+        {
+            L"youtube-hide-shorts.user.css",
+            "/* ==UserStyle==\n"
+            " * @name Hide YouTube Shorts\n"
+            " * @match *://*.youtube.com/*\n"
+            " * ==/UserStyle== */\n\n"
+            "ytd-rich-shelf-renderer[is-shorts],\n"
+            "ytd-reel-shelf-renderer,\n"
+            "a[title=\"Shorts\"] {\n"
+            "  display: none !important;\n"
+            "}\n"
+        }
+    };
+
+    for (const auto& s : starters) {
+        std::wstring path = dir + L"\\" + s.filename;
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+            if (ofs) ofs << s.content;
+            // Starter samples begin OFF so nothing alters pages until Senpai toggles them on
+            WritePrivateProfileStringW(L"Enabled", s.filename, L"0", ScriptsStateIniPath().c_str());
+        }
+    }
+
+    std::ofstream mark(sentinel, std::ios::binary | std::ios::trunc);
+    if (mark) mark << "1\n";
+}
+
+std::vector<UserScriptEntry> LoadUserScripts() {
+    EnsureStarterScriptsExist();
+    std::vector<UserScriptEntry> out;
+    std::wstring dir = GetScriptsFolderPath();
+    std::wstring pattern = dir + L"\\*";
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return out;
+
+    std::wstring ini = ScriptsStateIniPath();
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring fname(fd.cFileName);
+        if (fname.empty() || fname[0] == L'.') continue;
+
+        bool isCss = EndsWithNoCase(fname, L".css");
+        bool isJs = EndsWithNoCase(fname, L".js");
+        if (!isCss && !isJs) continue;
+
+        std::wstring fullPath = dir + L"\\" + fname;
+        std::ifstream ifs(fullPath, std::ios::binary);
+        if (!ifs) continue;
+        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+
+        UserScriptEntry entry;
+        entry.id = fname;
+        entry.isCss = isCss;
+        entry.fullPath = fullPath;
+        entry.enabled = GetPrivateProfileIntW(L"Enabled", fname.c_str(), 1, ini.c_str()) != 0;
+        entry.code = Utf8ToWide(raw);
+        ParseScriptMetadata(entry.code, entry);
+        out.push_back(std::move(entry));
+    } while (FindNextFileW(hFind, &fd));
+
+    FindClose(hFind);
+    std::sort(out.begin(), out.end(), [](const UserScriptEntry& a, const UserScriptEntry& b) {
+        if (a.enabled != b.enabled) return a.enabled > b.enabled;
+        return ToLowerW(a.name) < ToLowerW(b.name);
+    });
+    return out;
+}
+
+bool SetUserScriptEnabled(const std::wstring& id, bool enabled) {
+    if (id.empty()) return false;
+    return WritePrivateProfileStringW(L"Enabled", id.c_str(), enabled ? L"1" : L"0", ScriptsStateIniPath().c_str()) != FALSE;
+}
+
+bool DoesScriptMatchUrl(const UserScriptEntry& script, const std::wstring& url) {
+    if (url.empty() || url == L"about:blank" || url.rfind(L"data:", 0) == 0) return false;
+    std::wstring lowUrl = ToLowerW(url);
+    std::wstring urlHost = ExtractHostFromUrl(lowUrl);
+
+    for (const auto& rawPat : script.matches) {
+        std::wstring pat = ToLowerW(TrimW(rawPat));
+        if (pat.empty()) continue;
+        if (pat == L"*" || pat == L"*://*/*" || pat == L"<all_urls>" || pat == L"http*://*/*") {
+            return true;
+        }
+        // Plain domain pattern like "youtube.com"
+        if (pat.find(L':') == std::wstring::npos && pat.find(L'/') == std::wstring::npos && pat.find(L'*') == std::wstring::npos) {
+            if (urlHost == pat || (urlHost.size() > pat.size() && urlHost.compare(urlHost.size() - pat.size(), pat.size(), pat) == 0 && urlHost[urlHost.size() - pat.size() - 1] == L'.')) {
+                return true;
+            }
+            continue;
+        }
+        if (WildcardMatch(pat, lowUrl)) return true;
+        // Tampermonkey rule: "*://*.example.com/*" should also match "https://example.com/..."
+        size_t subPos = pat.find(L"://*.");
+        if (subPos != std::wstring::npos) {
+            std::wstring apexPat = pat.substr(0, subPos + 3) + pat.substr(subPos + 5);
+            if (WildcardMatch(apexPat, lowUrl)) return true;
+        }
+    }
+    return false;
+}
+
+std::wstring CreateNewUserScript(bool isCss, const std::wstring& hostHint) {
+    std::wstring dir = GetScriptsFolderPath();
+    std::wstring cleanHost = ToLowerW(hostHint);
+    std::wstring safeStem;
+    for (wchar_t ch : cleanHost) {
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9')) safeStem.push_back(ch);
+        else if (ch == L'.' || ch == L'-') safeStem.push_back(L'-');
+    }
+    if (safeStem.empty()) safeStem = L"custom";
+
+    std::wstring ext = isCss ? L".user.css" : L".user.js";
+    std::wstring fname;
+    std::wstring fullPath;
+    for (int i = 1; i <= 99; ++i) {
+        fname = safeStem + (i == 1 ? L"" : (L"-" + std::to_wstring(i))) + ext;
+        fullPath = dir + L"\\" + fname;
+        if (GetFileAttributesW(fullPath.c_str()) == INVALID_FILE_ATTRIBUTES) break;
+    }
+
+    std::wstring matchStr = cleanHost.empty() ? L"*://*/*" : (L"*://*." + cleanHost + L"/*");
+    std::wstring displayName = (cleanHost.empty() ? L"Custom " : (cleanHost + L" ")) + (isCss ? L"Style" : L"Script");
+
+    std::string body;
+    if (isCss) {
+        body = "/* ==UserStyle==\n"
+               " * @name " + WideToUtf8(displayName) + "\n"
+               " * @match " + WideToUtf8(matchStr) + "\n"
+               " * ==/UserStyle== */\n\n"
+               "/* Write your CSS below */\n"
+               "body {\n"
+               "}\n";
+    } else {
+        body = "// ==UserScript==\n"
+               "// @name " + WideToUtf8(displayName) + "\n"
+               "// @match " + WideToUtf8(matchStr) + "\n"
+               "// ==/UserScript==\n\n"
+               "// Available helpers: GM_addStyle(css), GM_getValue(k, def), GM_setValue(k, v)\n"
+               "console.log('[Nanami Script] Loaded:', '" + WideToUtf8(displayName) + "');\n";
+    }
+
+    std::ofstream ofs(fullPath, std::ios::binary | std::ios::trunc);
+    if (!ofs) return {};
+    ofs.write(body.data(), static_cast<std::streamsize>(body.size()));
+    WritePrivateProfileStringW(L"Enabled", fname.c_str(), L"1", ScriptsStateIniPath().c_str());
+    return fullPath;
+}
+
+bool ImportUserScriptFile(const std::wstring& srcPath) {
+    if (srcPath.empty()) return false;
+    size_t slash = srcPath.find_last_of(L"\\/");
+    std::wstring fname = (slash == std::wstring::npos) ? srcPath : srcPath.substr(slash + 1);
+    if (fname.empty()) return false;
+    if (!EndsWithNoCase(fname, L".js") && !EndsWithNoCase(fname, L".css")) return false;
+
+    std::wstring dstPath = GetScriptsFolderPath() + L"\\" + fname;
+    if (!CopyFileW(srcPath.c_str(), dstPath.c_str(), FALSE)) return false;
+    WritePrivateProfileStringW(L"Enabled", fname.c_str(), L"1", ScriptsStateIniPath().c_str());
+    return true;
+}
+
+bool DeleteUserScript(const std::wstring& id) {
+    if (id.empty()) return false;
+    std::wstring path = GetScriptsFolderPath() + L"\\" + id;
+    WritePrivateProfileStringW(L"Enabled", id.c_str(), nullptr, ScriptsStateIniPath().c_str());
+    return DeleteFileW(path.c_str()) != FALSE;
 }

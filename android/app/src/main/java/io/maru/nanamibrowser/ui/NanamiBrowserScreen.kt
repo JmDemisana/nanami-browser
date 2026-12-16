@@ -1,9 +1,14 @@
 package io.maru.nanamibrowser.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Message
+import android.view.MotionEvent
+import android.widget.FrameLayout
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -27,7 +32,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -39,16 +43,17 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -60,9 +65,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -70,37 +78,307 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.maru.nanamibrowser.BuildConfig
 import io.maru.nanamibrowser.R
 import io.maru.nanamibrowser.core.LanPeer
 import io.maru.nanamibrowser.core.NanamiCore
 import io.maru.nanamibrowser.core.ResolvedNavigation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import kotlin.math.hypot
 
 private val RailBg = Color(0xFF141519)
+private val PanelBg = Color(0xFF0D0E12)
 private val RailDivider = Color(0xFF23252D)
-private val CardBg = Color(0xFF16171C)
+private val CardBg = Color(0xFF191B22)
+private val MasterOnBg = Color(0xFF182742)
 private val CardBorder = Color(0xFF252833)
-private val Accent = Color(0xFF2A7FFF)
+private val OneUiBlue = Color(0xFF3E91FF)
 private val AccentPill = Color(0xFF1D2D47)
 private val AccentFg = Color(0xFF4D9AFF)
-private val TextPrimary = Color(0xFFF3F4F8)
-private val TextMuted = Color(0xFF888FA3)
+private val CssBadgeBg = Color(0xFF1D314C)
+private val CssBadgeFg = Color(0xFF63B0FF)
+private val JsBadgeBg = Color(0xFF332B16)
+private val JsBadgeFg = Color(0xFFF5C451)
+private val TextPrimary = Color(0xFFF5F6FA)
+private val TextMuted = Color(0xFF9097AA)
 
-private data class BrowserUaPreset(val name: String, val ua: String)
-
-private val BROWSER_UA_PRESETS = listOf(
-    BrowserUaPreset("Nanami Browser", "Mozilla/5.0 (Linux; Android 15; SM-A556E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36 NanamiBrowser/0.2"),
-    BrowserUaPreset("Google Chrome", "Mozilla/5.0 (Linux; Android 15; SM-A556E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"),
-    BrowserUaPreset("Safari", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"),
-    BrowserUaPreset("Microsoft Edge", "Mozilla/5.0 (Linux; Android 15; SM-A556E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36 EdgA/136.0.0.0"),
-    BrowserUaPreset("Mozilla Firefox", "Mozilla/5.0 (Android 15; Mobile; rv:138.0) Gecko/138.0 Firefox/138.0"),
-    BrowserUaPreset("Samsung Browser", "Mozilla/5.0 (Linux; Android 15; SM-A556E) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/130.0.0.0 Mobile Safari/537.36")
+private val DEVICE_PRESETS = listOf(
+    "My Phone (Android)",
+    "My PC (Windows)",
+    "Generic PC (Linux)",
+    "Apple Mac (macOS)",
+    "Apple iPhone (iOS)"
 )
 
-private enum class ActiveDrawer { None, Shield, History, Settings }
+private val BROWSER_PRESETS = listOf(
+    "Nanami Browser",
+    "Google Chrome",
+    "Safari",
+    "Microsoft Edge",
+    "Mozilla Firefox",
+    "Samsung Browser"
+)
 
-private const val START_PAGE_HTML = """<!doctype html>
+private fun composeUserAgent(deviceIdx: Int, browserIdx: Int): String {
+    val isMobile = deviceIdx == 0 || deviceIdx == 4
+    val osToken = when (deviceIdx) {
+        0 -> "Linux; Android 15; SM-A556E"
+        1 -> "Windows NT 10.0; Win64; x64"
+        2 -> "X11; Linux x86_64"
+        3 -> "Macintosh; Intel Mac OS X 14_7"
+        4 -> "iPhone; CPU iPhone OS 18_0 like Mac OS X"
+        else -> "Linux; Android 15; SM-A556E"
+    }
+    val mob = if (isMobile) "Mobile " else ""
+    return when (browserIdx) {
+        1 -> "Mozilla/5.0 ($osToken) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 ${mob}Safari/537.36"
+        2 -> "Mozilla/5.0 ($osToken) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 ${if (isMobile) "Mobile/15E148 " else ""}Safari/605.1.15"
+        3 -> {
+            val edgeTag = when (deviceIdx) {
+                0 -> "EdgA/136.0.0.0"
+                4 -> "EdgiOS/136.0.0.0"
+                else -> "Edg/136.0.0.0"
+            }
+            "Mozilla/5.0 ($osToken) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 ${mob}Safari/537.36 $edgeTag"
+        }
+        4 -> when (deviceIdx) {
+            4 -> "Mozilla/5.0 ($osToken) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/138.0 Mobile/15E148 Safari/605.1.15"
+            0 -> "Mozilla/5.0 (Android 15; Mobile; rv:138.0) Gecko/138.0 Firefox/138.0"
+            else -> "Mozilla/5.0 ($osToken; rv:138.0) Gecko/20100101 Firefox/138.0"
+        }
+        5 -> "Mozilla/5.0 ($osToken) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/130.0.0.0 ${mob}Safari/537.36"
+        else -> "Mozilla/5.0 ($osToken) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 ${mob}Safari/537.36 NanamiBrowser/0.2"
+    }
+}
+
+private data class UserScriptItem(
+    val id: String,
+    val name: String,
+    val matchPattern: String,
+    val isCss: Boolean,
+    val enabled: Boolean,
+    val code: String
+)
+
+private fun loadScriptsFromPrefs(context: Context): List<UserScriptItem> {
+    val prefs = context.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+    val raw = prefs.getString("user_scripts_v1", null)
+    if (raw == null) {
+        val defaults = listOf(
+            UserScriptItem(
+                id = "dark-scrollbar",
+                name = "Dark Slim Scrollbar",
+                matchPattern = "*://*/*",
+                isCss = true,
+                enabled = false,
+                code = "::-webkit-scrollbar { width: 6px; height: 6px; }\n::-webkit-scrollbar-thumb { background: #3e91ff; border-radius: 6px; }"
+            ),
+            UserScriptItem(
+                id = "yt-hide-shorts",
+                name = "Hide YouTube Shorts",
+                matchPattern = "*://*.youtube.com/*",
+                isCss = true,
+                enabled = false,
+                code = "ytm-reel-shelf-renderer, ytd-reel-shelf-renderer, a[href*=\"/shorts\"] { display: none !important; }"
+            )
+        )
+        saveScriptsToPrefs(context, defaults)
+        return defaults
+    }
+    return runCatching {
+        val arr = JSONArray(raw)
+        List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            UserScriptItem(
+                id = o.optString("id", UUID.randomUUID().toString()),
+                name = o.optString("name", "Untitled"),
+                matchPattern = o.optString("match", "*://*/*"),
+                isCss = o.optBoolean("isCss", true),
+                enabled = o.optBoolean("enabled", true),
+                code = o.optString("code", "")
+            )
+        }
+    }.getOrElse { emptyList() }
+}
+
+private fun saveScriptsToPrefs(context: Context, list: List<UserScriptItem>) {
+    val arr = JSONArray()
+    list.forEach { s ->
+        arr.put(
+            JSONObject().apply {
+                put("id", s.id)
+                put("name", s.name)
+                put("match", s.matchPattern)
+                put("isCss", s.isCss)
+                put("enabled", s.enabled)
+                put("code", s.code)
+            }
+        )
+    }
+    context.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+        .edit()
+        .putString("user_scripts_v1", arr.toString())
+        .apply()
+}
+
+private fun wildcardMatches(pattern: String, text: String): Boolean {
+    val regexStr = buildString {
+        append("^")
+        for (c in pattern) {
+            when (c) {
+                '*' -> append(".*")
+                '.', '+', '?', '^', '$', '(', ')', '[', ']', '{', '}', '|', '\\' -> {
+                    append('\\')
+                    append(c)
+                }
+                else -> append(c)
+            }
+        }
+        append("$")
+    }
+    return Regex(regexStr, RegexOption.IGNORE_CASE).matches(text)
+}
+
+private fun scriptMatchesUrl(script: UserScriptItem, url: String): Boolean {
+    if (url.isBlank() || url == "about:blank" || url.startsWith("data:")) return false
+    val pat = script.matchPattern.trim().lowercase()
+    if (pat.isEmpty() || pat == "*" || pat == "*://*/*" || pat == "<all_urls>") return true
+    val lowUrl = url.lowercase()
+    if (!pat.contains(":") && !pat.contains("/") && !pat.contains("*")) {
+        val host = NanamiCore.formatHost(url).lowercase()
+        return host == pat || host.endsWith(".$pat")
+    }
+    if (wildcardMatches(pat, lowUrl)) return true
+    val subIdx = pat.indexOf("://*.")
+    if (subIdx >= 0) {
+        val apex = pat.substring(0, subIdx + 3) + pat.substring(subIdx + 5)
+        if (wildcardMatches(apex, lowUrl)) return true
+    }
+    return false
+}
+
+private fun escapeJs(s: String): String =
+    s.replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\n", "\\n")
+        .replace("\r", "")
+
+private fun injectScriptsIntoWebView(wv: WebView?, url: String, scripts: List<UserScriptItem>) {
+    if (wv == null || url.isBlank() || url == "about:blank" || url.startsWith("data:")) return
+    for (s in scripts) {
+        val safeId = s.id.replace(Regex("[^a-zA-Z0-9]"), "_")
+        val match = s.enabled && scriptMatchesUrl(s, url)
+        if (s.isCss) {
+            if (match) {
+                val js = """(() => {
+                    const id = 'nanami-us-$safeId';
+                    let el = document.getElementById(id);
+                    if (!el) { el = document.createElement('style'); el.id = id; (document.head || document.documentElement).appendChild(el); }
+                    el.textContent = '${escapeJs(s.code)}';
+                })();"""
+                wv.evaluateJavascript(js, null)
+            } else {
+                wv.evaluateJavascript("(() => { const el = document.getElementById('nanami-us-$safeId'); if (el) el.remove(); })();", null)
+            }
+        } else if (match) {
+            val js = """(() => {
+                window.__nanamiRanScripts = window.__nanamiRanScripts || {};
+                if (window.__nanamiRanScripts['$safeId']) return;
+                window.__nanamiRanScripts['$safeId'] = true;
+                const GM_addStyle = (css) => { const st = document.createElement('style'); st.textContent = String(css || ''); (document.head || document.documentElement).appendChild(st); return st; };
+                const GM_getValue = (k, d) => { try { const v = localStorage.getItem('__nanami_gm_' + k); return v === null ? d : JSON.parse(v); } catch { return d; } };
+                const GM_setValue = (k, v) => { try { localStorage.setItem('__nanami_gm_' + k, JSON.stringify(v)); } catch {} };
+                try { ${s.code} } catch (e) { console.error('[Nanami Script]', e); }
+            })();"""
+            wv.evaluateJavascript(js, null)
+        }
+    }
+}
+
+private class TwoFingerTapFrameLayout(
+    context: Context,
+    var enabledDetection: Boolean,
+    var onTwoFingerTap: () -> Unit
+) : FrameLayout(context) {
+    private val slopPx = 20f * context.resources.displayMetrics.density
+    private var downTime = 0L
+    private var twoFingersSeen = false
+    private var cancelled = false
+    private val startX = mutableMapOf<Int, Float>()
+    private val startY = mutableMapOf<Int, Float>()
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (enabledDetection) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downTime = ev.eventTime
+                    twoFingersSeen = false
+                    cancelled = false
+                    startX.clear()
+                    startY.clear()
+                    val id0 = ev.getPointerId(0)
+                    startX[id0] = ev.getX(0)
+                    startY[id0] = ev.getY(0)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (ev.pointerCount == 2 && !cancelled) {
+                        twoFingersSeen = true
+                        val idx = ev.actionIndex
+                        val id = ev.getPointerId(idx)
+                        startX[id] = ev.getX(idx)
+                        startY[id] = ev.getY(idx)
+                    } else {
+                        cancelled = true
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (twoFingersSeen && !cancelled) {
+                        for (i in 0 until ev.pointerCount) {
+                            val id = ev.getPointerId(i)
+                            val sx = startX[id] ?: continue
+                            val sy = startY[id] ?: continue
+                            if (hypot((ev.getX(i) - sx).toDouble(), (ev.getY(i) - sy).toDouble()) > slopPx) {
+                                cancelled = true
+                                break
+                            }
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (twoFingersSeen && !cancelled && (ev.eventTime - downTime) < 360L) {
+                        onTwoFingerTap()
+                    }
+                    twoFingersSeen = false
+                    cancelled = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    twoFingersSeen = false
+                    cancelled = false
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+}
+
+private enum class ActiveDrawer { None, Scripts, Shield, History, Settings }
+
+private fun buildStartPageHtml(isTablet: Boolean): String {
+    val hint = if (isTablet) {
+        "Open a site by clicking on the address button"
+    } else {
+        "Two-finger tap anywhere to open menu"
+    }
+    return """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -113,11 +391,12 @@ private const val START_PAGE_HTML = """<!doctype html>
     display: flex; align-items: center; justify-content: center;
     padding: 0 24px; text-align: center; user-select: none;
   }
-  p { margin: 0; font-size: 15px; color: #ffffff; opacity: 0.92; }
+  p { margin: 0; font-size: 15px; color: #ffffff; opacity: 0.90; }
 </style>
 </head>
-<body><p>Open a site by clicking on the address button</p></body>
+<body><p>$hint</p></body>
 </html>"""
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -127,6 +406,11 @@ fun NanamiBrowserScreen(
     onOpenDefaultSettings: () -> Unit,
     onTitleChanged: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val config = LocalConfiguration.current
+    val isTablet = config.screenWidthDp >= 600
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl.orEmpty()) }
     var isStartPage by remember { mutableStateOf(initialUrl.isNullOrBlank()) }
@@ -134,13 +418,25 @@ fun NanamiBrowserScreen(
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
 
-    var railExpanded by remember { mutableStateOf(true) }
+    // On tablet: persistent sidebar mirroring desktop. On phone: hidden fullscreen until two-finger tap.
+    var mobileRailOpen by remember { mutableStateOf(false) }
     var spotlightVisible by remember { mutableStateOf(false) }
     var activeDrawer by remember { mutableStateOf(ActiveDrawer.None) }
     var blockedOnPage by remember { mutableIntStateOf(0) }
-    var uaPresetIdx by remember { mutableIntStateOf(0) }
+    var devicePresetIdx by remember { mutableIntStateOf(0) }
+    var browserPresetIdx by remember { mutableIntStateOf(0) }
     var lanSyncEnabled by remember { mutableStateOf(true) }
+    var updateStatus by remember { mutableStateOf(BuildConfig.BUILD_LABEL) }
+    var pendingUpdateUrl by remember { mutableStateOf<String?>(null) }
+
     val historyList = remember { mutableStateListOf<Pair<String, String>>() }
+    var userScripts by remember { mutableStateOf(loadScriptsFromPrefs(context)) }
+    var editingScript by remember { mutableStateOf<UserScriptItem?>(null) }
+
+    val runningScriptsCount = remember(currentUrl, isStartPage, userScripts) {
+        if (isStartPage || currentUrl.isBlank()) 0
+        else userScripts.count { it.enabled && scriptMatchesUrl(it, currentUrl) }
+    }
 
     LaunchedEffect(Unit) {
         NanamiCore.syncStart(Build.MODEL ?: "Android", "Android")
@@ -151,18 +447,20 @@ fun NanamiBrowserScreen(
         currentUrl = ""
         blockedOnPage = 0
         onTitleChanged("Nanami Browser")
-        wv?.loadDataWithBaseURL("about:blank", START_PAGE_HTML, "text/html", "UTF-8", null)
+        wv?.loadDataWithBaseURL("about:blank", buildStartPageHtml(isTablet), "text/html", "UTF-8", null)
     }
 
     fun navigate(url: String) {
         isStartPage = false
         currentUrl = url
         blockedOnPage = 0
+        mobileRailOpen = false
         webViewRef?.loadUrl(url)
     }
 
     fun handleSubmit(rawInput: String, openInNewWindow: Boolean) {
         spotlightVisible = false
+        mobileRailOpen = false
         val resolved = NanamiCore.resolveInput(rawInput)
         if (resolved.kind == "command") {
             when (resolved.url) {
@@ -175,10 +473,47 @@ fun NanamiBrowserScreen(
         if (openInNewWindow) onOpenNewWindow(resolved.url) else navigate(resolved.url)
     }
 
-    BackHandler(enabled = spotlightVisible || activeDrawer != ActiveDrawer.None || canGoBack) {
+    fun checkForUpdates() {
+        val readyUrl = pendingUpdateUrl
+        if (readyUrl != null) {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(readyUrl))) }
+            return
+        }
+        updateStatus = "Checking for updates..."
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = URL("https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json")
+                        .openConnection() as HttpURLConnection
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 8000
+                    conn.instanceFollowRedirects = true
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    JSONObject(body)
+                }.getOrNull()
+            }
+            if (result == null) {
+                updateStatus = "Could not check updates (${BuildConfig.BUILD_LABEL})"
+            } else {
+                val remoteCode = result.optInt("buildCode", 0)
+                val remoteLabel = result.optString("buildLabel", "Build $remoteCode")
+                val apkUrl = result.optString("androidUrl", "")
+                if (remoteCode > BuildConfig.VERSION_CODE && apkUrl.isNotBlank()) {
+                    pendingUpdateUrl = apkUrl
+                    updateStatus = "Tap to install $remoteLabel"
+                } else {
+                    updateStatus = "Up to date (${BuildConfig.BUILD_LABEL})"
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = editingScript != null || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
         when {
+            editingScript != null -> editingScript = null
             spotlightVisible -> spotlightVisible = false
             activeDrawer != ActiveDrawer.None -> activeDrawer = ActiveDrawer.None
+            !isTablet && mobileRailOpen -> mobileRailOpen = false
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
         }
     }
@@ -190,42 +525,56 @@ fun NanamiBrowserScreen(
             .systemBarsPadding()
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            AnimatedVisibility(
-                visible = railExpanded,
-                enter = slideInHorizontally { -it } + fadeIn(),
-                exit = slideOutHorizontally { -it } + fadeOut()
-            ) {
-                Row {
-                    NanamiNavigationRail(
-                        canGoBack = canGoBack,
-                        canGoForward = canGoForward,
-                        isLoading = isLoading,
-                        onToggleRail = { railExpanded = false },
-                        onOpenSpotlight = {
-                            activeDrawer = ActiveDrawer.None
-                            spotlightVisible = true
-                        },
-                        onBack = { webViewRef?.goBack() },
-                        onForward = { webViewRef?.goForward() },
-                        onReloadOrStop = {
-                            if (isLoading) webViewRef?.stopLoading()
-                            else if (isStartPage) loadStartPage(webViewRef)
-                            else webViewRef?.reload()
-                        },
-                        onToggleDrawer = { d ->
-                            spotlightVisible = false
-                            activeDrawer = if (activeDrawer == d) ActiveDrawer.None else d
-                        }
-                    )
-                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(RailDivider))
-                }
+            // Tablet mode: persistent slim left sidebar mirroring Windows desktop
+            if (isTablet) {
+                NanamiNavigationRail(
+                    canGoBack = canGoBack,
+                    canGoForward = canGoForward,
+                    isLoading = isLoading,
+                    hasRunningScripts = runningScriptsCount > 0,
+                    onBrandClick = {
+                        activeDrawer = ActiveDrawer.None
+                        loadStartPage(webViewRef)
+                    },
+                    onOpenSpotlight = {
+                        activeDrawer = ActiveDrawer.None
+                        spotlightVisible = true
+                    },
+                    onBack = { webViewRef?.goBack() },
+                    onForward = { webViewRef?.goForward() },
+                    onReloadOrStop = {
+                        if (isLoading) webViewRef?.stopLoading()
+                        else if (isStartPage) loadStartPage(webViewRef)
+                        else webViewRef?.reload()
+                    },
+                    onToggleDrawer = { d ->
+                        spotlightVisible = false
+                        activeDrawer = if (activeDrawer == d) ActiveDrawer.None else d
+                    }
+                )
+                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(RailDivider))
             }
 
+            // Full-screen WebView wrapped with clean two-finger tap detector for mobile phones
             Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color.Black)) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        WebView(ctx).apply {
+                        val container = TwoFingerTapFrameLayout(
+                            context = ctx,
+                            enabledDetection = !isTablet,
+                            onTwoFingerTap = {
+                                if (!isTablet) {
+                                    if (activeDrawer != ActiveDrawer.None || mobileRailOpen) {
+                                        activeDrawer = ActiveDrawer.None
+                                        mobileRailOpen = false
+                                    } else {
+                                        mobileRailOpen = true
+                                    }
+                                }
+                            }
+                        )
+                        val wv = WebView(ctx).apply {
                             setBackgroundColor(android.graphics.Color.BLACK)
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -241,7 +590,7 @@ fun NanamiBrowserScreen(
                                 mediaPlaybackRequiresUserGesture = false
                                 setSupportMultipleWindows(true)
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                userAgentString = BROWSER_UA_PRESETS[uaPresetIdx].ua
+                                userAgentString = composeUserAgent(devicePresetIdx, browserPresetIdx)
                             }
 
                             webViewClient = object : WebViewClient() {
@@ -265,7 +614,7 @@ fun NanamiBrowserScreen(
                                         return false
                                     }
                                     runCatching {
-                                        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
                                     }
                                     return true
                                 }
@@ -292,6 +641,7 @@ fun NanamiBrowserScreen(
                                         historyList.add(0, title to url)
                                         if (historyList.size > 100) historyList.removeAt(historyList.lastIndex)
                                         NanamiCore.syncAnnounce(url, title)
+                                        injectScriptsIntoWebView(view, url, userScripts)
                                     }
                                 }
                             }
@@ -325,27 +675,84 @@ fun NanamiBrowserScreen(
                                 loadStartPage(this)
                             }
                         }
+                        container.addView(
+                            wv,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                        container
+                    },
+                    update = { container ->
+                        container.enabledDetection = !isTablet
                     }
                 )
+            }
+        }
 
-                if (!railExpanded) {
-                    Surface(
-                        shape = RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp),
-                        color = RailBg.copy(alpha = 0.90f),
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .border(1.dp, RailDivider, RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
-                            .clickable { railExpanded = true }
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_nanami_browser_logo),
-                                contentDescription = "Show Sidebar",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.size(20.dp)
-                            )
+        // Phone overlay: desktop-style sidebar opens cleanly on two-finger tap
+        if (!isTablet) {
+            AnimatedVisibility(
+                visible = mobileRailOpen,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            activeDrawer = ActiveDrawer.None
+                            mobileRailOpen = false
                         }
-                    }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = mobileRailOpen,
+                enter = slideInHorizontally { -it } + fadeIn(),
+                exit = slideOutHorizontally { -it } + fadeOut()
+            ) {
+                Row(modifier = Modifier.fillMaxHeight()) {
+                    NanamiNavigationRail(
+                        canGoBack = canGoBack,
+                        canGoForward = canGoForward,
+                        isLoading = isLoading,
+                        hasRunningScripts = runningScriptsCount > 0,
+                        onBrandClick = {
+                            activeDrawer = ActiveDrawer.None
+                            mobileRailOpen = false
+                            loadStartPage(webViewRef)
+                        },
+                        onOpenSpotlight = {
+                            activeDrawer = ActiveDrawer.None
+                            mobileRailOpen = false
+                            spotlightVisible = true
+                        },
+                        onBack = {
+                            mobileRailOpen = false
+                            webViewRef?.goBack()
+                        },
+                        onForward = {
+                            mobileRailOpen = false
+                            webViewRef?.goForward()
+                        },
+                        onReloadOrStop = {
+                            mobileRailOpen = false
+                            if (isLoading) webViewRef?.stopLoading()
+                            else if (isStartPage) loadStartPage(webViewRef)
+                            else webViewRef?.reload()
+                        },
+                        onToggleDrawer = { d ->
+                            spotlightVisible = false
+                            activeDrawer = if (activeDrawer == d) ActiveDrawer.None else d
+                        }
+                    )
+                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(RailDivider))
                 }
             }
         }
@@ -362,50 +769,132 @@ fun NanamiBrowserScreen(
             )
         }
 
-        val railOffset = if (railExpanded) 47 else 0
-        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Shield, enter = fadeIn(), exit = fadeOut()) {
-            val host = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
-            var paused by remember(host) { mutableStateOf(host.isNotEmpty() && NanamiCore.adblockIsSitePaused(host)) }
-            SlideoutShell(railOffset, "Ad Blocking", onDismiss = { activeDrawer = ActiveDrawer.None }) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(84.dp)
-                            .clip(CircleShape)
-                            .background(if (paused) Color(0xFF262933) else AccentPill)
-                            .clickable(enabled = host.isNotEmpty()) {
-                                paused = !paused
-                                NanamiCore.adblockSetSitePaused(host, paused)
-                                webViewRef?.reload()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PowerSettingsNew,
-                            contentDescription = "Toggle Shield",
-                            tint = if (paused) TextMuted else AccentFg,
-                            modifier = Modifier.size(38.dp)
-                        )
+        val railOffset = if (isTablet || mobileRailOpen) 47 else 0
+
+        // Built-in Scripts & Styles drawer
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Scripts, enter = fadeIn(), exit = fadeOut()) {
+            val running = userScripts.filter { it.enabled && !isStartPage && scriptMatchesUrl(it, currentUrl) }
+            val others = userScripts.filterNot { it.enabled && !isStartPage && scriptMatchesUrl(it, currentUrl) }
+
+            SlideoutShell(railOffset, "Scripts & Styles", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+                Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (running.isNotEmpty()) {
+                            item {
+                                Text("Running on this page (${running.size})", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 4.dp))
+                            }
+                            items(running, key = { it.id }) { s ->
+                                ScriptRowCard(
+                                    item = s,
+                                    runningHere = true,
+                                    onToggle = { next ->
+                                        val updated = userScripts.map { if (it.id == s.id) it.copy(enabled = next) else it }
+                                        userScripts = updated
+                                        saveScriptsToPrefs(context, updated)
+                                        if (!s.isCss && !next) webViewRef?.reload()
+                                        else injectScriptsIntoWebView(webViewRef, currentUrl, updated)
+                                    },
+                                    onEdit = { editingScript = s }
+                                )
+                            }
+                        }
+                        item {
+                            Text(
+                                if (running.isEmpty()) "All scripts & styles (${others.size})" else "Off & other sites (${others.size})",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                        items(others, key = { it.id }) { s ->
+                            ScriptRowCard(
+                                item = s,
+                                runningHere = false,
+                                onToggle = { next ->
+                                    val updated = userScripts.map { if (it.id == s.id) it.copy(enabled = next) else it }
+                                    userScripts = updated
+                                    saveScriptsToPrefs(context, updated)
+                                    if (!s.isCss && !next) webViewRef?.reload()
+                                    else injectScriptsIntoWebView(webViewRef, currentUrl, updated)
+                                },
+                                onEdit = { editingScript = s }
+                            )
+                        }
                     }
+
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = if (host.isEmpty()) "Protection ready" else if (paused) "Paused on $host" else "Active on $host",
-                        color = if (paused) TextMuted else TextPrimary,
-                        fontSize = 13.sp
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "$blockedOnPage blocked  |  ${NanamiCore.adblockRuleCount()} rules",
-                        color = TextMuted,
-                        fontSize = 12.sp
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val hostHint = if (isStartPage) "*://*/*" else "*://*.${NanamiCore.formatHost(currentUrl)}/*"
+                        DrawerTabChip("+ New CSS", true, Modifier.weight(1f)) {
+                            editingScript = UserScriptItem(UUID.randomUUID().toString(), "Custom Style", hostHint, true, true, "body {\n}\n")
+                        }
+                        DrawerTabChip("+ New JS", true, Modifier.weight(1f)) {
+                            editingScript = UserScriptItem(UUID.randomUUID().toString(), "Custom Script", hostHint, false, true, "// GM_addStyle(css)\n")
+                        }
+                    }
                 }
             }
         }
 
+        // Samsung One UI Ad Blocking drawer
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Shield, enter = fadeIn(), exit = fadeOut()) {
+            val host = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
+            var paused by remember(host) { mutableStateOf(host.isNotEmpty() && NanamiCore.adblockIsSitePaused(host)) }
+            val isOn = !paused
+            SlideoutShell(railOffset, "Ad Blocking", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+                Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (isOn) MasterOnBg else CardBg)
+                            .clickable(enabled = host.isNotEmpty()) {
+                                paused = !paused
+                                NanamiCore.adblockSetSitePaused(host, paused)
+                                webViewRef?.reload()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(if (isOn) "On" else "Off", color = if (isOn) OneUiBlue else TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (host.isEmpty()) "Block ads and trackers" else if (isOn) "Active on $host" else "Paused on $host",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OneUiSwitch(checked = isOn, onCheckedChange = {
+                            if (host.isNotEmpty()) {
+                                paused = !it
+                                NanamiCore.adblockSetSitePaused(host, paused)
+                                webViewRef?.reload()
+                            }
+                        })
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CardBg)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Blocked on this page", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (isOn) "Ads and trackers blocked" else "Paused for this site", color = TextMuted, fontSize = 11.sp)
+                        }
+                        Text(blockedOnPage.toString(), color = if (isOn) OneUiBlue else TextMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // History & Devices drawer
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.History, enter = fadeIn(), exit = fadeOut()) {
             var tab by remember { mutableIntStateOf(0) }
             val peers: List<LanPeer> = remember(activeDrawer, tab) { NanamiCore.syncGetPeers() }
@@ -434,45 +923,302 @@ fun NanamiBrowserScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    DrawerTabChip(
-                        if (tab == 0) "Clear History" else if (lanSyncEnabled) "Local Wi-Fi Sync: ON" else "Local Wi-Fi Sync: OFF",
-                        tab == 1 && lanSyncEnabled,
-                        Modifier.fillMaxWidth()
-                    ) {
-                        if (tab == 0) historyList.clear()
-                        else {
-                            lanSyncEnabled = !lanSyncEnabled
-                            NanamiCore.syncSetEnabled(lanSyncEnabled)
+                    if (tab == 0) {
+                        DrawerTabChip("Clear history", false, Modifier.fillMaxWidth()) {
+                            historyList.clear()
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(CardBg)
+                                .clickable {
+                                    lanSyncEnabled = !lanSyncEnabled
+                                    NanamiCore.syncSetEnabled(lanSyncEnabled)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Sync nearby devices", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            OneUiSwitch(checked = lanSyncEnabled, onCheckedChange = {
+                                lanSyncEnabled = it
+                                NanamiCore.syncSetEnabled(it)
+                            })
                         }
                     }
                 }
             }
         }
 
+        // Samsung One UI Settings drawer
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Settings, enter = fadeIn(), exit = fadeOut()) {
             SlideoutShell(railOffset, "Settings", onDismiss = { activeDrawer = ActiveDrawer.None }) {
-                Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsActionRow(Icons.Rounded.Public, "Default Browser", "Set Nanami as your default app") {
-                        activeDrawer = ActiveDrawer.None
-                        onOpenDefaultSettings()
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Text("Identity", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
                     }
-                    SettingsActionRow(
-                        Icons.Rounded.Person,
-                        "Broadcast Browser As",
-                        "${BROWSER_UA_PRESETS[uaPresetIdx].name} (tap to switch)"
-                    ) {
-                        uaPresetIdx = (uaPresetIdx + 1) % BROWSER_UA_PRESETS.size
-                        webViewRef?.settings?.userAgentString = BROWSER_UA_PRESETS[uaPresetIdx].ua
-                        if (!isStartPage) webViewRef?.reload()
+                    item {
+                        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                            OneUiSettingsRow(
+                                title = "Change user agent",
+                                subtitle = DEVICE_PRESETS[devicePresetIdx],
+                                accentSubtitle = true
+                            ) {
+                                devicePresetIdx = (devicePresetIdx + 1) % DEVICE_PRESETS.size
+                                webViewRef?.settings?.userAgentString = composeUserAgent(devicePresetIdx, browserPresetIdx)
+                                if (!isStartPage) webViewRef?.reload()
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                            OneUiSettingsRow(
+                                title = "Broadcast browser as",
+                                subtitle = BROWSER_PRESETS[browserPresetIdx],
+                                accentSubtitle = true
+                            ) {
+                                browserPresetIdx = (browserPresetIdx + 1) % BROWSER_PRESETS.size
+                                webViewRef?.settings?.userAgentString = composeUserAgent(devicePresetIdx, browserPresetIdx)
+                                if (!isStartPage) webViewRef?.reload()
+                            }
+                        }
                     }
-                    SettingsActionRow(Icons.Rounded.Add, "New Window", "Open another window in Recents") {
-                        activeDrawer = ActiveDrawer.None
-                        onOpenNewWindow(null)
+                    item {
+                        Text("General", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text("Search: Bing  |  Nanami Browser v0.2", color = TextMuted, fontSize = 11.sp)
+                    item {
+                        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                            OneUiSettingsRow("Default browser", "Set Nanami as your default app") {
+                                activeDrawer = ActiveDrawer.None
+                                mobileRailOpen = false
+                                onOpenDefaultSettings()
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                            OneUiSettingsRow("Check for updates", updateStatus, accentSubtitle = pendingUpdateUrl != null) {
+                                checkForUpdates()
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                            OneUiSettingsRow("New window", "Open a separate browser window") {
+                                activeDrawer = ActiveDrawer.None
+                                mobileRailOpen = false
+                                onOpenNewWindow(null)
+                            }
+                        }
+                    }
                 }
             }
+        }
+
+        // Script / CSS Editor Dialog Overlay
+        editingScript?.let { draft ->
+            ScriptEditorOverlay(
+                initial = draft,
+                exists = userScripts.any { it.id == draft.id },
+                onDismiss = { editingScript = null },
+                onDelete = {
+                    val updated = userScripts.filterNot { it.id == draft.id }
+                    userScripts = updated
+                    saveScriptsToPrefs(context, updated)
+                    editingScript = null
+                    webViewRef?.reload()
+                },
+                onSave = { saved ->
+                    val exists = userScripts.any { it.id == saved.id }
+                    val updated = if (exists) userScripts.map { if (it.id == saved.id) saved else it } else listOf(saved) + userScripts
+                    userScripts = updated
+                    saveScriptsToPrefs(context, updated)
+                    editingScript = null
+                    injectScriptsIntoWebView(webViewRef, currentUrl, updated)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun OneUiSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color(0xFFFAFBFF),
+            checkedTrackColor = OneUiBlue,
+            uncheckedThumbColor = Color(0xFFFAFBFF),
+            uncheckedTrackColor = Color(0xFF4A4E5C),
+            uncheckedBorderColor = Color.Transparent
+        )
+    )
+}
+
+@Composable
+private fun OneUiSettingsRow(title: String, subtitle: String, accentSubtitle: Boolean = false, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = if (accentSubtitle) OneUiBlue else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Rounded.ChevronRight, null, tint = TextMuted, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun ScriptRowCard(
+    item: UserScriptItem,
+    runningHere: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (runningHere) MasterOnBg else CardBg)
+            .clickable(onClick = onEdit)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (item.isCss) CssBadgeBg else JsBadgeBg)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        if (item.isCss) "CSS" else "JS",
+                        color = if (item.isCss) CssBadgeFg else JsBadgeFg,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    item.name,
+                    color = if (item.enabled) TextPrimary else TextMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                "${if (item.matchPattern == "*://*/*") "All sites" else item.matchPattern}  ${if (runningHere) "Running" else if (item.enabled) "Ready" else "Off"}",
+                color = if (runningHere) OneUiBlue else TextMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        OneUiSwitch(checked = item.enabled, onCheckedChange = onToggle)
+    }
+}
+
+@Composable
+private fun ScriptEditorOverlay(
+    initial: UserScriptItem,
+    exists: Boolean,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+    onSave: (UserScriptItem) -> Unit
+) {
+    var name by remember(initial) { mutableStateOf(initial.name) }
+    var match by remember(initial) { mutableStateOf(initial.matchPattern) }
+    var code by remember(initial) { mutableStateOf(initial.code) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .padding(18.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(PanelBg)
+                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (initial.isCss) "Edit CSS Style" else "Edit JS Script",
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (exists) {
+                    Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp).clickable(onClick = onDelete))
+                    Spacer(Modifier.width(12.dp))
+                }
+                Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(20.dp).clickable(onClick = onDismiss))
+            }
+
+            EditorField("Name", name, onValueChange = { name = it }, singleLine = true)
+            EditorField("Match URL pattern (e.g. *://*.youtube.com/*)", match, onValueChange = { match = it }, singleLine = true)
+            EditorField("Code", code, onValueChange = { code = it }, singleLine = false, modifier = Modifier.height(170.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onDismiss)
+                DrawerTabChip("Save", true, Modifier.weight(1f)) {
+                    onSave(
+                        initial.copy(
+                            name = name.trim().ifEmpty { "Untitled" },
+                            matchPattern = match.trim().ifEmpty { "*://*/*" },
+                            code = code
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    singleLine: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, color = TextMuted, fontSize = 11.sp)
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(CardBg)
+                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                .padding(10.dp)
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                cursorBrush = SolidColor(OneUiBlue),
+                textStyle = TextStyle(
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontFamily = if (singleLine) FontFamily.Default else FontFamily.Monospace
+                ),
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -481,10 +1227,10 @@ fun NanamiBrowserScreen(
 private fun DrawerTabChip(label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (active) AccentPill else Color(0xFF1B1D24))
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) AccentPill else CardBg)
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(label, color = if (active) AccentFg else TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -502,9 +1248,9 @@ private fun SlideoutShell(railOffsetDp: Int, title: String, onDismiss: () -> Uni
     ) {
         Column(
             modifier = Modifier
-                .width(284.dp)
+                .width(292.dp)
                 .fillMaxHeight()
-                .background(RailBg)
+                .background(PanelBg)
                 .border(1.dp, RailDivider)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
         ) {
@@ -526,7 +1272,8 @@ private fun NanamiNavigationRail(
     canGoBack: Boolean,
     canGoForward: Boolean,
     isLoading: Boolean,
-    onToggleRail: () -> Unit,
+    hasRunningScripts: Boolean,
+    onBrandClick: () -> Unit,
     onOpenSpotlight: () -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
@@ -538,7 +1285,7 @@ private fun NanamiNavigationRail(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggleRail),
+            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onBrandClick),
             contentAlignment = Alignment.Center
         ) {
             Image(
@@ -567,6 +1314,8 @@ private fun NanamiNavigationRail(
 
         Spacer(Modifier.weight(1f))
 
+        RailIconButton(Icons.Rounded.Code, "Scripts & Styles", accent = hasRunningScripts, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Scripts) })
+        Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.Rounded.Shield, "Ad Blocking", accent = true, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Shield) })
         Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.Rounded.History, "History & Devices", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.History) })
@@ -580,8 +1329,8 @@ private fun SettingsActionRow(icon: ImageVector, title: String, subtitle: String
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF1B1D24))
+            .clip(RoundedCornerShape(12.dp))
+            .background(CardBg)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -646,24 +1395,24 @@ private fun SpotlightOverlay(initialUrl: String, onDismiss: () -> Unit, onSubmit
                 .widthIn(max = 560.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(CardBg)
-                .border(1.dp, Accent.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                .border(1.dp, OneUiBlue.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.Public, null, tint = Accent, modifier = Modifier.size(19.dp))
+                Icon(Icons.Rounded.Public, null, tint = OneUiBlue, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(10.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (field.text.isEmpty()) {
-                        Text("URL, search, !yt / !gh, or :default", color = TextMuted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Search or enter address", color = TextMuted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     BasicTextField(
                         value = field,
                         onValueChange = { field = it },
                         singleLine = true,
-                        cursorBrush = SolidColor(Accent),
+                        cursorBrush = SolidColor(OneUiBlue),
                         textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { onSubmit(field.text, false) }),

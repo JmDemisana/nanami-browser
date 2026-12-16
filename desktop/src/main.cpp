@@ -27,6 +27,7 @@
 #include "password_panel.h"
 #include "prompt_card.h"
 #include "resource.h"
+#include "scripts_panel.h"
 #include "settings_panel.h"
 #include "shield_panel.h"
 #include "spotlight.h"
@@ -40,10 +41,17 @@ constexpr UINT WM_APP_SPAWN_WINDOW = WM_APP + 2;
 constexpr UINT WM_APP_FILTERS_READY = WM_APP + 3;
 constexpr UINT WM_APP_TRANSLATE_RESULT = WM_APP + 4;
 constexpr UINT WM_APP_AGENT_CMD = WM_APP + 5;
+constexpr UINT WM_APP_UPDATE_READY = WM_APP + 6;
+constexpr UINT WM_APP_HIRES_ICON = WM_APP + 7;
 
 struct TranslateBatchResult {
     int batchId = 0;
     std::wstring translated;
+};
+
+struct HiResIconPayload {
+    std::wstring pageUrl;
+    std::string bytes;
 };
 
 constexpr COLORREF kRailBg = RGB(0x14, 0x15, 0x19);
@@ -155,10 +163,11 @@ enum class RailAction {
     Forward = 3,
     Reload = 4,
     Translate = 5,
-    Passwords = 6,
-    Shield = 7,
-    HistoryDevices = 8,
-    Settings = 9
+    Scripts = 6,
+    Passwords = 7,
+    Shield = 8,
+    HistoryDevices = 9,
+    Settings = 10
 };
 
 struct RailItem {
@@ -271,7 +280,7 @@ HICON CreateHIconFromWicFrame(IWICImagingFactory* factory, IWICBitmapFrameDecode
     HICON result = nullptr;
 
     if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
-        SUCCEEDED(scaler->Initialize(frame, size, size, WICBitmapInterpolationModeFant)) &&
+        SUCCEEDED(scaler->Initialize(frame, size, size, WICBitmapInterpolationModeHighQualityCubic)) &&
         SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
         SUCCEEDED(converter->Initialize(
             scaler,
@@ -418,6 +427,8 @@ public:
                     CycleBrowserPreset();
                 } else if (item == SettingsItemId::ToggleAgentBridge) {
                     ToggleAgentBridge();
+                } else if (item == SettingsItemId::CheckUpdates) {
+                    StartUpdateCheck();
                 } else if (item == SettingsItemId::NewWindow) {
                     SpawnNewBrowserWindow(L"");
                 }
@@ -459,6 +470,31 @@ public:
             [this]() { FocusWebView(); }
         );
         m_passwords->Create(m_hInstance, m_hwnd);
+
+        m_scripts = std::make_unique<ScriptsPanel>(
+            [this](const std::wstring& id, bool newEnabled) {
+                HandleScriptToggle(id, newEnabled);
+            },
+            [this](const std::wstring& fullPath) {
+                ShellExecuteW(m_hwnd, L"open", fullPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            },
+            [this](bool isCss) {
+                std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+                std::wstring created = CreateNewUserScript(isCss, host);
+                if (!created.empty()) {
+                    RefreshScriptsAndReinject(false);
+                    ShellExecuteW(m_hwnd, L"open", created.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+            },
+            [this]() { PromptImportUserScript(); },
+            [this]() {
+                std::wstring dir = GetScriptsFolderPath();
+                ShellExecuteW(m_hwnd, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            },
+            [this]() { FocusWebView(); }
+        );
+        m_scripts->Create(m_hInstance, m_hwnd);
+        m_cachedScripts = LoadUserScripts();
 
         m_prompt = std::make_unique<PromptCard>();
         m_prompt->Create(m_hInstance, m_hwnd);
@@ -508,6 +544,7 @@ private:
         if (m_shield && m_shield->IsVisible()) m_shield->Hide();
         if (m_history && m_history->IsVisible()) m_history->Hide();
         if (m_passwords && m_passwords->IsVisible()) m_passwords->Hide();
+        if (m_scripts && m_scripts->IsVisible()) m_scripts->Hide();
         if (m_contextMenu && m_contextMenu->IsVisible()) m_contextMenu->Hide();
     }
 
@@ -725,6 +762,18 @@ private:
         }
     }
 
+    void StartUpdateCheck() {
+        HWND targetHwnd = m_hwnd;
+        std::thread([targetHwnd]() {
+            auto* res = new UpdateCheckResult(CheckForRotatorUpdate());
+            if (IsWindow(targetHwnd)) {
+                PostMessageW(targetHwnd, WM_APP_UPDATE_READY, 0, reinterpret_cast<LPARAM>(res));
+            } else {
+                delete res;
+            }
+        }).detach();
+    }
+
     void ExecuteAgentCommand(AgentBridgeCommand* cmd) {
         if (!cmd) return;
         auto finish = [cmd](std::string json) {
@@ -882,6 +931,98 @@ private:
         m_webview->ExecuteScript(script.c_str(), nullptr);
     }
 
+    int CountRunningScripts() const {
+        if (m_isStartPage || m_currentUrl.empty()) return 0;
+        int n = 0;
+        for (const auto& s : m_cachedScripts) {
+            if (s.enabled && DoesScriptMatchUrl(s, m_currentUrl)) ++n;
+        }
+        return n;
+    }
+
+    void InjectUserScripts(bool reloadDisk) {
+        if (reloadDisk) m_cachedScripts = LoadUserScripts();
+        if (!m_webview || m_isStartPage || m_currentUrl.empty()) return;
+
+        for (const auto& s : m_cachedScripts) {
+            std::wstring safeId;
+            for (wchar_t ch : s.id) {
+                if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9')) safeId.push_back(ch);
+                else safeId.push_back(L'_');
+            }
+            bool match = s.enabled && DoesScriptMatchUrl(s, m_currentUrl);
+            if (s.isCss) {
+                if (match) {
+                    std::wstring js = L"(() => {"
+                        L"const id = 'nanami-us-" + safeId + L"';"
+                        L"let el = document.getElementById(id);"
+                        L"if (!el) { el = document.createElement('style'); el.id = id; (document.head || document.documentElement).appendChild(el); }"
+                        L"el.textContent = '" + EscapeJsString(s.code) + L"';"
+                        L"})();";
+                    m_webview->ExecuteScript(js.c_str(), nullptr);
+                } else {
+                    std::wstring js = L"(() => { const el = document.getElementById('nanami-us-" + safeId + L"'); if (el) el.remove(); })();";
+                    m_webview->ExecuteScript(js.c_str(), nullptr);
+                }
+            } else if (match) {
+                std::wstring js = L"(() => {"
+                    L"window.__nanamiRanScripts = window.__nanamiRanScripts || {};"
+                    L"if (window.__nanamiRanScripts['" + safeId + L"']) return;"
+                    L"window.__nanamiRanScripts['" + safeId + L"'] = true;"
+                    L"const GM_addStyle = (css) => { const st = document.createElement('style'); st.textContent = String(css || ''); (document.head || document.documentElement).appendChild(st); return st; };"
+                    L"const GM_getValue = (k, d) => { try { const v = localStorage.getItem('__nanami_gm_' + k); return v === null ? d : JSON.parse(v); } catch { return d; } };"
+                    L"const GM_setValue = (k, v) => { try { localStorage.setItem('__nanami_gm_' + k, JSON.stringify(v)); } catch {} };"
+                    L"try {\n" + s.code + L"\n} catch (err) { console.error('[Nanami Script]', '" + EscapeJsString(s.name) + L"', err); }"
+                    L"})();";
+                m_webview->ExecuteScript(js.c_str(), nullptr);
+            }
+        }
+        InvalidateRailOnly();
+    }
+
+    void RefreshScriptsAndReinject(bool reloadPageForJsOff) {
+        m_cachedScripts = LoadUserScripts();
+        if (m_scripts && m_scripts->IsVisible()) {
+            m_scripts->UpdateScripts(m_isStartPage ? L"" : m_currentUrl, m_cachedScripts);
+        }
+        if (reloadPageForJsOff && m_webview && !m_isStartPage) {
+            m_webview->Reload();
+        } else {
+            InjectUserScripts(false);
+        }
+        InvalidateRailOnly();
+    }
+
+    void HandleScriptToggle(const std::wstring& id, bool newEnabled) {
+        bool wasJs = false;
+        for (const auto& s : m_cachedScripts) {
+            if (s.id == id) {
+                wasJs = !s.isCss;
+                break;
+            }
+        }
+        SetUserScriptEnabled(id, newEnabled);
+        RefreshScriptsAndReinject(wasJs && !newEnabled);
+    }
+
+    void PromptImportUserScript() {
+        wchar_t fileBuf[MAX_PATH]{};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = m_hwnd;
+        ofn.lpstrFilter = L"Scripts & Styles (*.js;*.css)\0*.js;*.css\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = fileBuf;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        ofn.lpstrTitle = L"Import UserScript (.js) or Style (.css)";
+
+        if (GetOpenFileNameW(&ofn)) {
+            if (ImportUserScriptFile(fileBuf)) {
+                RefreshScriptsAndReinject(false);
+            }
+        }
+    }
+
     void InitWebView2() {
         std::wstring userData = GetProfileDataFolder();
         auto* envHandler = MakeCallback<
@@ -1010,11 +1151,43 @@ private:
                 ICoreWebView2DOMContentLoadedEventArgs*
             >([this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs*) -> HRESULT {
                 InjectCosmeticCss();
+                InjectUserScripts(true);
                 return S_OK;
             });
             m_webview2->add_DOMContentLoaded(domLoaded, &token);
             domLoaded->Release();
         }
+
+        // 2a. Double right-click on YouTube / HTML5 video -> Picture-in-Picture
+        const wchar_t* pipInitScript = LR"JS((() => {
+            if (window.__nanamiPipHooked) return;
+            window.__nanamiPipHooked = true;
+            let lastRc = 0;
+            document.addEventListener('contextmenu', (e) => {
+                const t = e.target;
+                const onYtMenu = t && t.closest ? t.closest('.ytp-contextmenu, .ytp-popup') : null;
+                const vid = (t && t.tagName === 'VIDEO') ? t :
+                    (t && t.closest ? (t.closest('#movie_player, .html5-video-player, ytd-player')?.querySelector('video') || t.closest('video')) : null) ||
+                    (onYtMenu ? document.querySelector('#movie_player video, video') : null);
+                if (!vid) return;
+                const now = Date.now();
+                if (now - lastRc < 750) {
+                    lastRc = 0;
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    document.querySelectorAll('.ytp-contextmenu').forEach(m => { m.style.display = 'none'; });
+                    if (document.pictureInPictureElement === vid) {
+                        document.exitPictureInPicture().catch(() => {});
+                    } else if (vid.requestPictureInPicture) {
+                        vid.disablePictureInPicture = false;
+                        vid.requestPictureInPicture().catch(() => {});
+                    }
+                } else {
+                    lastRc = now;
+                }
+            }, true);
+        })();)JS";
+        m_webview->AddScriptToExecuteOnDocumentCreated(pipInitScript, nullptr);
 
         // 2b. Minimal dark custom right-click context menu
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview11))) && m_webview11) {
@@ -1033,11 +1206,17 @@ private:
                 bool hasLink = false;
                 bool hasSel = false;
                 bool isEdit = false;
+                bool isVideo = false;
                 std::wstring linkUri;
                 std::wstring selText;
 
                 ICoreWebView2ContextMenuTarget* target = nullptr;
                 if (SUCCEEDED(args->get_ContextMenuTarget(&target)) && target) {
+                    COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND targetKind{};
+                    target->get_Kind(&targetKind);
+                    isVideo = (targetKind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_VIDEO) ||
+                              (m_currentUrl.find(L"youtube.com") != std::wstring::npos);
+
                     BOOL bLink = FALSE, bSel = FALSE, bEdit = FALSE;
                     target->get_HasLinkUri(&bLink);
                     target->get_HasSelection(&bSel);
@@ -1068,6 +1247,10 @@ private:
                     items.push_back({ 4, L"Paste as plain text", true, true });
                 } else {
                     items.back().separatorAfter = true;
+                }
+
+                if (isVideo) {
+                    items.push_back({ 9, L"Picture in Picture", true, true });
                 }
 
                 if (hasLink && !linkUri.empty()) {
@@ -1116,6 +1299,18 @@ private:
                             case 8: // Inspect element
                                 m_webview->OpenDevToolsWindow();
                                 break;
+                            case 9: { // Picture in Picture
+                                std::wstring js = L"(() => {"
+                                    L"const dpr = window.devicePixelRatio || 1;"
+                                    L"const hit = document.elementFromPoint(" + std::to_wstring(loc.x) + L" / dpr, " + std::to_wstring(loc.y) + L" / dpr);"
+                                    L"const vid = (hit && hit.tagName === 'VIDEO') ? hit : (hit && hit.closest ? (hit.closest('#movie_player, .html5-video-player, ytd-player')?.querySelector('video') || document.querySelector('video')) : document.querySelector('video'));"
+                                    L"if (!vid) return;"
+                                    L"if (document.pictureInPictureElement === vid) document.exitPictureInPicture().catch(() => {});"
+                                    L"else { vid.disablePictureInPicture = false; vid.requestPictureInPicture().catch(() => {}); }"
+                                    L"})();";
+                                m_webview->ExecuteScript(js.c_str(), nullptr);
+                                break;
+                            }
                             default:
                                 break;
                         }
@@ -1311,6 +1506,7 @@ private:
             SyncNavigationState();
             RefreshWindowFavicon();
             InjectCosmeticCss();
+            InjectUserScripts(true);
             if (!m_isStartPage && !m_currentUrl.empty()) {
                 RecordHistoryVisit(m_currentTitle, m_currentUrl);
                 m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
@@ -1483,6 +1679,71 @@ private:
         ClearDynamicIcons();
     }
 
+    void ApplyWicFrameAsWindowIcon(IWICBitmapFrameDecode* frame) {
+        if (!m_wicFactory || !frame) return;
+        UINT bigSz = static_cast<UINT>((std::max)(48, GetSystemMetricsForDpi(SM_CXICON, m_dpi)));
+        if (bigSz < 64) bigSz = 64;
+        UINT smallSz = static_cast<UINT>((std::max)(16, GetSystemMetricsForDpi(SM_CXSMICON, m_dpi)));
+        HICON newBig = CreateHIconFromWicFrame(m_wicFactory, frame, bigSz);
+        HICON newSmall = CreateHIconFromWicFrame(m_wicFactory, frame, smallSz);
+        if (newBig && newSmall) {
+            SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(newBig));
+            SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(newSmall));
+            ClearDynamicIcons();
+            m_dynamicBigIcon = newBig;
+            m_dynamicSmallIcon = newSmall;
+        } else {
+            if (newBig) DestroyIcon(newBig);
+            if (newSmall) DestroyIcon(newSmall);
+        }
+    }
+
+    void TryUpgradeFaviconFromPage() {
+        if (!m_webview || m_isStartPage || m_currentUrl.empty()) return;
+        std::wstring pageUrl = m_currentUrl;
+        const wchar_t* js = LR"JS((() => {
+            const links = Array.from(document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]'));
+            let bestUrl = '';
+            let bestScore = 0;
+            for (const l of links) {
+                const href = l.href || '';
+                if (!href || href.startsWith('data:') || href.toLowerCase().includes('.svg')) continue;
+                const rel = (l.rel || '').toLowerCase();
+                let score = rel.includes('apple-touch-icon') ? 160 : 32;
+                const sz = (l.getAttribute('sizes') || '').toLowerCase();
+                const m = sz.match(/(\d+)x(\d+)/);
+                if (m) score = Math.max(score, parseInt(m[1], 10) || 0);
+                if (href.toLowerCase().includes('.png')) score += 10;
+                if (score > bestScore) { bestScore = score; bestUrl = href; }
+            }
+            return bestUrl;
+        })();)JS";
+
+        auto* cb = MakeCallback<
+            ICoreWebView2ExecuteScriptCompletedHandler,
+            HRESULT,
+            LPCWSTR
+        >([this, pageUrl](HRESULT hr, LPCWSTR resultJson) -> HRESULT {
+            if (FAILED(hr) || !resultJson || m_isStartPage || m_currentUrl != pageUrl) return S_OK;
+            std::wstring raw(resultJson);
+            if (raw.size() < 4 || raw.front() != L'"' || raw.back() != L'"') return S_OK;
+            std::wstring iconUrl = raw.substr(1, raw.size() - 2);
+            if (iconUrl.rfind(L"http", 0) != 0) return S_OK;
+
+            HWND targetHwnd = m_hwnd;
+            std::thread([targetHwnd, pageUrl, iconUrl]() {
+                std::string bytes;
+                if (DownloadUrlBytes(iconUrl, bytes) && bytes.size() > 64 && IsWindow(targetHwnd)) {
+                    auto* payload = new HiResIconPayload{ pageUrl, std::move(bytes) };
+                    PostMessageW(targetHwnd, WM_APP_HIRES_ICON, 0, reinterpret_cast<LPARAM>(payload));
+                }
+            }).detach();
+            return S_OK;
+        });
+        m_webview->ExecuteScript(js, cb);
+        cb->Release();
+    }
+
     void RefreshWindowFavicon() {
         if (m_isStartPage) {
             RestoreDefaultWindowIcon();
@@ -1497,6 +1758,7 @@ private:
         >([this](HRESULT hr, IStream* stream) -> HRESULT {
             if (m_isStartPage || FAILED(hr) || !stream) {
                 RestoreDefaultWindowIcon();
+                TryUpgradeFaviconFromPage();
                 return S_OK;
             }
             LARGE_INTEGER zero{};
@@ -1504,30 +1766,25 @@ private:
 
             IWICBitmapDecoder* decoder = nullptr;
             IWICBitmapFrameDecode* frame = nullptr;
+            UINT srcW = 0, srcH = 0;
             if (SUCCEEDED(m_wicFactory->CreateDecoderFromStream(
                     stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
                 decoder &&
                 SUCCEEDED(decoder->GetFrame(0, &frame)) &&
                 frame) {
-                HICON newBig = CreateHIconFromWicFrame(m_wicFactory, frame, 32);
-                HICON newSmall = CreateHIconFromWicFrame(m_wicFactory, frame, 16);
-                if (newBig && newSmall) {
-                    SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(newBig));
-                    SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(newSmall));
-                    ClearDynamicIcons();
-                    m_dynamicBigIcon = newBig;
-                    m_dynamicSmallIcon = newSmall;
-                } else {
-                    if (newBig) DestroyIcon(newBig);
-                    if (newSmall) DestroyIcon(newSmall);
-                    RestoreDefaultWindowIcon();
-                }
+                frame->GetSize(&srcW, &srcH);
+                ApplyWicFrameAsWindowIcon(frame);
             } else {
                 RestoreDefaultWindowIcon();
             }
 
             if (frame) frame->Release();
             if (decoder) decoder->Release();
+
+            // If WebView2 only had a tiny 16px/32px favicon, fetch the site's high-res PNG icon
+            if (srcW < 48 || srcH < 48) {
+                TryUpgradeFaviconFromPage();
+            }
             return S_OK;
         });
 
@@ -1781,8 +2038,8 @@ private:
         pushTop(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
         pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
 
-        // Bottom 5 tool icons: Translate -> Passwords -> Ad Blocking -> History & Devices -> Settings
-        int bottomCount = 5;
+        // Bottom 6 tool icons: Translate -> Scripts & Styles -> Passwords -> Ad Blocking -> History & Devices -> Settings
+        int bottomCount = 6;
         int bottomTotalH = bottomCount * btnSize + (bottomCount - 1) * gap;
         int bottomStart = (std::max)(y + Scale(8), height - bottomTotalH - Scale(8));
 
@@ -1792,7 +2049,14 @@ private:
             m_isTranslated ? L"Show original page" : L"Translate page to English",
             { padX, bottomStart, padX + btnSize, bottomStart + btnSize }
         });
-        int pwY = bottomStart + btnSize + gap;
+        int scrY = bottomStart + btnSize + gap;
+        m_railItems.push_back({
+            RailAction::Scripts,
+            L"\uE943",
+            L"Scripts & Styles",
+            { padX, scrY, padX + btnSize, scrY + btnSize }
+        });
+        int pwY = scrY + btnSize + gap;
         m_railItems.push_back({
             RailAction::Passwords,
             L"\uE8D7",
@@ -1855,6 +2119,15 @@ private:
             case RailAction::Translate:
                 TogglePageTranslate();
                 break;
+            case RailAction::Scripts: {
+                bool toggleOff = m_scripts && (m_scripts->IsVisible() || m_scripts->WasJustHidden());
+                HideAllOverlays();
+                if (!toggleOff && m_scripts) {
+                    m_cachedScripts = LoadUserScripts();
+                    m_scripts->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_cachedScripts);
+                }
+                break;
+            }
             case RailAction::Passwords: {
                 bool toggleOff = m_passwords && (m_passwords->IsVisible() || m_passwords->WasJustHidden());
                 HideAllOverlays();
@@ -1890,7 +2163,8 @@ private:
                         RailWidth(),
                         GetDevicePresetName(m_devicePresetIndex),
                         GetBrowserPresetName(m_browserPresetIndex),
-                        m_agentBridgeEnabled
+                        m_agentBridgeEnabled,
+                        GetInstalledBuildLabel()
                     );
                 }
                 break;
@@ -1979,6 +2253,8 @@ private:
                     fg = kAccentFg;
                 } else if (item.action == RailAction::Shield) {
                     fg = shieldPaused ? kIconMuted : kAccentFg;
+                } else if (item.action == RailAction::Scripts) {
+                    fg = (CountRunningScripts() > 0) ? kAccentFg : (hovered ? kIconNormal : kIconSubtle);
                 } else if ((item.action == RailAction::Settings || item.action == RailAction::HistoryDevices || item.action == RailAction::Passwords || (item.action == RailAction::Translate && !m_isTranslated)) && !hovered) {
                     fg = kIconSubtle;
                 }
@@ -2023,6 +2299,7 @@ private:
                 if (m_shield && m_shield->IsVisible()) m_shield->Reposition(RailWidth());
                 if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
                 if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
+                if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 InvalidateRailOnly();
                 return 0;
@@ -2033,6 +2310,7 @@ private:
                 if (m_shield && m_shield->IsVisible()) m_shield->Reposition(RailWidth());
                 if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
                 if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
+                if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 return 0;
 
@@ -2160,9 +2438,111 @@ private:
                 return 0;
             }
 
+            case WM_APP_HIRES_ICON: {
+                auto* payload = reinterpret_cast<HiResIconPayload*>(lParam);
+                if (payload) {
+                    if (!m_isStartPage && m_currentUrl == payload->pageUrl && m_wicFactory && !payload->bytes.empty()) {
+                        IStream* memStream = SHCreateMemStream(
+                            reinterpret_cast<const BYTE*>(payload->bytes.data()),
+                            static_cast<UINT>(payload->bytes.size())
+                        );
+                        if (memStream) {
+                            IWICBitmapDecoder* decoder = nullptr;
+                            IWICBitmapFrameDecode* frame = nullptr;
+                            if (SUCCEEDED(m_wicFactory->CreateDecoderFromStream(
+                                    memStream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+                                decoder &&
+                                SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+                                frame) {
+                                UINT fw = 0, fh = 0;
+                                frame->GetSize(&fw, &fh);
+                                if (fw >= 32 && fh >= 32) {
+                                    ApplyWicFrameAsWindowIcon(frame);
+                                }
+                            }
+                            if (frame) frame->Release();
+                            if (decoder) decoder->Release();
+                            memStream->Release();
+                        }
+                    }
+                    delete payload;
+                }
+                return 0;
+            }
+
             case WM_APP_AGENT_CMD: {
                 auto* cmd = reinterpret_cast<AgentBridgeCommand*>(lParam);
                 ExecuteAgentCommand(cmd);
+                return 0;
+            }
+
+            case WM_APP_UPDATE_READY: {
+                auto* res = reinterpret_cast<UpdateCheckResult*>(lParam);
+                if (res) {
+                    if (m_prompt) {
+                        if (!res->ok) {
+                            m_prompt->Show(RailWidth(), L"Update check failed", L"Could not reach GitHub releases.", L"OK", L"", [this](bool) { FocusWebView(); });
+                        } else if (res->available) {
+                            std::wstring url = res->downloadUrl;
+                            m_prompt->Show(
+                                RailWidth(),
+                                L"Update available",
+                                res->remoteLabel + L" is ready to install.",
+                                L"Update now",
+                                L"Later",
+                                [this, url](bool accepted) {
+                                    if (accepted) {
+                                        std::thread([url]() { DownloadAndLaunchSelfUpdate(url); }).detach();
+                                    } else {
+                                        FocusWebView();
+                                    }
+                                }
+                            );
+                        } else {
+                            m_prompt->Show(
+                                RailWidth(),
+                                L"Up to date",
+                                L"You are running the latest build (" + GetInstalledBuildLabel() + L").",
+                                L"OK",
+                                L"",
+                                [this](bool) { FocusWebView(); }
+                            );
+                        }
+                    }
+                    delete res;
+                }
+                return 0;
+            }
+
+            case WM_APP_HIRES_ICON: {
+                auto* payload = reinterpret_cast<HiResIconPayload*>(lParam);
+                if (payload) {
+                    if (!m_isStartPage && m_currentUrl == payload->pageUrl && m_wicFactory && !payload->bytes.empty()) {
+                        IStream* memStream = SHCreateMemStream(
+                            reinterpret_cast<const BYTE*>(payload->bytes.data()),
+                            static_cast<UINT>(payload->bytes.size())
+                        );
+                        if (memStream) {
+                            IWICBitmapDecoder* decoder = nullptr;
+                            IWICBitmapFrameDecode* frame = nullptr;
+                            if (SUCCEEDED(m_wicFactory->CreateDecoderFromStream(
+                                    memStream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+                                decoder &&
+                                SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+                                frame) {
+                                UINT fw = 0, fh = 0;
+                                frame->GetSize(&fw, &fh);
+                                if (fw >= 32 && fh >= 32) {
+                                    ApplyWicFrameAsWindowIcon(frame);
+                                }
+                            }
+                            if (frame) frame->Release();
+                            if (decoder) decoder->Release();
+                            memStream->Release();
+                        }
+                    }
+                    delete payload;
+                }
                 return 0;
             }
 
@@ -2227,9 +2607,11 @@ private:
     std::unique_ptr<ShieldPanel> m_shield;
     std::unique_ptr<HistoryPanel> m_history;
     std::unique_ptr<PasswordPanel> m_passwords;
+    std::unique_ptr<ScriptsPanel> m_scripts;
     std::unique_ptr<PromptCard> m_prompt;
     std::unique_ptr<ContextMenuPopup> m_contextMenu;
     std::unique_ptr<AgentBridge> m_agentBridge;
+    std::vector<UserScriptEntry> m_cachedScripts;
 
     ICoreWebView2Environment* m_env = nullptr;
     ICoreWebView2Controller* m_controller = nullptr;
