@@ -80,7 +80,7 @@ ResolvedNav CoreBridge::ResolveInput(std::wstring_view raw) const {
     if (trimmed.find(L' ') == std::wstring::npos && trimmed.find(L'.') != std::wstring::npos) {
         return { L"https://" + trimmed, L"Open " + trimmed, NavKind::Url };
     }
-    return { L"https://www.google.com/search?q=" + trimmed, L"Search Google", NavKind::Search };
+    return { L"https://www.bing.com/search?q=" + trimmed, L"Search Bing", NavKind::Search };
 }
 
 std::wstring CoreBridge::FormatHost(std::wstring_view url) const {

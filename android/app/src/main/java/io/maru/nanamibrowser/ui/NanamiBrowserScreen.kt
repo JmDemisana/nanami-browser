@@ -35,7 +35,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -403,7 +403,7 @@ private fun NanamiNavigationRail(
 
         Spacer(Modifier.height(10.dp))
 
-        RailIconButton(Icons.Rounded.Search, "Address", accent = true, enabled = true, onClick = onOpenSpotlight)
+        RailIconButton(Icons.Rounded.Public, "Address", accent = true, enabled = true, onClick = onOpenSpotlight)
         Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.Rounded.Add, "New Window", accent = false, enabled = true, onClick = onNewWindow)
         Spacer(Modifier.height(4.dp))
@@ -421,7 +421,7 @@ private fun NanamiNavigationRail(
 
         Spacer(Modifier.weight(1f))
 
-        RailIconButton(Icons.Rounded.Public, "Default Browser", accent = false, enabled = true, onClick = onDefaultSettings)
+        RailIconButton(Icons.Rounded.StarOutline, "Default Browser", accent = false, enabled = true, onClick = onDefaultSettings)
     }
 }
 
@@ -513,7 +513,7 @@ private fun SpotlightOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Search,
+                    imageVector = Icons.Rounded.Public,
                     contentDescription = null,
                     tint = Accent,
                     modifier = Modifier.size(19.dp)

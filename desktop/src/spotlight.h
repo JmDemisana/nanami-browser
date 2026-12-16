@@ -54,7 +54,7 @@ private:
     HPEN m_borderPen = nullptr;
     HPEN m_divPen = nullptr;
 
-    std::wstring m_previewLabel = L"Search Google";
+    std::wstring m_previewLabel = L"Search Bing";
     int m_previewKind = 1;
     bool m_isHiding = false;
 };

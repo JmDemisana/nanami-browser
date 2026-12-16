@@ -72,6 +72,6 @@ object NanamiCore {
             return ResolvedNavigation("https://$trimmed", "Open $trimmed", "url")
         }
         val encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
-        return ResolvedNavigation("https://www.google.com/search?q=$encoded", "Search Google", "search")
+        return ResolvedNavigation("https://www.bing.com/search?q=$encoded", "Search Bing", "search")
     }
 }

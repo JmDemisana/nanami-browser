@@ -276,11 +276,11 @@ void SpotlightWindow::Paint(HDC hdc) {
 
     SetBkMode(hdc, TRANSPARENT);
 
-    // Fluent search icon glyph on left
+    // Fluent globe icon glyph on left
     HGDIOBJ oldFont = SelectObject(hdc, m_iconFont);
     SetTextColor(hdc, kAccent);
     RECT iconRc{ Scale(14), Scale(12), Scale(40), Scale(42) };
-    DrawTextW(hdc, L"\uE721", 1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L"\uE774", 1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     // Action badge pill
     const wchar_t* badgeText = L"GO";

@@ -138,10 +138,10 @@ pub fn resolve_input(raw: &str) -> ResolvedNavigation {
         };
     }
 
-    // 6. Default web search (Google)
+    // 6. Default web search (Bing)
     ResolvedNavigation {
-        url: format!("https://www.google.com/search?q={}", url_encode(trimmed)),
-        label: "Search Google".to_string(),
+        url: format!("https://www.bing.com/search?q={}", url_encode(trimmed)),
+        label: "Search Bing".to_string(),
         kind: NavigationKind::Search,
     }
 }
@@ -206,6 +206,7 @@ pub fn url_encode(input: &str) -> String {
 
 fn match_bang(bang: &str) -> Option<(&'static str, &'static str, &'static str)> {
     match bang {
+        "b" | "bing" => Some(("Bing", "https://www.bing.com/search?q=", "https://www.bing.com")),
         "g" | "google" => Some(("Google", "https://www.google.com/search?q=", "https://www.google.com")),
         "yt" | "youtube" => Some((
             "YouTube",
@@ -336,9 +337,10 @@ mod tests {
         let r2 = resolve_input("rust win32 webview2");
         assert_eq!(
             r2.url,
-            "https://www.google.com/search?q=rust%20win32%20webview2"
+            "https://www.bing.com/search?q=rust%20win32%20webview2"
         );
         assert_eq!(r2.kind, NavigationKind::Search);
+        assert_eq!(r2.label, "Search Bing");
     }
 
     #[test]

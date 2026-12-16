@@ -674,7 +674,7 @@ private:
             y += btnSize + gap;
         };
 
-        pushItem(RailAction::Address, L"\uE721", L"Address (Ctrl+L)");
+        pushItem(RailAction::Address, L"\uE774", L"Address (Ctrl+L)");
         pushItem(RailAction::NewWindow, L"\uE710", L"New Window (Ctrl+N)");
         pushItem(RailAction::Back, L"\uE72B", L"Back (Alt+Left)");
         pushItem(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
@@ -683,7 +683,7 @@ private:
         int bottomY = (std::max)(y + Scale(8), height - btnSize - Scale(8));
         m_railItems.push_back({
             RailAction::DefaultBrowser,
-            L"\uE774",
+            L"\uE734",
             L"Set as Default Browser (:default)",
             { padX, bottomY, padX + btnSize, bottomY + btnSize }
         });
