@@ -14,13 +14,21 @@
 
 namespace {
 
-const UserAgentPreset kUserAgentPresets[] = {
-    { L"Nanami Browser", L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 NanamiBrowser/0.2" },
-    { L"Google Chrome", L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36" },
-    { L"Safari", L"Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" },
-    { L"Microsoft Edge", L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0" },
-    { L"Mozilla Firefox", L"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:138.0) Gecko/20100101 Firefox/138.0" },
-    { L"Samsung Browser", L"Mozilla/5.0 (Linux; Android 15; SM-A556E) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/130.0.0.0 Mobile Safari/537.36" }
+const wchar_t* kDevicePresetNames[] = {
+    L"My PC (Windows)",
+    L"Generic PC (Linux)",
+    L"Apple Mac (macOS)",
+    L"Apple iPhone (iOS)",
+    L"Android Phone"
+};
+
+const wchar_t* kBrowserPresetNames[] = {
+    L"Nanami Browser",
+    L"Google Chrome",
+    L"Safari",
+    L"Microsoft Edge",
+    L"Mozilla Firefox",
+    L"Samsung Browser"
 };
 
 struct FilterSource {
@@ -131,14 +139,64 @@ bool DownloadHttpsToFile(const wchar_t* host, const wchar_t* path, const std::ws
 
 } // namespace
 
-int GetUserAgentPresetCount() {
-    return static_cast<int>(sizeof(kUserAgentPresets) / sizeof(kUserAgentPresets[0]));
+int GetDevicePresetCount() {
+    return static_cast<int>(sizeof(kDevicePresetNames) / sizeof(kDevicePresetNames[0]));
 }
 
-const UserAgentPreset& GetUserAgentPreset(int index) {
-    int count = GetUserAgentPresetCount();
+const wchar_t* GetDevicePresetName(int index) {
+    int count = GetDevicePresetCount();
     if (index < 0 || index >= count) index = 0;
-    return kUserAgentPresets[index];
+    return kDevicePresetNames[index];
+}
+
+int GetBrowserPresetCount() {
+    return static_cast<int>(sizeof(kBrowserPresetNames) / sizeof(kBrowserPresetNames[0]));
+}
+
+const wchar_t* GetBrowserPresetName(int index) {
+    int count = GetBrowserPresetCount();
+    if (index < 0 || index >= count) index = 0;
+    return kBrowserPresetNames[index];
+}
+
+std::wstring ComposeUserAgent(int deviceIndex, int browserIndex) {
+    if (deviceIndex < 0 || deviceIndex >= GetDevicePresetCount()) deviceIndex = 0;
+    if (browserIndex < 0 || browserIndex >= GetBrowserPresetCount()) browserIndex = 0;
+
+    bool isMobile = (deviceIndex == 3 || deviceIndex == 4);
+    std::wstring osToken;
+    switch (deviceIndex) {
+        case 0: osToken = L"Windows NT 10.0; Win64; x64"; break;
+        case 1: osToken = L"X11; Linux x86_64"; break;
+        case 2: osToken = L"Macintosh; Intel Mac OS X 14_7"; break;
+        case 3: osToken = L"iPhone; CPU iPhone OS 18_0 like Mac OS X"; break;
+        case 4: osToken = L"Linux; Android 15; SM-A556E"; break;
+        default: osToken = L"Windows NT 10.0; Win64; x64"; break;
+    }
+
+    std::wstring mob = isMobile ? L"Mobile " : L"";
+    switch (browserIndex) {
+        case 0: // Nanami Browser
+            return L"Mozilla/5.0 (" + osToken + L") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 " + mob + L"Safari/537.36 NanamiBrowser/0.2";
+        case 1: // Google Chrome
+            return L"Mozilla/5.0 (" + osToken + L") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 " + mob + L"Safari/537.36";
+        case 2: // Safari
+            return L"Mozilla/5.0 (" + osToken + L") AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 " + (isMobile ? L"Mobile/15E148 " : L"") + L"Safari/605.1.15";
+        case 3: // Microsoft Edge
+            return L"Mozilla/5.0 (" + osToken + L") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 " + mob + L"Safari/537.36 " + (deviceIndex == 4 ? L"EdgA/136.0.0.0" : (deviceIndex == 3 ? L"EdgiOS/136.0.0.0" : L"Edg/136.0.0.0"));
+        case 4: // Mozilla Firefox
+            if (deviceIndex == 3) {
+                return L"Mozilla/5.0 (" + osToken + L") AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/138.0 Mobile/15E148 Safari/605.1.15";
+            }
+            if (deviceIndex == 4) {
+                return L"Mozilla/5.0 (Android 15; Mobile; rv:138.0) Gecko/138.0 Firefox/138.0";
+            }
+            return L"Mozilla/5.0 (" + osToken + L"; rv:138.0) Gecko/20100101 Firefox/138.0";
+        case 5: // Samsung Browser
+            return L"Mozilla/5.0 (" + osToken + L") AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/130.0.0.0 " + mob + L"Safari/537.36";
+        default:
+            return L"Mozilla/5.0 (" + osToken + L") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 " + mob + L"Safari/537.36 NanamiBrowser/0.2";
+    }
 }
 
 std::wstring GetAppDataRoot() {
@@ -152,16 +210,28 @@ std::wstring GetAppDataRoot() {
     return L"NanamiBrowserData";
 }
 
-int LoadUserAgentPresetIndex() {
-    int val = GetPrivateProfileIntW(L"Browser", L"UserAgentPreset", 0, SettingsIniPath().c_str());
-    if (val < 0 || val >= GetUserAgentPresetCount()) val = 0;
+int LoadDevicePresetIndex() {
+    int val = GetPrivateProfileIntW(L"Browser", L"DevicePreset", 0, SettingsIniPath().c_str());
+    if (val < 0 || val >= GetDevicePresetCount()) val = 0;
     return val;
 }
 
-void SaveUserAgentPresetIndex(int index) {
-    if (index < 0 || index >= GetUserAgentPresetCount()) index = 0;
+void SaveDevicePresetIndex(int index) {
+    if (index < 0 || index >= GetDevicePresetCount()) index = 0;
     std::wstring s = std::to_wstring(index);
-    WritePrivateProfileStringW(L"Browser", L"UserAgentPreset", s.c_str(), SettingsIniPath().c_str());
+    WritePrivateProfileStringW(L"Browser", L"DevicePreset", s.c_str(), SettingsIniPath().c_str());
+}
+
+int LoadBrowserPresetIndex() {
+    int val = GetPrivateProfileIntW(L"Browser", L"BrowserPreset", 0, SettingsIniPath().c_str());
+    if (val < 0 || val >= GetBrowserPresetCount()) val = 0;
+    return val;
+}
+
+void SaveBrowserPresetIndex(int index) {
+    if (index < 0 || index >= GetBrowserPresetCount()) index = 0;
+    std::wstring s = std::to_wstring(index);
+    WritePrivateProfileStringW(L"Browser", L"BrowserPreset", s.c_str(), SettingsIniPath().c_str());
 }
 
 bool LoadLanSyncEnabled() {
@@ -462,4 +532,140 @@ int ImportCredentialsFromCsv(const std::wstring& csvPath) {
 
     SaveAllCredentials(creds);
     return added;
+}
+
+namespace {
+
+std::string UrlEncodeUtf8(const std::string& s) {
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(s.size() * 3);
+    for (unsigned char c : s) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);
+            out.push_back(kHex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
+// Parses translated text fragments from Google Translate's `[[["translated","orig",...],...],...]` JSON array
+std::string ExtractTranslatedSegments(const std::string& json) {
+    std::string result;
+    if (json.size() < 4 || json[0] != '[' || json[1] != '[') return result;
+
+    size_t i = 1; // at inner array `[`
+    if (json[i] != '[') return result;
+    ++i;
+
+    while (i < json.size()) {
+        while (i < json.size() && (json[i] == ' ' || json[i] == ',' || json[i] == '\n' || json[i] == '\r')) ++i;
+        if (i >= json.size() || json[i] == ']') break;
+        if (json[i] != '[') break;
+        ++i;
+
+        // First string element inside segment array is the translated text
+        while (i < json.size() && json[i] != '"' && json[i] != ']') ++i;
+        if (i < json.size() && json[i] == '"') {
+            ++i;
+            while (i < json.size()) {
+                char c = json[i++];
+                if (c == '"') break;
+                if (c == '\\' && i < json.size()) {
+                    char esc = json[i++];
+                    if (esc == 'n') result.push_back('\n');
+                    else if (esc == 'r') {}
+                    else if (esc == 't') result.push_back('\t');
+                    else if (esc == '"' || esc == '\\' || esc == '/') result.push_back(esc);
+                    else if (esc == 'u' && i + 4 <= json.size()) {
+                        unsigned int cp = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            char h = json[i + k];
+                            cp <<= 4;
+                            if (h >= '0' && h <= '9') cp |= static_cast<unsigned int>(h - '0');
+                            else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned int>(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned int>(h - 'A' + 10);
+                        }
+                        i += 4;
+                        if (cp < 0x80) {
+                            result.push_back(static_cast<char>(cp));
+                        } else if (cp < 0x800) {
+                            result.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                            result.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                        } else {
+                            result.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                            result.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                            result.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                        }
+                    }
+                } else {
+                    result.push_back(c);
+                }
+            }
+        }
+
+        // Skip rest of this segment `[...]`
+        int depth = 1;
+        bool inStr = false;
+        while (i < json.size() && depth > 0) {
+            char c = json[i++];
+            if (inStr) {
+                if (c == '\\' && i < json.size()) ++i;
+                else if (c == '"') inStr = false;
+            } else {
+                if (c == '"') inStr = true;
+                else if (c == '[') ++depth;
+                else if (c == ']') --depth;
+            }
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+std::wstring TranslateTextToEnglish(const std::wstring& inputText) {
+    if (inputText.empty()) return {};
+    std::string utf8 = WideToUtf8(inputText);
+    std::string encoded = UrlEncodeUtf8(utf8);
+    std::wstring path = L"/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=" + Utf8ToWide(encoded);
+
+    HINTERNET hSession = WinHttpOpen(L"NanamiBrowser/0.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return inputText;
+
+    WinHttpSetTimeouts(hSession, 6000, 6000, 10000, 10000);
+    HINTERNET hConnect = WinHttpConnect(hSession, L"translate.googleapis.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        return inputText;
+    }
+
+    HINTERNET hRequest = WinHttpOpenRequest(
+        hConnect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE
+    );
+    std::string body;
+    if (hRequest) {
+        if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(hRequest, nullptr)) {
+            DWORD avail = 0;
+            while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+                std::vector<char> chunk(avail);
+                DWORD read = 0;
+                if (!WinHttpReadData(hRequest, chunk.data(), avail, &read) || read == 0) break;
+                body.append(chunk.data(), read);
+                if (body.size() > 512 * 1024) break;
+            }
+        }
+        WinHttpCloseHandle(hRequest);
+    }
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+
+    std::string translated = ExtractTranslatedSegments(body);
+    if (translated.empty()) return inputText;
+    return Utf8ToWide(translated);
 }

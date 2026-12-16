@@ -203,11 +203,15 @@ impl AdblockEngine {
             }
 
             // Exception rules (`@@||domain^`)
+            // Only treat completely unconditional exceptions (no `$domain=`, `$script`, etc.)
+            // as global host exemptions so scoped exceptions never disable major ad networks.
             if let Some(rest) = line.strip_prefix("@@") {
-                let (pattern, _opts) = split_options(rest);
-                if let Some(dom) = extract_pure_domain_anchor(pattern) {
-                    if self.exception_hosts.insert(dom) {
-                        self.total_rules += 1;
+                let (pattern, opts) = split_options(rest);
+                if opts.is_empty() {
+                    if let Some(dom) = extract_pure_domain_anchor(pattern) {
+                        if self.exception_hosts.insert(dom) {
+                            self.total_rules += 1;
+                        }
                     }
                 }
                 continue;

@@ -1,20 +1,19 @@
 #include "settings_panel.h"
 
-#include <dwmapi.h>
 #include <algorithm>
 
 namespace {
 
 constexpr wchar_t kSettingsPanelClass[] = L"NanamiSettingsSlideout";
 
-constexpr COLORREF kPanelBg = RGB(0x14, 0x15, 0x19);
-constexpr COLORREF kRowBg = RGB(0x1B, 0x1D, 0x24);
-constexpr COLORREF kRowHover = RGB(0x24, 0x28, 0x34);
-constexpr COLORREF kBorderCol = RGB(0x27, 0x2A, 0x36);
-constexpr COLORREF kAccentPill = RGB(0x1D, 0x2D, 0x47);
-constexpr COLORREF kAccentFg = RGB(0x4D, 0x9A, 0xFF);
-constexpr COLORREF kTextPrimary = RGB(0xF3, 0xF4, 0xF8);
-constexpr COLORREF kTextMuted = RGB(0x8E, 0x95, 0xA8);
+// Samsung One UI Dark palette
+constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
+constexpr COLORREF kCardBg = RGB(0x19, 0x1B, 0x22);
+constexpr COLORREF kCardHover = RGB(0x22, 0x25, 0x2F);
+constexpr COLORREF kDividerCol = RGB(0x26, 0x29, 0x34);
+constexpr COLORREF kOneUiBlue = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
+constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
 
 HFONT CreatePanelFluentFont(int px) {
     HFONT f = CreateFontW(
@@ -39,15 +38,14 @@ SettingsPanel::SettingsPanel(ActionCallback onAction, DismissCallback onDismiss)
 
 SettingsPanel::~SettingsPanel() {
     if (m_headerFont) DeleteObject(m_headerFont);
+    if (m_sectionFont) DeleteObject(m_sectionFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
-    if (m_iconFont) DeleteObject(m_iconFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
-    if (m_rowBrush) DeleteObject(m_rowBrush);
-    if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
+    if (m_cardBrush) DeleteObject(m_cardBrush);
+    if (m_cardHoverBrush) DeleteObject(m_cardHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
-    if (m_accentPillBrush) DeleteObject(m_accentPillBrush);
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
@@ -60,27 +58,25 @@ void SettingsPanel::RebuildResources() {
     m_resDpi = m_dpi;
 
     if (m_headerFont) DeleteObject(m_headerFont);
+    if (m_sectionFont) DeleteObject(m_sectionFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
-    if (m_iconFont) DeleteObject(m_iconFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
-    if (m_rowBrush) DeleteObject(m_rowBrush);
-    if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
+    if (m_cardBrush) DeleteObject(m_cardBrush);
+    if (m_cardHoverBrush) DeleteObject(m_cardHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
-    if (m_accentPillBrush) DeleteObject(m_accentPillBrush);
 
-    m_headerFont = CreateFontW(-Scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_headerFont = CreateFontW(-Scale(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_sectionFont = CreateFontW(-Scale(11), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_titleFont = CreateFontW(-Scale(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    m_iconFont = CreatePanelFluentFont(Scale(15));
     m_smallIconFont = CreatePanelFluentFont(Scale(11));
 
     m_bgBrush = CreateSolidBrush(kPanelBg);
-    m_rowBrush = CreateSolidBrush(kRowBg);
-    m_rowHoverBrush = CreateSolidBrush(kRowHover);
-    m_divBrush = CreateSolidBrush(kBorderCol);
-    m_accentPillBrush = CreateSolidBrush(kAccentPill);
+    m_cardBrush = CreateSolidBrush(kCardBg);
+    m_cardHoverBrush = CreateSolidBrush(kCardHover);
+    m_divBrush = CreateSolidBrush(kDividerCol);
 }
 
 bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
@@ -102,7 +98,7 @@ bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
         kSettingsPanelClass,
         L"",
         WS_POPUP | WS_CLIPCHILDREN,
-        0, 0, Scale(286), Scale(480),
+        0, 0, Scale(296), Scale(480),
         owner, nullptr, hInstance, this
     );
     if (!m_hwnd) return false;
@@ -123,8 +119,8 @@ void SettingsPanel::Reposition(int railWidthPx) {
     POINT topLeft{ railWidthPx + 1, 0 };
     ClientToScreen(m_owner, &topLeft);
 
-    int panelW = (std::min)(Scale(292), (std::max)(Scale(220), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
-    int panelH = (std::max)(Scale(240), static_cast<int>(client.bottom - client.top));
+    int panelW = (std::min)(Scale(296), (std::max)(Scale(226), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
+    int panelH = (std::max)(Scale(280), static_cast<int>(client.bottom - client.top));
 
     SetWindowPos(m_hwnd, HWND_TOP, topLeft.x, topLeft.y, panelW, panelH, SWP_NOACTIVATE);
     ComputeLayout();
@@ -135,49 +131,58 @@ void SettingsPanel::ComputeLayout() {
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int pad = Scale(14);
+    int rowH = Scale(56);
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
 
     m_rows.clear();
-    int y = Scale(60);
-    int rowH = Scale(56);
-    int gap = Scale(8);
 
+    // Group 0: Identity (Device User Agent + Broadcast Browser As)
+    int g0Top = Scale(74);
+    m_group0Rect = { pad, g0Top, w - pad, g0Top + rowH * 2 };
+    m_rows.push_back({
+        SettingsItemId::CycleDeviceUa,
+        L"Change user agent",
+        m_deviceName,
+        true, 0, true, false,
+        { pad, g0Top, w - pad, g0Top + rowH }
+    });
+    m_rows.push_back({
+        SettingsItemId::CycleBrowserAs,
+        L"Broadcast browser as",
+        m_browserName,
+        true, 0, false, true,
+        { pad, g0Top + rowH, w - pad, g0Top + rowH * 2 }
+    });
+
+    // Group 1: System (Default Browser + New Window)
+    int g1Top = m_group0Rect.bottom + Scale(30);
+    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 2 };
     m_rows.push_back({
         SettingsItemId::SetDefaultBrowser,
-        L"\uE774",
-        L"Default Browser",
+        L"Default browser",
         L"Set Nanami as your Windows default",
-        { pad, y, w - pad, y + rowH }
+        false, 1, true, false,
+        { pad, g1Top, w - pad, g1Top + rowH }
     });
-    y += rowH + gap;
-
-    m_rows.push_back({
-        SettingsItemId::CycleUserAgent,
-        L"\uE77B",
-        L"Broadcast Browser As",
-        m_activeBrowserName + L" (click to switch)",
-        { pad, y, w - pad, y + rowH }
-    });
-    y += rowH + gap;
-
     m_rows.push_back({
         SettingsItemId::NewWindow,
-        L"\uE710",
-        L"New Window",
-        L"Open another window (Ctrl+N)",
-        { pad, y, w - pad, y + rowH }
+        L"New window",
+        L"Open a separate browser window (Ctrl+N)",
+        false, 1, false, true,
+        { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
     });
 }
 
-void SettingsPanel::Show(int railWidthPx, const std::wstring& activeBrowserName) {
+void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
         return;
     }
-    m_activeBrowserName = activeBrowserName;
+    m_deviceName = deviceName;
+    m_browserName = browserName;
     m_isHiding = false;
     m_hovered = SettingsItemId::None;
     Reposition(railWidthPx);
@@ -188,8 +193,9 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& activeBrowserName)
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void SettingsPanel::UpdateActiveBrowser(const std::wstring& activeBrowserName) {
-    m_activeBrowserName = activeBrowserName;
+void SettingsPanel::UpdateIdentity(const std::wstring& deviceName, const std::wstring& browserName) {
+    m_deviceName = deviceName;
+    m_browserName = browserName;
     if (IsVisible()) {
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
@@ -198,6 +204,7 @@ void SettingsPanel::UpdateActiveBrowser(const std::wstring& activeBrowserName) {
 void SettingsPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
+    m_lastHideTick = GetTickCount64();
     ShowWindow(m_hwnd, SW_HIDE);
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
@@ -219,86 +226,91 @@ SettingsItemId SettingsPanel::HitTest(int x, int y) const {
     return SettingsItemId::None;
 }
 
-void SettingsPanel::Paint(HDC hdc) {
+void SettingsPanel::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
+    HDC hdc = m_buf.Begin(screenDc, w, h);
     ComputeLayout();
 
     FillRect(hdc, &rc, m_bgBrush);
     RECT rightBorder{ w - 1, 0, w, h };
     FillRect(hdc, &rightBorder, m_divBrush);
 
-    RECT hdrDiv{ 0, Scale(48), w - 1, Scale(49) };
-    FillRect(hdc, &hdrDiv, m_divBrush);
-
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
     HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
 
+    // Header
     SetTextColor(hdc, kTextPrimary);
-    RECT titleRc{ Scale(16), Scale(10), w - Scale(52), Scale(42) };
-    DrawTextW(hdc, L"Settings", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Settings", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (m_hovered == SettingsItemId::Close) {
-        HGDIOBJ oldBr = SelectObject(hdc, m_rowHoverBrush);
-        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(7), Scale(7));
+        HGDIOBJ oldBr = SelectObject(hdc, m_cardHoverBrush);
+        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(14), Scale(14));
         SelectObject(hdc, oldBr);
     }
     SelectObject(hdc, m_smallIconFont);
     SetTextColor(hdc, m_hovered == SettingsItemId::Close ? kTextPrimary : kTextMuted);
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    int radius = Scale(10);
+    // Section labels (One UI style)
+    SelectObject(hdc, m_sectionFont);
+    SetTextColor(hdc, kTextMuted);
+    RECT sec0{ Scale(22), m_group0Rect.top - Scale(20), w - Scale(16), m_group0Rect.top - Scale(4) };
+    DrawTextW(hdc, L"Identity", -1, &sec0, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RECT sec1{ Scale(22), m_group1Rect.top - Scale(20), w - Scale(16), m_group1Rect.top - Scale(4) };
+    DrawTextW(hdc, L"General", -1, &sec1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    int cardR = Scale(18);
+    HGDIOBJ oldBr = SelectObject(hdc, m_cardBrush);
+    RoundRect(hdc, m_group0Rect.left, m_group0Rect.top, m_group0Rect.right, m_group0Rect.bottom, cardR, cardR);
+    RoundRect(hdc, m_group1Rect.left, m_group1Rect.top, m_group1Rect.right, m_group1Rect.bottom, cardR, cardR);
+    SelectObject(hdc, oldBr);
+
     for (const auto& row : m_rows) {
         bool hov = (m_hovered == row.id);
-        HGDIOBJ oldBr = SelectObject(hdc, hov ? m_rowHoverBrush : m_rowBrush);
-        RoundRect(hdc, row.rect.left, row.rect.top, row.rect.right, row.rect.bottom, radius, radius);
-        SelectObject(hdc, oldBr);
+        if (hov) {
+            oldBr = SelectObject(hdc, m_cardHoverBrush);
+            RoundRect(hdc, row.rect.left, row.rect.top, row.rect.right, row.rect.bottom, cardR, cardR);
+            if (row.isFirstInGroup) {
+                RECT sq{ row.rect.left, row.rect.bottom - Scale(10), row.rect.right, row.rect.bottom };
+                FillRect(hdc, &sq, m_cardHoverBrush);
+            } else if (row.isLastInGroup) {
+                RECT sq{ row.rect.left, row.rect.top, row.rect.right, row.rect.top + Scale(10) };
+                FillRect(hdc, &sq, m_cardHoverBrush);
+            }
+            SelectObject(hdc, oldBr);
+        }
 
-        int badgeSz = Scale(34);
-        int bx = row.rect.left + Scale(10);
-        int by = row.rect.top + ((row.rect.bottom - row.rect.top) - badgeSz) / 2;
-        RECT badgeRc{ bx, by, bx + badgeSz, by + badgeSz };
-        HGDIOBJ oldBadge = SelectObject(hdc, m_accentPillBrush);
-        RoundRect(hdc, badgeRc.left, badgeRc.top, badgeRc.right, badgeRc.bottom, Scale(8), Scale(8));
-        SelectObject(hdc, oldBadge);
+        if (!row.isFirstInGroup) {
+            RECT div{ row.rect.left + Scale(16), row.rect.top, row.rect.right - Scale(16), row.rect.top + 1 };
+            FillRect(hdc, &div, m_divBrush);
+        }
 
-        SelectObject(hdc, m_iconFont);
-        SetTextColor(hdc, kAccentFg);
-        DrawTextW(hdc, row.glyph, 1, &badgeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        int textLeft = badgeRc.right + Scale(10);
-        int textRight = row.rect.right - Scale(26);
-        RECT rowTitleRc{ textLeft, row.rect.top + Scale(10), textRight, row.rect.top + Scale(30) };
+        RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(10), row.rect.right - Scale(34), row.rect.top + Scale(30) };
         SelectObject(hdc, m_titleFont);
         SetTextColor(hdc, kTextPrimary);
-        DrawTextW(hdc, row.title.c_str(), -1, &rowTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawTextW(hdc, row.title.c_str(), -1, &rTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        RECT rowSubRc{ textLeft, row.rect.top + Scale(30), textRight, row.rect.bottom - Scale(8) };
+        RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(30), row.rect.right - Scale(34), row.rect.bottom - Scale(8) };
         SelectObject(hdc, m_subFont);
-        SetTextColor(hdc, row.id == SettingsItemId::CycleUserAgent ? kAccentFg : kTextMuted);
-        DrawTextW(hdc, row.subtitle.c_str(), -1, &rowSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SetTextColor(hdc, row.accentSubtitle ? kOneUiBlue : kTextMuted);
+        DrawTextW(hdc, row.subtitle.c_str(), -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        RECT chevRc{ row.rect.right - Scale(24), row.rect.top, row.rect.right - Scale(8), row.rect.bottom };
+        RECT chevRc{ row.rect.right - Scale(28), row.rect.top, row.rect.right - Scale(10), row.rect.bottom };
         SelectObject(hdc, m_smallIconFont);
         SetTextColor(hdc, hov ? kTextPrimary : kTextMuted);
         DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
-    RECT footerDiv{ Scale(14), h - Scale(46), w - Scale(14), h - Scale(45) };
-    FillRect(hdc, &footerDiv, m_divBrush);
-
-    RECT footerRc{ Scale(16), h - Scale(40), w - Scale(16), h - Scale(12) };
-    SelectObject(hdc, m_subFont);
-    SetTextColor(hdc, kTextMuted);
-    DrawTextW(hdc, L"Search: Bing   |   Nanami Browser v0.2", -1, &footerRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
+    m_buf.End(screenDc, w, h);
 }
 
 LRESULT CALLBACK SettingsPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -318,6 +330,10 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     switch (msg) {
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) Hide();
+            return 0;
+
+        case WM_KILLFOCUS:
+            Hide();
             return 0;
 
         case WM_KEYDOWN:
@@ -357,8 +373,7 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             SettingsItemId hit = HitTest(x, y);
             if (hit == SettingsItemId::Close) {
                 Hide();
-            } else if (hit == SettingsItemId::CycleUserAgent) {
-                // Keep panel open while cycling through browser presets
+            } else if (hit == SettingsItemId::CycleDeviceUa || hit == SettingsItemId::CycleBrowserAs) {
                 if (m_onAction) m_onAction(hit);
             } else if (hit != SettingsItemId::None) {
                 Hide();

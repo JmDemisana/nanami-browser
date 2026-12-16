@@ -33,6 +33,12 @@ constexpr wchar_t kMainClassName[] = L"NanamiBrowserMainWindow";
 constexpr UINT WM_APP_OPEN_SPOTLIGHT = WM_APP + 1;
 constexpr UINT WM_APP_SPAWN_WINDOW = WM_APP + 2;
 constexpr UINT WM_APP_FILTERS_READY = WM_APP + 3;
+constexpr UINT WM_APP_TRANSLATE_RESULT = WM_APP + 4;
+
+struct TranslateBatchResult {
+    int batchId = 0;
+    std::wstring translated;
+};
 
 constexpr COLORREF kRailBg = RGB(0x14, 0x15, 0x19);
 constexpr COLORREF kRailDivider = RGB(0x23, 0x25, 0x2D);
@@ -111,10 +117,11 @@ enum class RailAction {
     Back = 2,
     Forward = 3,
     Reload = 4,
-    Passwords = 5,
-    Shield = 6,
-    HistoryDevices = 7,
-    Settings = 8
+    Translate = 5,
+    Passwords = 6,
+    Shield = 7,
+    HistoryDevices = 8,
+    Settings = 9
 };
 
 struct RailItem {
@@ -283,7 +290,8 @@ public:
     }
 
     bool Create() {
-        m_uaPresetIndex = LoadUserAgentPresetIndex();
+        m_devicePresetIndex = LoadDevicePresetIndex();
+        m_browserPresetIndex = LoadBrowserPresetIndex();
         m_lanSyncEnabled = LoadLanSyncEnabled();
         LoadPausedDomainsIntoCore(m_core);
 
@@ -341,8 +349,10 @@ public:
             [this](SettingsItemId item) {
                 if (item == SettingsItemId::SetDefaultBrowser) {
                     OpenDefaultAppsSettings(m_hwnd);
-                } else if (item == SettingsItemId::CycleUserAgent) {
-                    CycleUserAgentPreset();
+                } else if (item == SettingsItemId::CycleDeviceUa) {
+                    CycleDevicePreset();
+                } else if (item == SettingsItemId::CycleBrowserAs) {
+                    CycleBrowserPreset();
                 } else if (item == SettingsItemId::NewWindow) {
                     SpawnNewBrowserWindow(L"");
                 }
@@ -482,7 +492,7 @@ private:
                 m_prompt->Show(
                     RailWidth(),
                     L"Passwords imported",
-                    L"Saved " + std::to_wstring(imported) + L" login(s) to your Windows DPAPI encrypted vault.",
+                    L"Saved " + std::to_wstring(imported) + L" login(s).",
                     L"OK",
                     L"",
                     [this](bool) { FocusWebView(); }
@@ -580,24 +590,32 @@ private:
         if (SUCCEEDED(m_webview->get_Settings(&settings)) && settings) {
             ICoreWebView2Settings2* settings2 = nullptr;
             if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings2))) && settings2) {
-                const auto& preset = GetUserAgentPreset(m_uaPresetIndex);
-                settings2->put_UserAgent(preset.uaString);
+                std::wstring ua = ComposeUserAgent(m_devicePresetIndex, m_browserPresetIndex);
+                settings2->put_UserAgent(ua.c_str());
                 settings2->Release();
             }
             settings->Release();
         }
     }
 
-    void CycleUserAgentPreset() {
-        m_uaPresetIndex = (m_uaPresetIndex + 1) % GetUserAgentPresetCount();
-        SaveUserAgentPresetIndex(m_uaPresetIndex);
+    void CycleDevicePreset() {
+        m_devicePresetIndex = (m_devicePresetIndex + 1) % GetDevicePresetCount();
+        SaveDevicePresetIndex(m_devicePresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateActiveBrowser(GetUserAgentPreset(m_uaPresetIndex).name);
+            m_settings->UpdateIdentity(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex));
         }
-        if (!m_isStartPage && m_webview) {
-            m_webview->Reload();
+        if (!m_isStartPage && m_webview) m_webview->Reload();
+    }
+
+    void CycleBrowserPreset() {
+        m_browserPresetIndex = (m_browserPresetIndex + 1) % GetBrowserPresetCount();
+        SaveBrowserPresetIndex(m_browserPresetIndex);
+        ApplyUserAgentToWebView();
+        if (m_settings) {
+            m_settings->UpdateIdentity(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex));
         }
+        if (!m_isStartPage && m_webview) m_webview->Reload();
     }
 
     void ToggleShieldForCurrentSite() {
@@ -746,7 +764,7 @@ private:
                     if (m_core.AdblockShouldBlock(uri, m_currentUrl, rt)) {
                         ICoreWebView2WebResourceResponse* emptyResp = nullptr;
                         if (m_env && SUCCEEDED(m_env->CreateWebResourceResponse(
-                                nullptr, 200, L"OK", L"Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", &emptyResp)) && emptyResp) {
+                                nullptr, 403, L"Blocked", L"Content-Type: text/plain", &emptyResp)) && emptyResp) {
                             args->put_Response(emptyResp);
                             emptyResp->Release();
                         }
@@ -937,6 +955,7 @@ private:
         >([this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
             m_isLoading = true;
             m_blockedOnPage = 0;
+            m_isTranslated = false;
             LPWSTR uri = nullptr;
             if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                 std::wstring u(uri);
@@ -1041,6 +1060,37 @@ private:
         });
         m_webview->add_NewWindowRequested(newWin, &token);
         newWin->Release();
+
+        // Native CSP-proof sitewide translation bridge
+        auto* webMsg = MakeCallback<
+            ICoreWebView2WebMessageReceivedEventHandler,
+            ICoreWebView2*,
+            ICoreWebView2WebMessageReceivedEventArgs*
+        >([this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+            LPWSTR msgPtr = nullptr;
+            if (SUCCEEDED(args->TryGetWebMessageAsString(&msgPtr)) && msgPtr) {
+                std::wstring msg(msgPtr);
+                CoTaskMemFree(msgPtr);
+                if (msg.rfind(L"TR:", 0) == 0) {
+                    size_t sep = msg.find(L':', 3);
+                    if (sep != std::wstring::npos) {
+                        int batchId = _wtoi(msg.substr(3, sep - 3).c_str());
+                        std::wstring payload = msg.substr(sep + 1);
+                        HWND targetHwnd = m_hwnd;
+                        std::thread([targetHwnd, batchId, payload = std::move(payload)]() {
+                            std::wstring tr = TranslateTextToEnglish(payload);
+                            if (IsWindow(targetHwnd)) {
+                                auto* res = new TranslateBatchResult{ batchId, std::move(tr) };
+                                PostMessageW(targetHwnd, WM_APP_TRANSLATE_RESULT, 0, reinterpret_cast<LPARAM>(res));
+                            }
+                        }).detach();
+                    }
+                }
+            }
+            return S_OK;
+        });
+        m_webview->add_WebMessageReceived(webMsg, &token);
+        webMsg->Release();
 
         auto* accel = MakeCallback<
             ICoreWebView2AcceleratorKeyPressedEventHandler,
@@ -1158,6 +1208,7 @@ private:
         m_currentUrl.clear();
         m_currentTitle.clear();
         m_blockedOnPage = 0;
+        m_isTranslated = false;
         m_isStartPage = true;
         RestoreDefaultWindowIcon();
         if (m_webview) {
@@ -1240,6 +1291,67 @@ private:
         }
         m_currentTitle = m_core.FormatHost(m_currentUrl);
         SetWindowTextW(m_hwnd, L"Nanami Browser");
+    }
+
+    void TogglePageTranslate() {
+        if (!m_webview || m_isStartPage) return;
+        if (m_isTranslated) {
+            m_isTranslated = false;
+            m_webview->ExecuteScript(
+                L"(() => { if (window.__nanamiOrigNodes) { for (const item of window.__nanamiOrigNodes) { item.node.nodeValue = item.orig; } window.__nanamiOrigNodes = null; } })();",
+                nullptr
+            );
+            InvalidateRailOnly();
+            return;
+        }
+
+        m_isTranslated = true;
+        InvalidateRailOnly();
+        const wchar_t* script = LR"JS((() => {
+            if (!document.body || !window.chrome || !window.chrome.webview) return;
+            const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','SVG']);
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            const entries = [];
+            let n;
+            while ((n = walker.nextNode())) {
+                const p = n.parentElement;
+                if (!p || skip.has(p.tagName) || p.isContentEditable) continue;
+                const val = n.nodeValue || '';
+                const trimmed = val.trim();
+                if (trimmed.length < 2) continue;
+                entries.push({ node: n, orig: val });
+                if (entries.length >= 600) break;
+            }
+            window.__nanamiOrigNodes = entries;
+            window.__nanamiBatches = [];
+            let batch = [];
+            let chars = 0;
+            const flush = () => {
+                if (!batch.length) return;
+                const idx = window.__nanamiBatches.length;
+                window.__nanamiBatches.push(batch);
+                const payload = batch.map(e => e.orig.replace(/\n+/g, ' ').trim()).join('\n|||\n');
+                window.chrome.webview.postMessage('TR:' + idx + ':' + payload);
+                batch = [];
+                chars = 0;
+            };
+            for (const e of entries) {
+                const len = e.orig.length;
+                if (batch.length >= 20 || (chars + len > 900 && batch.length > 0)) flush();
+                batch.push(e);
+                chars += len + 6;
+            }
+            flush();
+            window.__nanamiApplyTr = (idx, text) => {
+                const list = window.__nanamiBatches && window.__nanamiBatches[idx];
+                if (!list || !text) return;
+                const parts = text.split(/\s*\|\|\|\s*/);
+                for (let i = 0; i < list.length && i < parts.length; i++) {
+                    if (parts[i] && parts[i].trim()) list[i].node.nodeValue = parts[i];
+                }
+            };
+        })();)JS";
+        m_webview->ExecuteScript(script, nullptr);
     }
 
     void GoBack() {
@@ -1337,6 +1449,7 @@ private:
         pushTop(RailAction::Back, L"\uE72B", L"Back (Alt+Left)");
         pushTop(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
         pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
+        pushTop(RailAction::Translate, L"\uE8C1", m_isTranslated ? L"Show original page" : L"Translate page to English");
 
         // Bottom 4 icons: Passwords -> Ad Blocking -> History & Devices -> Settings
         int bottomCount = 4;
@@ -1387,9 +1500,12 @@ private:
                 HideAllOverlays();
                 NavigateToStartPage();
                 break;
-            case RailAction::Address:
-                OpenSpotlight();
+            case RailAction::Address: {
+                bool toggleOff = m_spotlight && (m_spotlight->IsVisible() || m_spotlight->WasJustHidden());
+                HideAllOverlays();
+                if (!toggleOff) OpenSpotlight();
                 break;
+            }
             case RailAction::Back:
                 GoBack();
                 break;
@@ -1399,19 +1515,22 @@ private:
             case RailAction::Reload:
                 ReloadOrStop();
                 break;
+            case RailAction::Translate:
+                TogglePageTranslate();
+                break;
             case RailAction::Passwords: {
-                bool wasVisible = m_passwords && m_passwords->IsVisible();
+                bool toggleOff = m_passwords && (m_passwords->IsVisible() || m_passwords->WasJustHidden());
                 HideAllOverlays();
-                if (!wasVisible && m_passwords) {
+                if (!toggleOff && m_passwords) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
                     m_passwords->Show(RailWidth(), host, LoadSavedCredentials());
                 }
                 break;
             }
             case RailAction::Shield: {
-                bool wasVisible = m_shield && m_shield->IsVisible();
+                bool toggleOff = m_shield && (m_shield->IsVisible() || m_shield->WasJustHidden());
                 HideAllOverlays();
-                if (!wasVisible && m_shield) {
+                if (!toggleOff && m_shield) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
                     bool paused = !host.empty() && m_core.AdblockIsSitePaused(host);
                     m_shield->Show(RailWidth(), host, paused, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
@@ -1419,18 +1538,22 @@ private:
                 break;
             }
             case RailAction::HistoryDevices: {
-                bool wasVisible = m_history && m_history->IsVisible();
+                bool toggleOff = m_history && (m_history->IsVisible() || m_history->WasJustHidden());
                 HideAllOverlays();
-                if (!wasVisible && m_history) {
+                if (!toggleOff && m_history) {
                     m_history->Show(RailWidth(), LoadHistoryEntries(60), m_core.SyncGetPeers(), m_lanSyncEnabled);
                 }
                 break;
             }
             case RailAction::Settings: {
-                bool wasVisible = m_settings && m_settings->IsVisible();
+                bool toggleOff = m_settings && (m_settings->IsVisible() || m_settings->WasJustHidden());
                 HideAllOverlays();
-                if (!wasVisible && m_settings) {
-                    m_settings->Show(RailWidth(), GetUserAgentPreset(m_uaPresetIndex).name);
+                if (!toggleOff && m_settings) {
+                    m_settings->Show(
+                        RailWidth(),
+                        GetDevicePresetName(m_devicePresetIndex),
+                        GetBrowserPresetName(m_browserPresetIndex)
+                    );
                 }
                 break;
             }
@@ -1514,7 +1637,7 @@ private:
                 COLORREF fg = kIconNormal;
                 if (!enabled) {
                     fg = kIconMuted;
-                } else if (isAddress || (item.action == RailAction::Reload && m_isLoading)) {
+                } else if (isAddress || (item.action == RailAction::Reload && m_isLoading) || (item.action == RailAction::Translate && m_isTranslated)) {
                     fg = kAccentFg;
                 } else if (item.action == RailAction::Shield) {
                     fg = shieldPaused ? kIconMuted : kAccentFg;
@@ -1616,6 +1739,10 @@ private:
                 }
                 return 0;
 
+            case WM_LBUTTONDOWN:
+                HideAllOverlays();
+                return 0;
+
             case WM_LBUTTONUP: {
                 int x = static_cast<short>(LOWORD(lParam));
                 int y = static_cast<short>(HIWORD(lParam));
@@ -1682,6 +1809,19 @@ private:
                 return 0;
             }
 
+            case WM_APP_TRANSLATE_RESULT: {
+                auto* res = reinterpret_cast<TranslateBatchResult*>(lParam);
+                if (res) {
+                    if (m_webview && m_isTranslated && !res->translated.empty()) {
+                        std::wstring js = L"if (window.__nanamiApplyTr) window.__nanamiApplyTr(" +
+                            std::to_wstring(res->batchId) + L", '" + EscapeJsString(res->translated) + L"');";
+                        m_webview->ExecuteScript(js.c_str(), nullptr);
+                    }
+                    delete res;
+                }
+                return 0;
+            }
+
             case WM_ERASEBKGND:
                 return 1;
 
@@ -1744,10 +1884,12 @@ private:
     std::wstring m_initialUrl;
     std::wstring m_currentUrl;
     std::wstring m_currentTitle;
-    int m_uaPresetIndex = 0;
+    int m_devicePresetIndex = 0;
+    int m_browserPresetIndex = 0;
     int m_blockedOnPage = 0;
     bool m_lanSyncEnabled = true;
     bool m_updatingFilters = false;
+    bool m_isTranslated = false;
     bool m_isStartPage = true;
     bool m_isLoading = false;
     bool m_canGoBack = false;

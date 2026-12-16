@@ -6,14 +6,16 @@ namespace {
 
 constexpr wchar_t kPasswordPanelClass[] = L"NanamiPasswordSlideout";
 
-constexpr COLORREF kPanelBg = RGB(0x14, 0x15, 0x19);
-constexpr COLORREF kRowBg = RGB(0x1B, 0x1D, 0x24);
-constexpr COLORREF kRowHover = RGB(0x24, 0x28, 0x34);
-constexpr COLORREF kBorderCol = RGB(0x27, 0x2A, 0x36);
-constexpr COLORREF kAccentPill = RGB(0x1D, 0x2D, 0x47);
-constexpr COLORREF kAccentFg = RGB(0x4D, 0x9A, 0xFF);
-constexpr COLORREF kTextPrimary = RGB(0xF3, 0xF4, 0xF8);
-constexpr COLORREF kTextMuted = RGB(0x8E, 0x95, 0xA8);
+constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
+constexpr COLORREF kRowBg = RGB(0x19, 0x1B, 0x22);
+constexpr COLORREF kRowHover = RGB(0x22, 0x25, 0x2F);
+constexpr COLORREF kBorderCol = RGB(0x26, 0x29, 0x34);
+constexpr COLORREF kAccentPill = RGB(0x18, 0x27, 0x42);
+constexpr COLORREF kAccentFg = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kSwitchOff = RGB(0x4A, 0x4E, 0x5C);
+constexpr COLORREF kThumbWhite = RGB(0xFA, 0xFB, 0xFF);
+constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
+constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
 
 HFONT CreatePwFluentFont(int px) {
     HFONT f = CreateFontW(
@@ -55,6 +57,9 @@ PasswordPanel::~PasswordPanel() {
     if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
     if (m_accentPillBrush) DeleteObject(m_accentPillBrush);
+    if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
+    if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
+    if (m_thumbBrush) DeleteObject(m_thumbBrush);
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
@@ -75,8 +80,11 @@ void PasswordPanel::RebuildResources() {
     if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
     if (m_accentPillBrush) DeleteObject(m_accentPillBrush);
+    if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
+    if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
+    if (m_thumbBrush) DeleteObject(m_thumbBrush);
 
-    m_headerFont = CreateFontW(-Scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_headerFont = CreateFontW(-Scale(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_titleFont = CreateFontW(-Scale(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_smallIconFont = CreatePwFluentFont(Scale(11));
@@ -86,6 +94,9 @@ void PasswordPanel::RebuildResources() {
     m_rowHoverBrush = CreateSolidBrush(kRowHover);
     m_divBrush = CreateSolidBrush(kBorderCol);
     m_accentPillBrush = CreateSolidBrush(kAccentPill);
+    m_switchOnBrush = CreateSolidBrush(kAccentFg);
+    m_switchOffBrush = CreateSolidBrush(kSwitchOff);
+    m_thumbBrush = CreateSolidBrush(kThumbWhite);
 }
 
 bool PasswordPanel::Create(HINSTANCE hInstance, HWND owner) {
@@ -164,11 +175,12 @@ void PasswordPanel::ComputeLayout() {
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
+    m_revealRect = { pad, Scale(56), w - pad, Scale(100) };
     m_importRect = { pad, h - Scale(46), w - pad, h - Scale(12) };
 
     m_itemRects.clear();
-    int listTop = Scale(60);
-    int listBottom = h - Scale(56);
+    int listTop = Scale(112);
+    int listBottom = h - Scale(58);
     int rowH = Scale(52);
     int gap = Scale(6);
 
@@ -191,6 +203,7 @@ void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const
     m_scrollOffset = 0;
     m_hoveredRow = -1;
     m_hoveredSpecial = 0;
+    m_revealed = false;
     m_isHiding = false;
     Reposition(railWidthPx);
 
@@ -203,6 +216,7 @@ void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const
 void PasswordPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
+    m_lastHideTick = GetTickCount64();
     ShowWindow(m_hwnd, SW_HIDE);
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
@@ -212,41 +226,65 @@ bool PasswordPanel::IsVisible() const {
     return m_hwnd && IsWindowVisible(m_hwnd);
 }
 
-void PasswordPanel::Paint(HDC hdc) {
+void PasswordPanel::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
+    HDC hdc = m_buf.Begin(screenDc, w, h);
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
     RECT rightBorder{ w - 1, 0, w, h };
     FillRect(hdc, &rightBorder, m_divBrush);
 
-    RECT hdrDiv{ 0, Scale(48), w - 1, Scale(49) };
-    FillRect(hdc, &hdrDiv, m_divBrush);
-
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
     HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
 
     SetTextColor(hdc, kTextPrimary);
-    RECT titleRc{ Scale(16), Scale(10), w - Scale(52), Scale(42) };
-    DrawTextW(hdc, L"Passwords", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Passwords", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (m_hoveredSpecial == 1) {
         HGDIOBJ oldBr = SelectObject(hdc, m_rowHoverBrush);
-        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(7), Scale(7));
+        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(14), Scale(14));
         SelectObject(hdc, oldBr);
     }
     SelectObject(hdc, m_smallIconFont);
     SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    int listTop = Scale(56);
-    int listBottom = h - Scale(54);
+    // One UI Show/Hide logins toggle pill (hidden by default for privacy)
+    HBRUSH revBr = m_revealed
+        ? m_accentPillBrush
+        : (m_hoveredSpecial == 3 ? m_rowHoverBrush : m_rowBrush);
+    HGDIOBJ oldBr = SelectObject(hdc, revBr);
+    RoundRect(hdc, m_revealRect.left, m_revealRect.top, m_revealRect.right, m_revealRect.bottom, Scale(18), Scale(18));
+    SelectObject(hdc, oldBr);
+
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, m_revealed ? kAccentFg : kTextPrimary);
+    RECT revLbl{ m_revealRect.left + Scale(14), m_revealRect.top, m_revealRect.right - Scale(60), m_revealRect.bottom };
+    DrawTextW(hdc, m_revealed ? L"Showing saved logins" : L"Hidden (tap to show)", -1, &revLbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    int swW = Scale(38);
+    int swH = Scale(22);
+    int swX = m_revealRect.right - Scale(12) - swW;
+    int swY = m_revealRect.top + ((m_revealRect.bottom - m_revealRect.top) - swH) / 2;
+    oldBr = SelectObject(hdc, m_revealed ? m_switchOnBrush : m_switchOffBrush);
+    RoundRect(hdc, swX, swY, swX + swW, swY + swH, swH, swH);
+    int inset = Scale(3);
+    int thumbSz = swH - inset * 2;
+    int tx = m_revealed ? (swX + swW - inset - thumbSz) : (swX + inset);
+    SelectObject(hdc, m_thumbBrush);
+    Ellipse(hdc, tx, swY + inset, tx + thumbSz, swY + inset + thumbSz);
+    SelectObject(hdc, oldBr);
+
+    int listTop = Scale(110);
+    int listBottom = h - Scale(58);
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, 0, listTop, w - 1, listBottom);
 
@@ -256,9 +294,15 @@ void PasswordPanel::Paint(HDC hdc) {
         RECT emptyRc{ Scale(18), listTop + Scale(24), w - Scale(18), listTop + Scale(120) };
         DrawTextW(
             hdc,
-            L"Your Windows DPAPI encrypted vault is empty.\n\nClick Import Passwords (CSV) below to bring in logins exported from Samsung Internet or Chrome.",
-            -1, &emptyRc, DT_CENTER | DT_WORDBREAK
+            L"No saved passwords yet.\n\nImport logins from a CSV file below to fill them automatically.",
+            -1, &emptyRc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
         );
+    } else if (!m_revealed) {
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT hidRc{ Scale(18), listTop + Scale(24), w - Scale(18), listTop + Scale(110) };
+        std::wstring msg = std::to_wstring(m_sortedCreds.size()) + L" saved login(s) hidden.\n\nToggle the switch above to reveal and fill.";
+        DrawTextW(hdc, msg.c_str(), -1, &hidRc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
     } else {
         for (size_t i = 0; i < m_sortedCreds.size() && i < m_itemRects.size(); ++i) {
             const RECT& r = m_itemRects[i];
@@ -268,21 +312,21 @@ void PasswordPanel::Paint(HDC hdc) {
             bool hov = (static_cast<int>(i) == m_hoveredRow);
             HBRUSH br = hov ? m_rowHoverBrush : (isMatch ? m_accentPillBrush : m_rowBrush);
             HGDIOBJ oldBr = SelectObject(hdc, br);
-            RoundRect(hdc, r.left, r.top, r.right, r.bottom, Scale(8), Scale(8));
+            RoundRect(hdc, r.left, r.top, r.right, r.bottom, Scale(14), Scale(14));
             SelectObject(hdc, oldBr);
 
             const auto& c = m_sortedCreds[i];
-            RECT r1{ r.left + Scale(10), r.top + Scale(6), r.right - Scale(54), r.top + Scale(26) };
+            RECT r1{ r.left + Scale(12), r.top + Scale(6), r.right - Scale(54), r.top + Scale(26) };
             SelectObject(hdc, m_titleFont);
             SetTextColor(hdc, kTextPrimary);
             DrawTextW(hdc, c.siteName.c_str(), -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-            RECT rTag{ r.right - Scale(52), r.top + Scale(6), r.right - Scale(8), r.top + Scale(26) };
+            RECT rTag{ r.right - Scale(52), r.top + Scale(6), r.right - Scale(10), r.top + Scale(26) };
             SelectObject(hdc, m_subFont);
             SetTextColor(hdc, isMatch ? kAccentFg : kTextMuted);
-            DrawTextW(hdc, isMatch ? L"Fill" : L"Copy", -1, &rTag, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, isMatch ? L"Fill" : L"Copy", -1, &rTag, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-            RECT r2{ r.left + Scale(10), r.top + Scale(27), r.right - Scale(10), r.bottom - Scale(5) };
+            RECT r2{ r.left + Scale(12), r.top + Scale(27), r.right - Scale(12), r.bottom - Scale(5) };
             SetTextColor(hdc, kTextMuted);
             std::wstring sub = c.username.empty() ? c.url : c.username;
             DrawTextW(hdc, sub.c_str(), -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -291,20 +335,18 @@ void PasswordPanel::Paint(HDC hdc) {
 
     RestoreDC(hdc, saved);
 
-    RECT footDiv{ Scale(14), h - Scale(54), w - Scale(14), h - Scale(53) };
-    FillRect(hdc, &footDiv, m_divBrush);
-
     HGDIOBJ oldBr = SelectObject(hdc, m_hoveredSpecial == 2 ? m_rowHoverBrush : m_accentPillBrush);
-    RoundRect(hdc, m_importRect.left, m_importRect.top, m_importRect.right, m_importRect.bottom, Scale(8), Scale(8));
+    RoundRect(hdc, m_importRect.left, m_importRect.top, m_importRect.right, m_importRect.bottom, Scale(16), Scale(16));
     SelectObject(hdc, oldBr);
 
     SelectObject(hdc, m_titleFont);
     SetTextColor(hdc, kAccentFg);
     RECT impCopy = m_importRect;
-    DrawTextW(hdc, L"Import Passwords (CSV)", -1, &impCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L"Import CSV", -1, &impCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
+    m_buf.End(screenDc, w, h);
 }
 
 LRESULT CALLBACK PasswordPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -324,6 +366,10 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     switch (msg) {
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) Hide();
+            return 0;
+
+        case WM_KILLFOCUS:
+            Hide();
             return 0;
 
         case WM_KEYDOWN:
@@ -349,11 +395,12 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             int newRow = -1;
             if (inRect(m_closeRect)) newSpec = 1;
             else if (inRect(m_importRect)) newSpec = 2;
-            else {
+            else if (inRect(m_revealRect)) newSpec = 3;
+            else if (m_revealed) {
                 RECT rc{};
                 GetClientRect(hwnd, &rc);
-                int listTop = Scale(56);
-                int listBottom = (rc.bottom - rc.top) - Scale(54);
+                int listTop = Scale(110);
+                int listBottom = (rc.bottom - rc.top) - Scale(58);
                 if (y >= listTop && y <= listBottom) {
                     for (size_t i = 0; i < m_itemRects.size(); ++i) {
                         if (inRect(m_itemRects[i])) {
@@ -389,14 +436,18 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
             if (inRect(m_closeRect)) {
                 Hide();
+            } else if (inRect(m_revealRect)) {
+                m_revealed = !m_revealed;
+                m_hoveredRow = -1;
+                InvalidateRect(hwnd, nullptr, FALSE);
             } else if (inRect(m_importRect)) {
                 Hide();
                 if (m_onImportCsv) m_onImportCsv();
-            } else {
+            } else if (m_revealed) {
                 RECT rc{};
                 GetClientRect(hwnd, &rc);
-                int listTop = Scale(56);
-                int listBottom = (rc.bottom - rc.top) - Scale(54);
+                int listTop = Scale(110);
+                int listBottom = (rc.bottom - rc.top) - Scale(58);
                 if (y >= listTop && y <= listBottom) {
                     for (size_t i = 0; i < m_itemRects.size() && i < m_sortedCreds.size(); ++i) {
                         if (inRect(m_itemRects[i])) {

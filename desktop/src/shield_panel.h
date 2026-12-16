@@ -4,6 +4,9 @@
 #include <functional>
 #include <string>
 
+#include "gdi_buffer.h"
+
+// Samsung One UI inspired Ad Blocking slideout with master pill toggle slider and grouped cards.
 class ShieldPanel {
 public:
     using ToggleSiteCallback = std::function<void()>;
@@ -18,10 +21,11 @@ public:
     void UpdateState(const std::wstring& host, bool paused, int blockedOnPage, int totalRules, bool updating);
     void Hide();
     bool IsVisible() const;
+    bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
     void Reposition(int railWidthPx);
 
 private:
-    enum class HitZone { None, Close, PowerBtn, UpdateBtn };
+    enum class HitZone { None, Close, MasterToggle, UpdateRow };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -29,6 +33,7 @@ private:
     void RebuildResources();
     void ComputeLayout();
     void Paint(HDC hdc);
+    void DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const;
     HitZone HitTest(int x, int y) const;
     int Scale(int px) const;
 
@@ -42,6 +47,7 @@ private:
     UINT m_resDpi = 0;
     int m_railWidth = 42;
     bool m_isHiding = false;
+    ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;
     HitZone m_hovered = HitZone::None;
 
@@ -52,21 +58,25 @@ private:
     bool m_updating = false;
 
     HFONT m_headerFont = nullptr;
-    HFONT m_hostFont = nullptr;
-    HFONT m_bigNumFont = nullptr;
+    HFONT m_masterFont = nullptr;
     HFONT m_titleFont = nullptr;
     HFONT m_subFont = nullptr;
-    HFONT m_powerIconFont = nullptr;
+    HFONT m_valFont = nullptr;
     HFONT m_smallIconFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
     HBRUSH m_cardBrush = nullptr;
     HBRUSH m_cardHoverBrush = nullptr;
+    HBRUSH m_masterOnBrush = nullptr;
+    HBRUSH m_masterOnHoverBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
-    HBRUSH m_accentBrush = nullptr;
-    HBRUSH m_accentHoverBrush = nullptr;
-    HBRUSH m_mutedBtnBrush = nullptr;
+    HBRUSH m_switchOnBrush = nullptr;
+    HBRUSH m_switchOffBrush = nullptr;
+    HBRUSH m_thumbBrush = nullptr;
+    GdiDoubleBuffer m_buf;
 
     RECT m_closeRect{};
-    RECT m_powerRect{};
-    RECT m_updateRect{};
+    RECT m_masterRect{};
+    RECT m_groupRect{};
+    RECT m_statsRowRect{};
+    RECT m_updateRowRect{};
 };

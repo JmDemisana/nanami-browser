@@ -4,6 +4,8 @@
 #include <functional>
 #include <string>
 
+#include "gdi_buffer.h"
+
 class CoreBridge;
 
 class SpotlightWindow {
@@ -18,6 +20,7 @@ public:
     void Show(const std::wstring& initialUrl);
     void Hide();
     bool IsVisible() const;
+    bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
     void Reposition();
 
 private:
@@ -53,8 +56,10 @@ private:
     HBRUSH m_pillBrush = nullptr;
     HPEN m_borderPen = nullptr;
     HPEN m_divPen = nullptr;
+    GdiDoubleBuffer m_buf;
 
     std::wstring m_previewLabel = L"Search Bing";
     int m_previewKind = 1;
     bool m_isHiding = false;
+    ULONGLONG m_lastHideTick = 0;
 };

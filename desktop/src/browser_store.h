@@ -18,19 +18,19 @@ struct SavedCredential {
     std::wstring password;
 };
 
-struct UserAgentPreset {
-    const wchar_t* name;
-    const wchar_t* uaString; // empty = default WebView2 user agent
-};
-
-int GetUserAgentPresetCount();
-const UserAgentPreset& GetUserAgentPreset(int index);
+int GetDevicePresetCount();
+const wchar_t* GetDevicePresetName(int index);
+int GetBrowserPresetCount();
+const wchar_t* GetBrowserPresetName(int index);
+std::wstring ComposeUserAgent(int deviceIndex, int browserIndex);
 
 std::wstring GetAppDataRoot();
 
 // Settings persistence
-int LoadUserAgentPresetIndex();
-void SaveUserAgentPresetIndex(int index);
+int LoadDevicePresetIndex();
+void SaveDevicePresetIndex(int index);
+int LoadBrowserPresetIndex();
+void SaveBrowserPresetIndex(int index);
 bool LoadLanSyncEnabled();
 void SaveLanSyncEnabled(bool enabled);
 
@@ -52,3 +52,6 @@ int ImportCredentialsFromCsv(const std::wstring& csvPath);
 int LoadCachedFiltersIntoCore(const CoreBridge& core);
 bool HasCachedFilterFiles();
 int DownloadAndReloadOfficialFilters(const CoreBridge& core);
+
+// Native CSP-proof sitewide translation (auto-detect -> English) via WinHTTP
+std::wstring TranslateTextToEnglish(const std::wstring& inputText);

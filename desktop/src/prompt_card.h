@@ -4,6 +4,8 @@
 #include <functional>
 #include <string>
 
+#include "gdi_buffer.h"
+
 // Compact lower-left floating prompt card for external app launches,
 // leave-page / unfinished-upload confirmations, JS dialogs, and permissions.
 class PromptCard {
@@ -59,6 +61,7 @@ private:
     HBRUSH m_secondaryBrush = nullptr;
     HBRUSH m_secondaryHoverBrush = nullptr;
     HPEN m_borderPen = nullptr;
+    GdiDoubleBuffer m_buf;
 
     RECT m_primaryRect{};
     RECT m_secondaryRect{};

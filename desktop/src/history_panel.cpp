@@ -6,14 +6,16 @@ namespace {
 
 constexpr wchar_t kHistoryPanelClass[] = L"NanamiHistoryDevicesSlideout";
 
-constexpr COLORREF kPanelBg = RGB(0x14, 0x15, 0x19);
-constexpr COLORREF kRowBg = RGB(0x1B, 0x1D, 0x24);
-constexpr COLORREF kRowHover = RGB(0x24, 0x28, 0x34);
-constexpr COLORREF kBorderCol = RGB(0x27, 0x2A, 0x36);
-constexpr COLORREF kAccentPill = RGB(0x1D, 0x2D, 0x47);
-constexpr COLORREF kAccentFg = RGB(0x4D, 0x9A, 0xFF);
-constexpr COLORREF kTextPrimary = RGB(0xF3, 0xF4, 0xF8);
-constexpr COLORREF kTextMuted = RGB(0x8E, 0x95, 0xA8);
+constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
+constexpr COLORREF kRowBg = RGB(0x19, 0x1B, 0x22);
+constexpr COLORREF kRowHover = RGB(0x22, 0x25, 0x2F);
+constexpr COLORREF kBorderCol = RGB(0x26, 0x29, 0x34);
+constexpr COLORREF kAccentPill = RGB(0x18, 0x27, 0x42);
+constexpr COLORREF kAccentFg = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kSwitchOff = RGB(0x4A, 0x4E, 0x5C);
+constexpr COLORREF kThumbWhite = RGB(0xFA, 0xFB, 0xFF);
+constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
+constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
 
 HFONT CreateHistoryFluentFont(int px) {
     HFONT f = CreateFontW(
@@ -55,6 +57,9 @@ HistoryPanel::~HistoryPanel() {
     if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
     if (m_accentPillBrush) DeleteObject(m_accentPillBrush);
+    if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
+    if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
+    if (m_thumbBrush) DeleteObject(m_thumbBrush);
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
@@ -76,8 +81,11 @@ void HistoryPanel::RebuildResources() {
     if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
     if (m_accentPillBrush) DeleteObject(m_accentPillBrush);
+    if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
+    if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
+    if (m_thumbBrush) DeleteObject(m_thumbBrush);
 
-    m_headerFont = CreateFontW(-Scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_headerFont = CreateFontW(-Scale(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_tabFont = CreateFontW(-Scale(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_titleFont = CreateFontW(-Scale(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
@@ -88,6 +96,9 @@ void HistoryPanel::RebuildResources() {
     m_rowHoverBrush = CreateSolidBrush(kRowHover);
     m_divBrush = CreateSolidBrush(kBorderCol);
     m_accentPillBrush = CreateSolidBrush(kAccentPill);
+    m_switchOnBrush = CreateSolidBrush(kAccentFg);
+    m_switchOffBrush = CreateSolidBrush(kSwitchOff);
+    m_thumbBrush = CreateSolidBrush(kThumbWhite);
 }
 
 bool HistoryPanel::Create(HINSTANCE hInstance, HWND owner) {
@@ -201,6 +212,7 @@ void HistoryPanel::RefreshData(const std::vector<HistoryEntry>& history, const s
 void HistoryPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
+    m_lastHideTick = GetTickCount64();
     ShowWindow(m_hwnd, SW_HIDE);
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
@@ -210,59 +222,56 @@ bool HistoryPanel::IsVisible() const {
     return m_hwnd && IsWindowVisible(m_hwnd);
 }
 
-void HistoryPanel::Paint(HDC hdc) {
+void HistoryPanel::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
+    HDC hdc = m_buf.Begin(screenDc, w, h);
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
     RECT rightBorder{ w - 1, 0, w, h };
     FillRect(hdc, &rightBorder, m_divBrush);
 
-    RECT hdrDiv{ 0, Scale(48), w - 1, Scale(49) };
-    FillRect(hdc, &hdrDiv, m_divBrush);
-
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
     HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
 
-    // Header title
+    // Header title (DT_NOPREFIX prevents '&' turning into '_')
     SetTextColor(hdc, kTextPrimary);
-    RECT titleRc{ Scale(16), Scale(10), w - Scale(52), Scale(42) };
-    DrawTextW(hdc, L"History & Devices", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"History & Devices", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     // Close button
     if (m_hoveredSpecial == 1) {
         HGDIOBJ oldBr = SelectObject(hdc, m_rowHoverBrush);
-        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(7), Scale(7));
+        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(14), Scale(14));
         SelectObject(hdc, oldBr);
     }
     SelectObject(hdc, m_smallIconFont);
     SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // Segmented tabs: History | Devices (LAN)
+    // One UI pill tabs: History | Devices
     auto drawTab = [&](const RECT& tr, const wchar_t* label, bool active, bool hov) {
         HBRUSH br = active ? m_accentPillBrush : (hov ? m_rowHoverBrush : m_rowBrush);
         HGDIOBJ oldBr = SelectObject(hdc, br);
-        RoundRect(hdc, tr.left, tr.top, tr.right, tr.bottom, Scale(8), Scale(8));
+        RoundRect(hdc, tr.left, tr.top, tr.right, tr.bottom, Scale(14), Scale(14));
         SelectObject(hdc, oldBr);
         SelectObject(hdc, m_tabFont);
         SetTextColor(hdc, active ? kAccentFg : kTextMuted);
         RECT copy = tr;
-        DrawTextW(hdc, label, -1, &copy, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, label, -1, &copy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     };
     drawTab(m_tab0Rect, L"History", m_activeTab == 0, m_hoveredSpecial == 2);
     std::wstring devLabel = L"Devices (" + std::to_wstring(m_peers.size()) + L")";
     drawTab(m_tab1Rect, devLabel.c_str(), m_activeTab == 1, m_hoveredSpecial == 3);
 
-    // Clipped list area
     int listTop = Scale(96);
-    int listBottom = h - Scale(54);
+    int listBottom = h - Scale(58);
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, 0, listTop, w - 1, listBottom);
 
@@ -270,13 +279,13 @@ void HistoryPanel::Paint(HDC hdc) {
     if (count == 0) {
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, kTextMuted);
-        RECT emptyRc{ Scale(20), listTop + Scale(28), w - Scale(20), listTop + Scale(90) };
+        RECT emptyRc{ Scale(20), listTop + Scale(28), w - Scale(20), listTop + Scale(96) };
         const wchar_t* msg = (m_activeTab == 0)
-            ? L"No history yet.\nVisited sites appear here."
+            ? L"No history yet.\nSites you visit will appear here."
             : (m_lanSyncEnabled
-                ? L"Listening on local Wi-Fi...\nOther Nanami Browser devices on this network will appear here."
-                : L"Local Wi-Fi device sync is paused.");
-        DrawTextW(hdc, msg, -1, &emptyRc, DT_CENTER | DT_WORDBREAK);
+                ? L"Looking for nearby devices on Wi-Fi...\nOther devices with Nanami Browser open will show up here."
+                : L"Nearby device sync is turned off.");
+        DrawTextW(hdc, msg, -1, &emptyRc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
     } else {
         for (size_t i = 0; i < count && i < m_itemRects.size(); ++i) {
             const RECT& r = m_itemRects[i];
@@ -284,7 +293,7 @@ void HistoryPanel::Paint(HDC hdc) {
 
             bool hov = (static_cast<int>(i) == m_hoveredRow);
             HGDIOBJ oldBr = SelectObject(hdc, hov ? m_rowHoverBrush : m_rowBrush);
-            RoundRect(hdc, r.left, r.top, r.right, r.bottom, Scale(8), Scale(8));
+            RoundRect(hdc, r.left, r.top, r.right, r.bottom, Scale(14), Scale(14));
             SelectObject(hdc, oldBr);
 
             std::wstring line1, line2, rightTag;
@@ -294,21 +303,21 @@ void HistoryPanel::Paint(HDC hdc) {
                 rightTag = m_history[i].timeLabel;
             } else {
                 line1 = m_peers[i].title;
-                line2 = m_peers[i].deviceName + L" (" + m_peers[i].platform + L")  |  " + m_peers[i].url;
-                rightTag = L"LAN";
+                line2 = m_peers[i].deviceName + L"  |  " + m_peers[i].url;
+                rightTag = m_peers[i].platform;
             }
 
-            RECT r1{ r.left + Scale(10), r.top + Scale(6), r.right - Scale(46), r.top + Scale(25) };
+            RECT r1{ r.left + Scale(12), r.top + Scale(6), r.right - Scale(74), r.top + Scale(25) };
             SelectObject(hdc, m_titleFont);
             SetTextColor(hdc, kTextPrimary);
             DrawTextW(hdc, line1.c_str(), -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-            RECT rTag{ r.right - Scale(44), r.top + Scale(6), r.right - Scale(8), r.top + Scale(25) };
+            RECT rTag{ r.right - Scale(72), r.top + Scale(6), r.right - Scale(10), r.top + Scale(25) };
             SelectObject(hdc, m_subFont);
             SetTextColor(hdc, m_activeTab == 1 ? kAccentFg : kTextMuted);
-            DrawTextW(hdc, rightTag.c_str(), -1, &rTag, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, rightTag.c_str(), -1, &rTag, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-            RECT r2{ r.left + Scale(10), r.top + Scale(26), r.right - Scale(10), r.bottom - Scale(5) };
+            RECT r2{ r.left + Scale(12), r.top + Scale(26), r.right - Scale(12), r.bottom - Scale(5) };
             SetTextColor(hdc, kTextMuted);
             DrawTextW(hdc, line2.c_str(), -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
@@ -316,27 +325,42 @@ void HistoryPanel::Paint(HDC hdc) {
 
     RestoreDC(hdc, saved);
 
-    // Bottom action button (Clear History on History tab, LAN Sync toggle on Devices tab)
-    RECT footDiv{ Scale(14), h - Scale(54), w - Scale(14), h - Scale(53) };
-    FillRect(hdc, &footDiv, m_divBrush);
-
+    // Bottom One UI action pill (Clear history OR Sync nearby devices toggle slider)
     HBRUSH actBr = (m_activeTab == 1 && m_lanSyncEnabled)
         ? m_accentPillBrush
         : (m_hoveredSpecial == 4 ? m_rowHoverBrush : m_rowBrush);
     HGDIOBJ oldBr = SelectObject(hdc, actBr);
-    RoundRect(hdc, m_actionBtnRect.left, m_actionBtnRect.top, m_actionBtnRect.right, m_actionBtnRect.bottom, Scale(8), Scale(8));
+    RoundRect(hdc, m_actionBtnRect.left, m_actionBtnRect.top, m_actionBtnRect.right, m_actionBtnRect.bottom, Scale(16), Scale(16));
     SelectObject(hdc, oldBr);
 
-    SelectObject(hdc, m_tabFont);
-    SetTextColor(hdc, (m_activeTab == 1 && m_lanSyncEnabled) ? kAccentFg : kTextPrimary);
-    const wchar_t* actText = (m_activeTab == 0)
-        ? L"Clear History"
-        : (m_lanSyncEnabled ? L"Local Wi-Fi Sync: ON" : L"Local Wi-Fi Sync: OFF");
-    RECT actCopy = m_actionBtnRect;
-    DrawTextW(hdc, actText, -1, &actCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (m_activeTab == 0) {
+        SelectObject(hdc, m_tabFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT actCopy = m_actionBtnRect;
+        DrawTextW(hdc, L"Clear history", -1, &actCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    } else {
+        SelectObject(hdc, m_tabFont);
+        SetTextColor(hdc, m_lanSyncEnabled ? kAccentFg : kTextPrimary);
+        RECT lblRc{ m_actionBtnRect.left + Scale(14), m_actionBtnRect.top, m_actionBtnRect.right - Scale(60), m_actionBtnRect.bottom };
+        DrawTextW(hdc, L"Sync nearby devices", -1, &lblRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        int swW = Scale(38);
+        int swH = Scale(22);
+        int swX = m_actionBtnRect.right - Scale(12) - swW;
+        int swY = m_actionBtnRect.top + ((m_actionBtnRect.bottom - m_actionBtnRect.top) - swH) / 2;
+        oldBr = SelectObject(hdc, m_lanSyncEnabled ? m_switchOnBrush : m_switchOffBrush);
+        RoundRect(hdc, swX, swY, swX + swW, swY + swH, swH, swH);
+        int inset = Scale(3);
+        int thumbSz = swH - inset * 2;
+        int tx = m_lanSyncEnabled ? (swX + swW - inset - thumbSz) : (swX + inset);
+        SelectObject(hdc, m_thumbBrush);
+        Ellipse(hdc, tx, swY + inset, tx + thumbSz, swY + inset + thumbSz);
+        SelectObject(hdc, oldBr);
+    }
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
+    m_buf.End(screenDc, w, h);
 }
 
 LRESULT CALLBACK HistoryPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -356,6 +380,10 @@ LRESULT HistoryPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     switch (msg) {
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) Hide();
+            return 0;
+
+        case WM_KILLFOCUS:
+            Hide();
             return 0;
 
         case WM_KEYDOWN:

@@ -202,13 +202,14 @@ bool PromptCard::IsVisible() const {
     return m_hwnd && IsWindowVisible(m_hwnd);
 }
 
-void PromptCard::Paint(HDC hdc) {
+void PromptCard::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
+    HDC hdc = m_buf.Begin(screenDc, w, h);
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
@@ -237,18 +238,19 @@ void PromptCard::Paint(HDC hdc) {
         RoundRect(hdc, m_secondaryRect.left, m_secondaryRect.top, m_secondaryRect.right, m_secondaryRect.bottom, Scale(7), Scale(7));
         SetTextColor(hdc, kTextPrimary);
         RECT secCopy = m_secondaryRect;
-        DrawTextW(hdc, m_secondaryLabel.c_str(), -1, &secCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, m_secondaryLabel.c_str(), -1, &secCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
 
     SelectObject(hdc, m_hoveredBtn == 1 ? m_primaryHoverBrush : m_primaryBrush);
     RoundRect(hdc, m_primaryRect.left, m_primaryRect.top, m_primaryRect.right, m_primaryRect.bottom, Scale(7), Scale(7));
     SetTextColor(hdc, kTextPrimary);
     RECT priCopy = m_primaryRect;
-    DrawTextW(hdc, m_primaryLabel.c_str(), -1, &priCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, m_primaryLabel.c_str(), -1, &priCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldBr);
     SelectObject(hdc, oldPen);
+    m_buf.End(screenDc, w, h);
 }
 
 LRESULT CALLBACK PromptCard::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

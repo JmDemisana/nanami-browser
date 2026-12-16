@@ -7,16 +7,18 @@ namespace {
 
 constexpr wchar_t kShieldPanelClass[] = L"NanamiShieldSlideout";
 
-constexpr COLORREF kPanelBg = RGB(0x14, 0x15, 0x19);
-constexpr COLORREF kCardBg = RGB(0x1B, 0x1D, 0x24);
-constexpr COLORREF kCardHover = RGB(0x24, 0x28, 0x34);
-constexpr COLORREF kBorderCol = RGB(0x27, 0x2A, 0x36);
-constexpr COLORREF kAccentBg = RGB(0x1D, 0x37, 0x62);
-constexpr COLORREF kAccentHover = RGB(0x25, 0x47, 0x7E);
-constexpr COLORREF kAccentFg = RGB(0x4D, 0x9A, 0xFF);
-constexpr COLORREF kMutedBtn = RGB(0x26, 0x29, 0x33);
-constexpr COLORREF kTextPrimary = RGB(0xF3, 0xF4, 0xF8);
-constexpr COLORREF kTextMuted = RGB(0x8E, 0x95, 0xA8);
+// Samsung One UI Dark palette
+constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
+constexpr COLORREF kCardBg = RGB(0x19, 0x1B, 0x22);
+constexpr COLORREF kCardHover = RGB(0x22, 0x25, 0x2F);
+constexpr COLORREF kMasterOnBg = RGB(0x18, 0x27, 0x42);
+constexpr COLORREF kMasterOnHover = RGB(0x1E, 0x31, 0x52);
+constexpr COLORREF kDividerCol = RGB(0x26, 0x29, 0x34);
+constexpr COLORREF kOneUiBlue = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kSwitchOffTrack = RGB(0x4A, 0x4E, 0x5C);
+constexpr COLORREF kThumbWhite = RGB(0xFA, 0xFB, 0xFF);
+constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
+constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
 
 HFONT CreateShieldFluentFont(int px) {
     HFONT f = CreateFontW(
@@ -41,19 +43,20 @@ ShieldPanel::ShieldPanel(ToggleSiteCallback onToggle, UpdateListsCallback onUpda
 
 ShieldPanel::~ShieldPanel() {
     if (m_headerFont) DeleteObject(m_headerFont);
-    if (m_hostFont) DeleteObject(m_hostFont);
-    if (m_bigNumFont) DeleteObject(m_bigNumFont);
+    if (m_masterFont) DeleteObject(m_masterFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
-    if (m_powerIconFont) DeleteObject(m_powerIconFont);
+    if (m_valFont) DeleteObject(m_valFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_cardHoverBrush) DeleteObject(m_cardHoverBrush);
+    if (m_masterOnBrush) DeleteObject(m_masterOnBrush);
+    if (m_masterOnHoverBrush) DeleteObject(m_masterOnHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
-    if (m_accentBrush) DeleteObject(m_accentBrush);
-    if (m_accentHoverBrush) DeleteObject(m_accentHoverBrush);
-    if (m_mutedBtnBrush) DeleteObject(m_mutedBtnBrush);
+    if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
+    if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
+    if (m_thumbBrush) DeleteObject(m_thumbBrush);
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
@@ -66,35 +69,37 @@ void ShieldPanel::RebuildResources() {
     m_resDpi = m_dpi;
 
     if (m_headerFont) DeleteObject(m_headerFont);
-    if (m_hostFont) DeleteObject(m_hostFont);
-    if (m_bigNumFont) DeleteObject(m_bigNumFont);
+    if (m_masterFont) DeleteObject(m_masterFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
-    if (m_powerIconFont) DeleteObject(m_powerIconFont);
+    if (m_valFont) DeleteObject(m_valFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_cardHoverBrush) DeleteObject(m_cardHoverBrush);
+    if (m_masterOnBrush) DeleteObject(m_masterOnBrush);
+    if (m_masterOnHoverBrush) DeleteObject(m_masterOnHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
-    if (m_accentBrush) DeleteObject(m_accentBrush);
-    if (m_accentHoverBrush) DeleteObject(m_accentHoverBrush);
-    if (m_mutedBtnBrush) DeleteObject(m_mutedBtnBrush);
+    if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
+    if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
+    if (m_thumbBrush) DeleteObject(m_thumbBrush);
 
-    m_headerFont = CreateFontW(-Scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    m_hostFont = CreateFontW(-Scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    m_bigNumFont = CreateFontW(-Scale(28), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_headerFont = CreateFontW(-Scale(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_masterFont = CreateFontW(-Scale(15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_titleFont = CreateFontW(-Scale(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    m_powerIconFont = CreateShieldFluentFont(Scale(34));
+    m_valFont = CreateFontW(-Scale(14), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_smallIconFont = CreateShieldFluentFont(Scale(11));
 
     m_bgBrush = CreateSolidBrush(kPanelBg);
     m_cardBrush = CreateSolidBrush(kCardBg);
     m_cardHoverBrush = CreateSolidBrush(kCardHover);
-    m_divBrush = CreateSolidBrush(kBorderCol);
-    m_accentBrush = CreateSolidBrush(kAccentBg);
-    m_accentHoverBrush = CreateSolidBrush(kAccentHover);
-    m_mutedBtnBrush = CreateSolidBrush(kMutedBtn);
+    m_masterOnBrush = CreateSolidBrush(kMasterOnBg);
+    m_masterOnHoverBrush = CreateSolidBrush(kMasterOnHover);
+    m_divBrush = CreateSolidBrush(kDividerCol);
+    m_switchOnBrush = CreateSolidBrush(kOneUiBlue);
+    m_switchOffBrush = CreateSolidBrush(kSwitchOffTrack);
+    m_thumbBrush = CreateSolidBrush(kThumbWhite);
 }
 
 bool ShieldPanel::Create(HINSTANCE hInstance, HWND owner) {
@@ -116,7 +121,7 @@ bool ShieldPanel::Create(HINSTANCE hInstance, HWND owner) {
         kShieldPanelClass,
         L"",
         WS_POPUP | WS_CLIPCHILDREN,
-        0, 0, Scale(286), Scale(480),
+        0, 0, Scale(292), Scale(480),
         owner, nullptr, hInstance, this
     );
     if (!m_hwnd) return false;
@@ -136,7 +141,7 @@ void ShieldPanel::Reposition(int railWidthPx) {
     POINT topLeft{ railWidthPx + 1, 0 };
     ClientToScreen(m_owner, &topLeft);
 
-    int panelW = (std::min)(Scale(286), (std::max)(Scale(220), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
+    int panelW = (std::min)(Scale(296), (std::max)(Scale(226), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
     int panelH = (std::max)(Scale(260), static_cast<int>(client.bottom - client.top));
 
     SetWindowPos(m_hwnd, HWND_TOP, topLeft.x, topLeft.y, panelW, panelH, SWP_NOACTIVATE);
@@ -152,12 +157,29 @@ void ShieldPanel::ComputeLayout() {
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
 
-    int pwrSz = Scale(88);
-    int pwrX = (w - pwrSz) / 2;
-    int pwrY = Scale(78);
-    m_powerRect = { pwrX, pwrY, pwrX + pwrSz, pwrY + pwrSz };
+    // Top Samsung One UI Master Toggle Pill
+    m_masterRect = { pad, Scale(60), w - pad, Scale(114) };
 
-    m_updateRect = { pad, Scale(292), w - pad, Scale(342) };
+    // Grouped One UI Rounded Card (2 rows)
+    int groupTop = Scale(132);
+    int rowH = Scale(56);
+    m_statsRowRect = { pad, groupTop, w - pad, groupTop + rowH };
+    m_updateRowRect = { pad, groupTop + rowH, w - pad, groupTop + rowH * 2 };
+    m_groupRect = { pad, groupTop, w - pad, groupTop + rowH * 2 };
+}
+
+void ShieldPanel::DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const {
+    int h = trackRc.bottom - trackRc.top;
+    HGDIOBJ oldBr = SelectObject(hdc, isOn ? m_switchOnBrush : m_switchOffBrush);
+    RoundRect(hdc, trackRc.left, trackRc.top, trackRc.right, trackRc.bottom, h, h);
+
+    int inset = Scale(3);
+    int thumbSz = h - inset * 2;
+    int thumbX = isOn ? (trackRc.right - inset - thumbSz) : (trackRc.left + inset);
+    int thumbY = trackRc.top + inset;
+    SelectObject(hdc, m_thumbBrush);
+    Ellipse(hdc, thumbX, thumbY, thumbX + thumbSz, thumbY + thumbSz);
+    SelectObject(hdc, oldBr);
 }
 
 void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, int blockedOnPage, int totalRules, bool updating) {
@@ -195,6 +217,7 @@ void ShieldPanel::UpdateState(const std::wstring& host, bool paused, int blocked
 void ShieldPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
+    m_lastHideTick = GetTickCount64();
     ShowWindow(m_hwnd, SW_HIDE);
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
@@ -207,26 +230,24 @@ bool ShieldPanel::IsVisible() const {
 ShieldPanel::HitZone ShieldPanel::HitTest(int x, int y) const {
     auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
     if (inRect(m_closeRect)) return HitZone::Close;
-    if (inRect(m_powerRect)) return HitZone::PowerBtn;
-    if (inRect(m_updateRect)) return HitZone::UpdateBtn;
+    if (inRect(m_masterRect)) return HitZone::MasterToggle;
+    if (inRect(m_updateRowRect)) return HitZone::UpdateRow;
     return HitZone::None;
 }
 
-void ShieldPanel::Paint(HDC hdc) {
+void ShieldPanel::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
+    HDC hdc = m_buf.Begin(screenDc, w, h);
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
     RECT rightBorder{ w - 1, 0, w, h };
     FillRect(hdc, &rightBorder, m_divBrush);
-
-    RECT hdrDiv{ 0, Scale(48), w - 1, Scale(49) };
-    FillRect(hdc, &hdrDiv, m_divBrush);
 
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -234,85 +255,100 @@ void ShieldPanel::Paint(HDC hdc) {
 
     // Header
     SetTextColor(hdc, kTextPrimary);
-    RECT titleRc{ Scale(16), Scale(10), w - Scale(52), Scale(42) };
-    DrawTextW(hdc, L"Ad Blocking", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Ad Blocking", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (m_hovered == HitZone::Close) {
         HGDIOBJ oldBr = SelectObject(hdc, m_cardHoverBrush);
-        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(7), Scale(7));
+        RoundRect(hdc, m_closeRect.left, m_closeRect.top, m_closeRect.right, m_closeRect.bottom, Scale(14), Scale(14));
         SelectObject(hdc, oldBr);
     }
     SelectObject(hdc, m_smallIconFont);
     SetTextColor(hdc, m_hovered == HitZone::Close ? kTextPrimary : kTextMuted);
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // Big uBO-style circular Power Button
-    HBRUSH pwrBrush = m_paused
-        ? (m_hovered == HitZone::PowerBtn ? m_cardHoverBrush : m_mutedBtnBrush)
-        : (m_hovered == HitZone::PowerBtn ? m_accentHoverBrush : m_accentBrush);
-    HGDIOBJ oldBr = SelectObject(hdc, pwrBrush);
-    Ellipse(hdc, m_powerRect.left, m_powerRect.top, m_powerRect.right, m_powerRect.bottom);
+    // Samsung One UI Master Toggle Pill Bar
+    bool isOn = !m_paused;
+    HBRUSH masterBr = isOn
+        ? (m_hovered == HitZone::MasterToggle ? m_masterOnHoverBrush : m_masterOnBrush)
+        : (m_hovered == HitZone::MasterToggle ? m_cardHoverBrush : m_cardBrush);
+    HGDIOBJ oldBr = SelectObject(hdc, masterBr);
+    RoundRect(hdc, m_masterRect.left, m_masterRect.top, m_masterRect.right, m_masterRect.bottom, Scale(22), Scale(22));
     SelectObject(hdc, oldBr);
 
-    SelectObject(hdc, m_powerIconFont);
-    SetTextColor(hdc, m_paused ? kTextMuted : kAccentFg);
-    RECT pwrGlyphRc = m_powerRect;
-    DrawTextW(hdc, L"\uE7E8", 1, &pwrGlyphRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    std::wstring masterLabel = isOn ? L"On" : L"Off";
+    std::wstring masterSub = m_host.empty()
+        ? L"Block ads and trackers"
+        : (isOn ? L"Active on " + m_host : L"Paused on " + m_host);
 
-    // Site status under power button
-    std::wstring hostText = m_host.empty() ? L"No active site" : m_host;
-    std::wstring stateText = m_host.empty()
-        ? L"Protection ready"
-        : (m_paused ? L"Paused on " + hostText : L"Active on " + hostText);
-    SelectObject(hdc, m_hostFont);
-    SetTextColor(hdc, m_paused ? kTextMuted : kTextPrimary);
-    RECT stateRc{ Scale(14), m_powerRect.bottom + Scale(10), w - Scale(14), m_powerRect.bottom + Scale(30) };
-    DrawTextW(hdc, stateText.c_str(), -1, &stateRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(hdc, m_masterFont);
+    SetTextColor(hdc, isOn ? kOneUiBlue : kTextPrimary);
+    RECT mTitleRc{ m_masterRect.left + Scale(18), m_masterRect.top + Scale(8), m_masterRect.right - Scale(68), m_masterRect.top + Scale(30) };
+    DrawTextW(hdc, masterLabel.c_str(), -1, &mTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    // Blocked Counter Card
-    RECT statsRc{ Scale(14), Scale(210), w - Scale(14), Scale(278) };
-    oldBr = SelectObject(hdc, m_cardBrush);
-    RoundRect(hdc, statsRc.left, statsRc.top, statsRc.right, statsRc.bottom, Scale(10), Scale(10));
-    SelectObject(hdc, oldBr);
-
-    std::wstring countStr = std::to_wstring(m_blockedOnPage);
-    SelectObject(hdc, m_bigNumFont);
-    SetTextColor(hdc, m_paused ? kTextMuted : kAccentFg);
-    RECT numRc{ statsRc.left, statsRc.top + Scale(6), statsRc.right, statsRc.top + Scale(40) };
-    DrawTextW(hdc, countStr.c_str(), -1, &numRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    std::wstring subStats = L"blocked on this page  |  " + std::to_wstring(m_totalRules) + L" rules";
     SelectObject(hdc, m_subFont);
     SetTextColor(hdc, kTextMuted);
-    RECT subStatsRc{ statsRc.left + Scale(8), statsRc.top + Scale(42), statsRc.right - Scale(8), statsRc.bottom - Scale(6) };
-    DrawTextW(hdc, subStats.c_str(), -1, &subStatsRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    RECT mSubRc{ m_masterRect.left + Scale(18), m_masterRect.top + Scale(30), m_masterRect.right - Scale(68), m_masterRect.bottom - Scale(7) };
+    DrawTextW(hdc, masterSub.c_str(), -1, &mSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    // Update Filter Lists button
-    oldBr = SelectObject(hdc, m_hovered == HitZone::UpdateBtn ? m_cardHoverBrush : m_cardBrush);
-    RoundRect(hdc, m_updateRect.left, m_updateRect.top, m_updateRect.right, m_updateRect.bottom, Scale(10), Scale(10));
+    int swW = Scale(42);
+    int swH = Scale(24);
+    int swX = m_masterRect.right - Scale(16) - swW;
+    int swY = m_masterRect.top + ((m_masterRect.bottom - m_masterRect.top) - swH) / 2;
+    DrawOneUiSwitch(hdc, { swX, swY, swX + swW, swY + swH }, isOn);
+
+    // Grouped Samsung One UI Rounded Card
+    oldBr = SelectObject(hdc, m_cardBrush);
+    RoundRect(hdc, m_groupRect.left, m_groupRect.top, m_groupRect.right, m_groupRect.bottom, Scale(18), Scale(18));
     SelectObject(hdc, oldBr);
 
+    if (m_hovered == HitZone::UpdateRow) {
+        oldBr = SelectObject(hdc, m_cardHoverBrush);
+        RoundRect(hdc, m_updateRowRect.left, m_updateRowRect.top, m_updateRowRect.right, m_updateRowRect.bottom, Scale(18), Scale(18));
+        RECT topFill{ m_updateRowRect.left, m_updateRowRect.top, m_updateRowRect.right, m_updateRowRect.top + Scale(10) };
+        FillRect(hdc, &topFill, m_cardHoverBrush);
+        SelectObject(hdc, oldBr);
+    }
+
+    // Row 1: Blocked on this page
     SelectObject(hdc, m_titleFont);
     SetTextColor(hdc, kTextPrimary);
-    RECT upTitleRc{ m_updateRect.left + Scale(14), m_updateRect.top + Scale(7), m_updateRect.right - Scale(14), m_updateRect.top + Scale(26) };
-    DrawTextW(hdc, m_updating ? L"Updating Filter Lists..." : L"Update Filter Lists", -1, &upTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT r1Title{ m_statsRowRect.left + Scale(16), m_statsRowRect.top + Scale(10), m_statsRowRect.right - Scale(56), m_statsRowRect.top + Scale(30) };
+    DrawTextW(hdc, L"Blocked on this page", -1, &r1Title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     SelectObject(hdc, m_subFont);
     SetTextColor(hdc, kTextMuted);
-    RECT upSubRc{ m_updateRect.left + Scale(14), m_updateRect.top + Scale(26), m_updateRect.right - Scale(14), m_updateRect.bottom - Scale(6) };
-    DrawTextW(hdc, L"uBlock, EasyList, EasyPrivacy, Peter Lowe", -1, &upSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    RECT r1Sub{ m_statsRowRect.left + Scale(16), m_statsRowRect.top + Scale(30), m_statsRowRect.right - Scale(56), m_statsRowRect.bottom - Scale(8) };
+    DrawTextW(hdc, isOn ? L"Ads and trackers blocked" : L"Paused for this site", -1, &r1Sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    // Footer
-    RECT footerDiv{ Scale(14), h - Scale(46), w - Scale(14), h - Scale(45) };
-    FillRect(hdc, &footerDiv, m_divBrush);
+    std::wstring blockedStr = std::to_wstring(m_blockedOnPage);
+    SelectObject(hdc, m_valFont);
+    SetTextColor(hdc, isOn ? kOneUiBlue : kTextMuted);
+    RECT r1Val{ m_statsRowRect.right - Scale(56), m_statsRowRect.top, m_statsRowRect.right - Scale(16), m_statsRowRect.bottom };
+    DrawTextW(hdc, blockedStr.c_str(), -1, &r1Val, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    RECT footerRc{ Scale(16), h - Scale(40), w - Scale(16), h - Scale(12) };
+    RECT insetDiv{ m_groupRect.left + Scale(16), m_updateRowRect.top, m_groupRect.right - Scale(16), m_updateRowRect.top + 1 };
+    FillRect(hdc, &insetDiv, m_divBrush);
+
+    // Row 2: Update filters
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT r2Title{ m_updateRowRect.left + Scale(16), m_updateRowRect.top + Scale(10), m_updateRowRect.right - Scale(34), m_updateRowRect.top + Scale(30) };
+    DrawTextW(hdc, m_updating ? L"Updating filters..." : L"Update filters", -1, &r2Title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
     SelectObject(hdc, m_subFont);
     SetTextColor(hdc, kTextMuted);
-    DrawTextW(hdc, L"Native Nanami Filter Engine (Rust)", -1, &footerRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT r2Sub{ m_updateRowRect.left + Scale(16), m_updateRowRect.top + Scale(30), m_updateRowRect.right - Scale(34), m_updateRowRect.bottom - Scale(8) };
+    DrawTextW(hdc, L"Check for the latest block lists", -1, &r2Sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    RECT chevRc{ m_updateRowRect.right - Scale(28), m_updateRowRect.top, m_updateRowRect.right - Scale(10), m_updateRowRect.bottom };
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, kTextMuted);
+    DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
+    m_buf.End(screenDc, w, h);
 }
 
 LRESULT CALLBACK ShieldPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -332,6 +368,10 @@ LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     switch (msg) {
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) Hide();
+            return 0;
+
+        case WM_KILLFOCUS:
+            Hide();
             return 0;
 
         case WM_KEYDOWN:
@@ -371,9 +411,9 @@ LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             HitZone hit = HitTest(x, y);
             if (hit == HitZone::Close) {
                 Hide();
-            } else if (hit == HitZone::PowerBtn && !m_host.empty()) {
+            } else if (hit == HitZone::MasterToggle && !m_host.empty()) {
                 if (m_onToggle) m_onToggle();
-            } else if (hit == HitZone::UpdateBtn && !m_updating) {
+            } else if (hit == HitZone::UpdateRow && !m_updating) {
                 if (m_onUpdate) m_onUpdate();
             }
             return 0;

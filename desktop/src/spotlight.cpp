@@ -218,6 +218,7 @@ void SpotlightWindow::Show(const std::wstring& initialUrl) {
 void SpotlightWindow::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
+    m_lastHideTick = GetTickCount64();
     ShowWindow(m_hwnd, SW_HIDE);
     if (m_onDismiss) {
         m_onDismiss();
@@ -253,22 +254,20 @@ void SpotlightWindow::UpdatePreview() {
     InvalidateRect(m_hwnd, &strip, FALSE);
 }
 
-void SpotlightWindow::Paint(HDC hdc) {
+void SpotlightWindow::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
-    // Ultra-fast pure GDI paint (zero per-frame heap/bitmap allocations)
+    HDC hdc = m_buf.Begin(screenDc, w, h);
     FillRect(hdc, &rc, m_bgBrush);
 
-    // Subtle 1px accent frame
     HGDIOBJ oldPen = SelectObject(hdc, m_borderPen);
     HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     Rectangle(hdc, 0, 0, w, h);
 
-    // Divider line
     int divY = Scale(52);
     SelectObject(hdc, m_divPen);
     MoveToEx(hdc, Scale(14), divY, nullptr);
@@ -276,13 +275,11 @@ void SpotlightWindow::Paint(HDC hdc) {
 
     SetBkMode(hdc, TRANSPARENT);
 
-    // Fluent globe icon glyph on left
     HGDIOBJ oldFont = SelectObject(hdc, m_iconFont);
     SetTextColor(hdc, kAccent);
     RECT iconRc{ Scale(14), Scale(12), Scale(40), Scale(42) };
     DrawTextW(hdc, L"\uE774", 1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // Action badge pill
     const wchar_t* badgeText = L"GO";
     if (m_previewKind == static_cast<int>(NavKind::Search)) badgeText = L"SEARCH";
     else if (m_previewKind == static_cast<int>(NavKind::Bang)) badgeText = L"BANG";
@@ -295,15 +292,13 @@ void SpotlightWindow::Paint(HDC hdc) {
 
     SelectObject(hdc, m_badgeFont);
     SetTextColor(hdc, kAccent);
-    DrawTextW(hdc, badgeText, -1, &pillRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, badgeText, -1, &pillRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    // Preview text
     RECT labelRc{ Scale(76), Scale(60), (std::max)(Scale(120), w - Scale(196)), Scale(84) };
     SelectObject(hdc, m_labelFont);
     SetTextColor(hdc, kTextSecondary);
     DrawTextW(hdc, m_previewLabel.c_str(), -1, &labelRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    // Hotkey hint
     RECT hintRc{ w - Scale(190), Scale(60), w - Scale(14), Scale(84) };
     SelectObject(hdc, m_hintFont);
     SetTextColor(hdc, kTextMuted);
@@ -312,6 +307,7 @@ void SpotlightWindow::Paint(HDC hdc) {
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldBrush);
     SelectObject(hdc, oldPen);
+    m_buf.End(screenDc, w, h);
 }
 
 LRESULT CALLBACK SpotlightWindow::EditSubclassProc(

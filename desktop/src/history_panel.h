@@ -7,6 +7,7 @@
 
 #include "browser_store.h"
 #include "core_bridge.h"
+#include "gdi_buffer.h"
 
 class HistoryPanel {
 public:
@@ -28,6 +29,7 @@ public:
     void RefreshData(const std::vector<HistoryEntry>& history, const std::vector<LanPeerEntry>& peers, bool lanSyncEnabled);
     void Hide();
     bool IsVisible() const;
+    bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
     void Reposition(int railWidthPx);
 
 private:
@@ -50,6 +52,7 @@ private:
     UINT m_resDpi = 0;
     int m_railWidth = 42;
     bool m_isHiding = false;
+    ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;
     int m_activeTab = 0; // 0 = History, 1 = Devices (LAN)
     int m_hoveredRow = -1;
@@ -70,6 +73,10 @@ private:
     HBRUSH m_rowHoverBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
     HBRUSH m_accentPillBrush = nullptr;
+    HBRUSH m_switchOnBrush = nullptr;
+    HBRUSH m_switchOffBrush = nullptr;
+    HBRUSH m_thumbBrush = nullptr;
+    GdiDoubleBuffer m_buf;
 
     RECT m_closeRect{};
     RECT m_tab0Rect{};

@@ -5,14 +5,18 @@
 #include <string>
 #include <vector>
 
+#include "gdi_buffer.h"
+
 enum class SettingsItemId {
     None = -1,
     Close = 0,
-    SetDefaultBrowser = 1,
-    CycleUserAgent = 2,
-    NewWindow = 3
+    CycleDeviceUa = 1,
+    CycleBrowserAs = 2,
+    SetDefaultBrowser = 3,
+    NewWindow = 4
 };
 
+// Samsung One UI inspired Settings slideout with grouped rounded cards.
 class SettingsPanel {
 public:
     using ActionCallback = std::function<void(SettingsItemId)>;
@@ -22,18 +26,22 @@ public:
     ~SettingsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(int railWidthPx, const std::wstring& activeBrowserName);
-    void UpdateActiveBrowser(const std::wstring& activeBrowserName);
+    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName);
+    void UpdateIdentity(const std::wstring& deviceName, const std::wstring& browserName);
     void Hide();
     bool IsVisible() const;
+    bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
     void Reposition(int railWidthPx);
 
 private:
     struct RowItem {
         SettingsItemId id;
-        const wchar_t* glyph;
         std::wstring title;
         std::wstring subtitle;
+        bool accentSubtitle = false;
+        int groupIndex = 0;
+        bool isFirstInGroup = false;
+        bool isLastInGroup = false;
         RECT rect{};
     };
 
@@ -55,21 +63,26 @@ private:
     UINT m_resDpi = 0;
     int m_railWidth = 42;
     bool m_isHiding = false;
+    ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;
     SettingsItemId m_hovered = SettingsItemId::None;
-    std::wstring m_activeBrowserName = L"Nanami Browser";
+
+    std::wstring m_deviceName = L"My PC (Windows)";
+    std::wstring m_browserName = L"Nanami Browser";
 
     HFONT m_headerFont = nullptr;
+    HFONT m_sectionFont = nullptr;
     HFONT m_titleFont = nullptr;
     HFONT m_subFont = nullptr;
-    HFONT m_iconFont = nullptr;
     HFONT m_smallIconFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
-    HBRUSH m_rowBrush = nullptr;
-    HBRUSH m_rowHoverBrush = nullptr;
+    HBRUSH m_cardBrush = nullptr;
+    HBRUSH m_cardHoverBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
-    HBRUSH m_accentPillBrush = nullptr;
+    GdiDoubleBuffer m_buf;
 
     RECT m_closeRect{};
+    RECT m_group0Rect{};
+    RECT m_group1Rect{};
     std::vector<RowItem> m_rows;
 };
