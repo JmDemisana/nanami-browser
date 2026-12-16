@@ -17,12 +17,15 @@ import android.view.MotionEvent
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.net.http.SslError
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -728,6 +731,66 @@ private fun authenticateDeviceLock(
 
 private enum class ActiveDrawer { None, Passwords, Scripts, Shield, History, Settings }
 
+private fun escapeHtml(s: String): String =
+    s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+private fun buildNanamiErrorPageHtml(
+    isSignalError: Boolean,
+    title: String,
+    detail: String,
+    errorCode: String,
+    failedUrl: String
+): String {
+    val imgFile = if (isSignalError) "nami_error_signal.png" else "nami_error_confused.png"
+    val host = NanamiCore.formatHost(failedUrl)
+    val safeTitle = escapeHtml(title)
+    val safeDetail = escapeHtml(detail)
+    val safeCode = escapeHtml(errorCode)
+    val safeHost = escapeHtml(host)
+    val safeUrl = escapeHtml(failedUrl)
+    return """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>$safeTitle</title>
+<style>
+  html, body {
+    margin: 0; min-height: 100%; background: #0d0e12; color: #f5f6fa;
+    font-family: system-ui, -apple-system, sans-serif;
+    display: flex; align-items: center; justify-content: center; user-select: none;
+  }
+  .wrap { max-width: 420px; width: 100%; padding: 28px 22px; text-align: center; }
+  .nami-img { width: 164px; height: 164px; object-fit: contain; margin-bottom: 16px; }
+  h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #f5f6fa; }
+  .detail { margin: 0 0 14px; font-size: 14px; line-height: 1.5; color: #a6aec2; }
+  .host { color: #dbe4ff; font-weight: 500; word-break: break-word; }
+  .err-pill {
+    display: inline-block; margin: 0 0 22px; padding: 6px 12px; border-radius: 10px;
+    background: #191b22; border: 1px solid #262934; color: #8f98ae;
+    font-family: monospace; font-size: 12px; user-select: text;
+  }
+  a.btn {
+    display: inline-block; text-decoration: none; border-radius: 14px; padding: 11px 24px;
+    background: #3e91ff; color: #ffffff; font-size: 14px; font-weight: 600;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <img class="nami-img" src="file:///android_asset/$imgFile" alt="Nami" />
+    <h1>$safeTitle</h1>
+    <p class="detail">$safeDetail${if (safeHost.isNotEmpty()) "<br /><span class=\"host\">$safeHost</span>" else ""}</p>
+    <div class="err-pill">$safeCode</div><br />
+    ${if (safeUrl.isNotEmpty()) "<a class=\"btn\" href=\"$safeUrl\">Try again</a>" else ""}
+  </div>
+</body>
+</html>"""
+}
+
 private fun buildStartPageHtml(isTablet: Boolean): String {
     val hint = if (isTablet) {
         "Open a site by clicking on the address button"
@@ -769,6 +832,8 @@ fun NanamiBrowserScreen(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl.orEmpty()) }
+    var lastFailedUrl by remember { mutableStateOf("") }
+    var isShowingErrorPage by remember { mutableStateOf(false) }
     var isStartPage by remember { mutableStateOf(initialUrl.isNullOrBlank()) }
     var isLoading by remember { mutableStateOf(false) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -848,6 +913,8 @@ fun NanamiBrowserScreen(
 
     fun loadStartPage(wv: WebView?) {
         isStartPage = true
+        isShowingErrorPage = false
+        lastFailedUrl = ""
         currentUrl = ""
         blockedOnPage = 0
         onTitleChanged("Nanami Browser")
@@ -861,11 +928,15 @@ fun NanamiBrowserScreen(
             useWideViewPort = true
             loadWithOverviewMode = true
         }
-        if (reloadPage && !isStartPage) webViewRef?.reload()
+        if (reloadPage && !isStartPage) {
+            if (isShowingErrorPage && lastFailedUrl.isNotBlank()) webViewRef?.loadUrl(lastFailedUrl)
+            else webViewRef?.reload()
+        }
     }
 
     fun navigate(url: String) {
         isStartPage = false
+        isShowingErrorPage = false
         currentUrl = url
         blockedOnPage = 0
         mobileRailOpen = false
@@ -975,6 +1046,7 @@ fun NanamiBrowserScreen(
                     onForward = { webViewRef?.goForward() },
                     onReloadOrStop = {
                         if (isLoading) webViewRef?.stopLoading()
+                        else if (isShowingErrorPage && lastFailedUrl.isNotBlank()) navigate(lastFailedUrl)
                         else if (isStartPage) loadStartPage(webViewRef)
                         else webViewRef?.reload()
                     },
@@ -1053,25 +1125,91 @@ fun NanamiBrowserScreen(
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                     isLoading = true
                                     blockedOnPage = 0
-                                    if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:")) {
+                                    if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:") && !url.startsWith("file:///android_asset/")) {
                                         currentUrl = url
                                         isStartPage = false
+                                        isShowingErrorPage = false
                                     }
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
                                 }
 
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame != true) return
+                                    val failed = request.url?.toString().orEmpty()
+                                    if (failed.isBlank() || failed == "about:blank" || failed.startsWith("file:///android_asset/")) return
+                                    val desc = error?.description?.toString().orEmpty()
+                                    if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
+
+                                    val codeInt = error?.errorCode ?: 0
+                                    val upperDesc = desc.uppercase()
+                                    val isSignal = codeInt == ERROR_HOST_LOOKUP || codeInt == ERROR_CONNECT ||
+                                        codeInt == ERROR_TIMEOUT || codeInt == ERROR_IO ||
+                                        upperDesc.contains("DISCONNECTED") || upperDesc.contains("NAME_NOT_RESOLVED") ||
+                                        upperDesc.contains("TIMED_OUT") || upperDesc.contains("CONNECTION_") ||
+                                        upperDesc.contains("NETWORK") || upperDesc.contains("INTERNET")
+
+                                    val title = when {
+                                        upperDesc.contains("DISCONNECTED") || upperDesc.contains("INTERNET") -> "No internet connection"
+                                        codeInt == ERROR_HOST_LOOKUP || upperDesc.contains("NAME_NOT_RESOLVED") -> "Couldn't find this site"
+                                        codeInt == ERROR_TIMEOUT || upperDesc.contains("TIMED_OUT") -> "This site took too long to respond"
+                                        isSignal -> "Couldn't connect to this site"
+                                        else -> "Couldn't load this page"
+                                    }
+                                    val detail = if (isSignal) {
+                                        "Check your Wi-Fi or mobile signal and try again."
+                                    } else {
+                                        "Something went wrong while loading this address."
+                                    }
+                                    val codeLabel = desc.ifBlank { "ERROR_$codeInt" }
+
+                                    isLoading = false
+                                    isShowingErrorPage = true
+                                    lastFailedUrl = failed
+                                    currentUrl = failed
+                                    val html = buildNanamiErrorPageHtml(isSignal, title, detail, codeLabel, failed)
+                                    view?.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView?,
+                                    handler: SslErrorHandler?,
+                                    error: SslError?
+                                ) {
+                                    handler?.cancel()
+                                    val failed = error?.url ?: currentUrl
+                                    if (failed.isNotBlank()) {
+                                        isLoading = false
+                                        isShowingErrorPage = true
+                                        lastFailedUrl = failed
+                                        val html = buildNanamiErrorPageHtml(
+                                            isSignalError = false,
+                                            title = "This connection isn't private",
+                                            detail = "This site's security certificate could not be verified.",
+                                            errorCode = "ERR_CERT_INVALID",
+                                            failedUrl = failed
+                                        )
+                                        view?.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
+                                    }
+                                }
+
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     super.onPageCommitVisible(view, url)
-                                    injectCosmeticCssAndroid(view, url)
-                                    injectBingAppUpsellBlocker(view, url)
+                                    if (!isShowingErrorPage) {
+                                        injectCosmeticCssAndroid(view, url)
+                                        injectBingAppUpsellBlocker(view, url)
+                                    }
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     isLoading = false
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
-                                    if (!isStartPage && !url.isNullOrBlank()) {
+                                    if (!isStartPage && !isShowingErrorPage && !url.isNullOrBlank() && !url.startsWith("file:///android_asset/")) {
                                         val title = view?.title?.takeIf { it.isNotBlank() } ?: NanamiCore.formatHost(url)
                                         onTitleChanged(title)
                                         historyList = recordPersistentHistoryVisit(context, title, url)
@@ -1162,6 +1300,7 @@ fun NanamiBrowserScreen(
                     onReloadOrStop = {
                         mobileRailOpen = false
                         if (isLoading) webViewRef?.stopLoading()
+                        else if (isShowingErrorPage && lastFailedUrl.isNotBlank()) navigate(lastFailedUrl)
                         else if (isStartPage) loadStartPage(webViewRef)
                         else webViewRef?.reload()
                     },

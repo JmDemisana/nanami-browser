@@ -23,6 +23,7 @@
 #include "context_menu.h"
 #include "core_bridge.h"
 #include "default_browser.h"
+#include "error_page.h"
 #include "history_panel.h"
 #include "password_panel.h"
 #include "prompt_card.h"
@@ -1111,6 +1112,7 @@ private:
             settings->put_AreDevToolsEnabled(TRUE);
             settings->put_IsStatusBarEnabled(TRUE);
             settings->put_IsZoomControlEnabled(TRUE);
+            settings->put_IsBuiltInErrorPageEnabled(FALSE);
             // Intercept JS alerts / confirms / beforeunload leave-page prompts in our lower-left card
             settings->put_AreDefaultScriptDialogsEnabled(FALSE);
             settings->Release();
@@ -1611,6 +1613,7 @@ private:
                 if (u != L"about:blank" && u.rfind(L"data:", 0) != 0) {
                     m_currentUrl = u;
                     m_isStartPage = false;
+                    m_isShowingErrorPage = false;
                 }
             }
             InvalidateRailOnly();
@@ -1623,13 +1626,27 @@ private:
             ICoreWebView2NavigationCompletedEventHandler,
             ICoreWebView2*,
             ICoreWebView2NavigationCompletedEventArgs*
-        >([this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+        >([this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
             m_isLoading = false;
+            BOOL isSuccess = TRUE;
+            COREWEBVIEW2_WEB_ERROR_STATUS errStatus = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+            if (args) {
+                args->get_IsSuccess(&isSuccess);
+                args->get_WebErrorStatus(&errStatus);
+            }
+
+            if (!isSuccess && !m_isStartPage && !m_isShowingErrorPage &&
+                errStatus != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
+                ShowCustomErrorPage(errStatus);
+                InvalidateRailOnly();
+                return S_OK;
+            }
+
             SyncNavigationState();
             RefreshWindowFavicon();
             InjectCosmeticCss();
             InjectUserScripts(true);
-            if (!m_isStartPage && !m_currentUrl.empty()) {
+            if (!m_isStartPage && !m_isShowingErrorPage && !m_currentUrl.empty()) {
                 RecordHistoryVisit(m_currentTitle, m_currentUrl);
                 m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
             }
@@ -1720,7 +1737,11 @@ private:
             if (SUCCEEDED(args->TryGetWebMessageAsString(&msgPtr)) && msgPtr) {
                 std::wstring msg(msgPtr);
                 CoTaskMemFree(msgPtr);
-                if (msg.rfind(L"START_TYPE:", 0) == 0) {
+                if (msg.rfind(L"RETRY_NAV:", 0) == 0) {
+                    if (!m_lastFailedUrl.empty()) {
+                        NavigateTo(m_lastFailedUrl);
+                    }
+                } else if (msg.rfind(L"START_TYPE:", 0) == 0) {
                     if (m_isStartPage) {
                         OpenSpotlightWithTyped(msg.substr(11));
                     }
@@ -1923,11 +1944,104 @@ private:
         handler->Release();
     }
 
+    void ShowCustomErrorPage(COREWEBVIEW2_WEB_ERROR_STATUS status) {
+        if (!m_webview) return;
+        bool isSignal = false;
+        std::wstring title = L"Couldn't load this page";
+        std::wstring detail = L"Something went wrong while loading this address.";
+        std::wstring code = L"ERR_LOAD_FAILED";
+
+        switch (status) {
+            case COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED:
+                isSignal = true;
+                title = L"No internet connection";
+                detail = L"Looks like you are offline. Check your Wi-Fi or network and try again.";
+                code = L"ERR_INTERNET_DISCONNECTED";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED:
+                isSignal = true;
+                title = L"Couldn't find this site";
+                detail = L"This web address could not be resolved. Check for typos or your connection.";
+                code = L"ERR_NAME_NOT_RESOLVED";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT:
+                isSignal = true;
+                title = L"This site took too long to respond";
+                detail = L"The connection timed out before the page could finish loading.";
+                code = L"ERR_CONNECTION_TIMED_OUT";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT:
+            case COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE:
+                isSignal = true;
+                title = L"Couldn't connect to this site";
+                detail = L"The server refused or could not accept the connection.";
+                code = L"ERR_CONNECTION_REFUSED";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET:
+                isSignal = true;
+                title = L"Connection was reset";
+                detail = L"The connection dropped unexpectedly while loading this page.";
+                code = L"ERR_CONNECTION_RESET";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED:
+                isSignal = true;
+                title = L"Connection was interrupted";
+                detail = L"The network connection aborted before the page finished loading.";
+                code = L"ERR_CONNECTION_ABORTED";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT:
+                isSignal = false;
+                title = L"This connection isn't private";
+                detail = L"The site's security certificate does not match this address.";
+                code = L"ERR_CERT_COMMON_NAME_INVALID";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED:
+                isSignal = false;
+                title = L"This connection isn't private";
+                detail = L"The site's security certificate has expired.";
+                code = L"ERR_CERT_DATE_INVALID";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED:
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID:
+                isSignal = false;
+                title = L"This connection isn't private";
+                detail = L"The site's security certificate could not be verified.";
+                code = L"ERR_CERT_INVALID";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED:
+                isSignal = false;
+                title = L"Too many redirects";
+                detail = L"This page redirected too many times to finish loading.";
+                code = L"ERR_TOO_MANY_REDIRECTS";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE:
+                isSignal = false;
+                title = L"Invalid server response";
+                detail = L"The server sent a response that could not be read.";
+                code = L"ERR_INVALID_HTTP_RESPONSE";
+                break;
+            default:
+                isSignal = false;
+                code = L"ERR_WEB_ERROR_" + std::to_wstring(static_cast<int>(status));
+                break;
+        }
+
+        m_lastFailedUrl = m_currentUrl;
+        m_isShowingErrorPage = true;
+        std::wstring host = m_core.FormatHost(m_lastFailedUrl);
+        SetWindowTextW(m_hwnd, host.empty() ? title.c_str() : host.c_str());
+        RestoreDefaultWindowIcon();
+        std::wstring html = BuildNanamiErrorPageHtml(isSignal, title, detail, code, host);
+        m_webview->NavigateToString(html.c_str());
+    }
+
     void NavigateToStartPage() {
         m_currentUrl.clear();
         m_currentTitle.clear();
+        m_lastFailedUrl.clear();
         m_blockedOnPage = 0;
         m_isTranslated = false;
+        m_isShowingErrorPage = false;
         m_isStartPage = true;
         RestoreDefaultWindowIcon();
         if (m_webview) {
@@ -1941,6 +2055,7 @@ private:
     void NavigateTo(const std::wstring& url) {
         if (!m_webview || url.empty()) return;
         m_isStartPage = false;
+        m_isShowingErrorPage = false;
         m_blockedOnPage = 0;
         m_webview->Navigate(url.c_str());
     }
@@ -2086,6 +2201,8 @@ private:
         if (!m_webview) return;
         if (m_isLoading) {
             m_webview->Stop();
+        } else if (m_isShowingErrorPage && !m_lastFailedUrl.empty()) {
+            NavigateTo(m_lastFailedUrl);
         } else if (m_isStartPage) {
             NavigateToStartPage();
         } else {
@@ -2761,6 +2878,7 @@ private:
     std::wstring m_initialUrl;
     std::wstring m_currentUrl;
     std::wstring m_currentTitle;
+    std::wstring m_lastFailedUrl;
     int m_devicePresetIndex = 0;
     int m_browserPresetIndex = 0;
     int m_blockedOnPage = 0;
@@ -2768,6 +2886,7 @@ private:
     bool m_agentBridgeEnabled = true;
     bool m_updatingFilters = false;
     bool m_isTranslated = false;
+    bool m_isShowingErrorPage = false;
     bool m_isStartPage = true;
     bool m_isLoading = false;
     bool m_canGoBack = false;

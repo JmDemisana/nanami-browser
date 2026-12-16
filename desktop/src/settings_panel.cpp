@@ -180,7 +180,7 @@ void SettingsPanel::ComputeLayout() {
     m_rows.push_back({
         SettingsItemId::ToggleAgentBridge,
         L"Allow Antigravity control",
-        m_agentBridgeEnabled ? L"Enabled on this PC" : L"Turned off",
+        m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off",
         m_agentBridgeEnabled, 1, false, false,
         { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
     });
