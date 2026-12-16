@@ -335,7 +335,7 @@ void PasswordPanel::Paint(HDC screenDc) {
 
     RestoreDC(hdc, saved);
 
-    HGDIOBJ oldBr = SelectObject(hdc, m_hoveredSpecial == 2 ? m_rowHoverBrush : m_accentPillBrush);
+    oldBr = SelectObject(hdc, m_hoveredSpecial == 2 ? m_rowHoverBrush : m_accentPillBrush);
     RoundRect(hdc, m_importRect.left, m_importRect.top, m_importRect.right, m_importRect.bottom, Scale(16), Scale(16));
     SelectObject(hdc, oldBr);
 
