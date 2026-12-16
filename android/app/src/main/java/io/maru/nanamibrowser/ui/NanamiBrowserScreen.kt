@@ -1737,6 +1737,18 @@ fun NanamiBrowserScreen(
                             }
                         }
                     }
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Nanami Browser  •  ${BuildConfig.BUILD_LABEL} (${BuildConfig.VERSION_CODE})",
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                 }
             }
         }

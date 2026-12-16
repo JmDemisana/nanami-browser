@@ -1,4 +1,5 @@
 #include "settings_panel.h"
+#include "build_info.h"
 
 #include <algorithm>
 
@@ -360,6 +361,14 @@ void SettingsPanel::Paint(HDC screenDc) {
             DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
     }
+
+    // Subtle installed build footer at the bottom of Settings
+    std::wstring verFooter = L"Nanami Browser  \u2022  " + m_buildLabel + L" (" + std::to_wstring(NANAMI_BUILD_CODE) + L")";
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, kTextMuted);
+    int footY = (std::max)(static_cast<int>(m_group1Rect.bottom) + Scale(14), h - Scale(34));
+    RECT footRc{ Scale(14), footY, w - Scale(14), footY + Scale(22) };
+    DrawTextW(hdc, verFooter.c_str(), -1, &footRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
