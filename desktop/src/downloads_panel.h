@@ -1,0 +1,82 @@
+#pragma once
+
+#include <windows.h>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "download_manager.h"
+#include "gdi_buffer.h"
+
+class DownloadsPanel {
+public:
+    using ActionCallback = std::function<void(int id, int actionKind)>; // 1=pause, 2=resume, 3=cancel, 4=retry, 5=open, 6=folder, 7=remove
+    using FooterCallback = std::function<void(bool openFolder)>;       // true=open folder, false=clear finished
+    using DismissCallback = std::function<void()>;
+
+    DownloadsPanel(DownloadManager& manager, ActionCallback onAction, FooterCallback onFooter, DismissCallback onDismiss);
+    ~DownloadsPanel();
+
+    bool Create(HINSTANCE hInstance, HWND owner);
+    void Show(int railWidthPx);
+    void RefreshLive();
+    void Reposition(int railWidthPx);
+    void Hide();
+    bool IsVisible() const;
+    bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
+
+private:
+    struct CardLayout {
+        int id = 0;
+        RECT cardRect{};
+        RECT primaryBtn{};
+        RECT secondaryBtn{};
+        int primaryAction = 0;
+        int secondaryAction = 0;
+    };
+
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    int Scale(int px) const;
+    void RebuildResources();
+    void ComputeLayout();
+    void Paint(HDC hdc);
+    void UpdateTimerState();
+
+    DownloadManager& m_manager;
+    ActionCallback m_onAction;
+    FooterCallback m_onFooter;
+    DismissCallback m_onDismiss;
+
+    HWND m_owner = nullptr;
+    HWND m_hwnd = nullptr;
+    UINT m_dpi = 96;
+    UINT m_resDpi = 0;
+    int m_railWidth = 42;
+    bool m_isHiding = false;
+    bool m_trackingMouse = false;
+    ULONGLONG m_lastHideTick = 0;
+
+    std::vector<DownloadItemSnapshot> m_items;
+    std::vector<CardLayout> m_cards;
+    int m_scrollOffset = 0;
+    int m_maxScroll = 0;
+
+    RECT m_closeRect{};
+    RECT m_listViewport{};
+    RECT m_folderBtnRect{};
+    RECT m_clearBtnRect{};
+
+    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear
+    int m_hoveredCard = -1;
+    int m_hoveredCardBtn = 0; // 1=primary, 2=secondary
+
+    GdiDoubleBuffer m_buf;
+    HFONT m_headerFont = nullptr;
+    HFONT m_titleFont = nullptr;
+    HFONT m_subFont = nullptr;
+    HFONT m_btnFont = nullptr;
+    HFONT m_smallIconFont = nullptr;
+    HBRUSH m_bgBrush = nullptr;
+    HBRUSH m_divBrush = nullptr;
+};

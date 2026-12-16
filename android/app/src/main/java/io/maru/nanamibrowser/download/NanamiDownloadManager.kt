@@ -1,0 +1,603 @@
+package io.maru.nanamibrowser.download
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+enum class AndroidDownloadStatus {
+    Connecting, Downloading, Paused, Completed, Failed, Canceled
+}
+
+data class AndroidSegmentProgress(
+    val start: Long,
+    val end: Long,
+    val downloaded: Long
+)
+
+data class AndroidDownloadSnapshot(
+    val id: Int,
+    val url: String,
+    val filename: String,
+    val filePath: String,
+    val mimeType: String,
+    val status: AndroidDownloadStatus,
+    val totalBytes: Long,
+    val downloadedBytes: Long,
+    val speedBytesPerSec: Double,
+    val segments: List<AndroidSegmentProgress>,
+    val errorMessage: String = ""
+)
+
+object NanamiDownloadManager {
+    private const val DEFAULT_SEGMENTS = 8
+    private const val MIN_SPLIT_SIZE = 512L * 1024L
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val nextId = AtomicInteger(1)
+    private val initialized = AtomicBoolean(false)
+
+    private class SegmentRuntime(val start: Long, val end: Long) {
+        val downloaded = AtomicLong(0)
+    }
+
+    private class TaskRuntime(
+        val id: Int,
+        val url: String,
+        @Volatile var finalUrl: String,
+        @Volatile var filename: String,
+        @Volatile var filePath: String,
+        @Volatile var mimeType: String,
+        val userAgent: String,
+        val cookieHeader: String,
+        val autoOpenWhenDone: Boolean
+    ) {
+        @Volatile var status: AndroidDownloadStatus = AndroidDownloadStatus.Connecting
+        val pauseRequested = AtomicBoolean(false)
+        val cancelRequested = AtomicBoolean(false)
+        val supportsRanges = AtomicBoolean(false)
+        val totalBytes = AtomicLong(0)
+        val downloadedBytes = AtomicLong(0)
+        @Volatile var speedBytesPerSec: Double = 0.0
+        @Volatile var errorMessage: String = ""
+        @Volatile var segments: List<SegmentRuntime> = emptyList()
+    }
+
+    private val tasksLock = Any()
+    private val tasks = mutableListOf<TaskRuntime>()
+    private val _downloads = MutableStateFlow<List<AndroidDownloadSnapshot>>(emptyList())
+    val downloads: StateFlow<List<AndroidDownloadSnapshot>> = _downloads.asStateFlow()
+
+    fun ensureLoaded(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
+        val prefs = context.applicationContext.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+        val raw = prefs.getString("downloads_v1", null) ?: return
+        runCatching {
+            val arr = JSONArray(raw)
+            synchronized(tasksLock) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val stName = o.optString("status", "Completed")
+                    var st = runCatching { AndroidDownloadStatus.valueOf(stName) }.getOrDefault(AndroidDownloadStatus.Completed)
+                    if (st == AndroidDownloadStatus.Connecting || st == AndroidDownloadStatus.Downloading) {
+                        st = AndroidDownloadStatus.Paused
+                    }
+                    val total = o.optLong("totalBytes", 0L)
+                    val task = TaskRuntime(
+                        id = nextId.getAndIncrement(),
+                        url = o.optString("url", ""),
+                        finalUrl = o.optString("url", ""),
+                        filename = o.optString("filename", "download.bin"),
+                        filePath = o.optString("filePath", ""),
+                        mimeType = o.optString("mimeType", "application/octet-stream"),
+                        userAgent = "",
+                        cookieHeader = "",
+                        autoOpenWhenDone = false
+                    ).apply {
+                        status = st
+                        totalBytes.set(total)
+                        if (st == AndroidDownloadStatus.Completed) downloadedBytes.set(total)
+                    }
+                    tasks.add(task)
+                }
+            }
+            publishSnapshots()
+        }
+    }
+
+    private fun saveHistory(context: Context) {
+        val arr = JSONArray()
+        synchronized(tasksLock) {
+            tasks.take(60).forEach { t ->
+                arr.put(
+                    JSONObject().apply {
+                        put("url", t.url)
+                        put("filename", t.filename)
+                        put("filePath", t.filePath)
+                        put("mimeType", t.mimeType)
+                        put("status", t.status.name)
+                        put("totalBytes", t.totalBytes.get())
+                    }
+                )
+            }
+        }
+        context.applicationContext.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+            .edit()
+            .putString("downloads_v1", arr.toString())
+            .apply()
+    }
+
+    private fun publishSnapshots() {
+        val list = synchronized(tasksLock) {
+            tasks.map { t ->
+                AndroidDownloadSnapshot(
+                    id = t.id,
+                    url = t.url,
+                    filename = t.filename,
+                    filePath = t.filePath,
+                    mimeType = t.mimeType,
+                    status = t.status,
+                    totalBytes = t.totalBytes.get(),
+                    downloadedBytes = t.downloadedBytes.get(),
+                    speedBytesPerSec = t.speedBytesPerSec,
+                    segments = t.segments.map { AndroidSegmentProgress(it.start, it.end, it.downloaded.get()) },
+                    errorMessage = t.errorMessage
+                )
+            }
+        }
+        _downloads.value = list
+    }
+
+    fun hasActiveDownloads(): Boolean = _downloads.value.any {
+        it.status == AndroidDownloadStatus.Connecting || it.status == AndroidDownloadStatus.Downloading
+    }
+
+    fun startDownload(
+        context: Context,
+        url: String,
+        suggestedFilename: String = "",
+        mimeType: String = "",
+        userAgent: String = "",
+        cookieHeader: String = "",
+        autoOpenWhenDone: Boolean = false
+    ): Int {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val dlDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appCtx.cacheDir
+        dlDir.mkdirs()
+
+        val initialName = sanitizeFilename(suggestedFilename.ifBlank { guessFilenameFromUrl(url) })
+        val outFile = deduplicateFile(dlDir, initialName)
+        val resolvedMime = mimeType.ifBlank { guessMime(initialName) }
+
+        val task = TaskRuntime(
+            id = nextId.getAndIncrement(),
+            url = url,
+            finalUrl = url,
+            filename = outFile.name,
+            filePath = outFile.absolutePath,
+            mimeType = resolvedMime,
+            userAgent = userAgent.ifBlank { "NanamiBrowser/Rotator" },
+            cookieHeader = cookieHeader,
+            autoOpenWhenDone = autoOpenWhenDone
+        )
+
+        synchronized(tasksLock) {
+            tasks.add(0, task)
+        }
+        saveHistory(appCtx)
+        publishSnapshots()
+        launchTask(appCtx, task, isResume = false)
+        return task.id
+    }
+
+    fun pause(id: Int) {
+        synchronized(tasksLock) {
+            tasks.firstOrNull { it.id == id }?.pauseRequested?.set(true)
+        }
+    }
+
+    fun resume(context: Context, id: Int) {
+        val appCtx = context.applicationContext
+        val task = synchronized(tasksLock) {
+            tasks.firstOrNull { it.id == id && (it.status == AndroidDownloadStatus.Paused || it.status == AndroidDownloadStatus.Failed) }
+        } ?: return
+        val canResume = task.supportsRanges.get() && File(task.filePath).exists() && task.segments.isNotEmpty()
+        if (!canResume) {
+            task.downloadedBytes.set(0)
+            task.segments = emptyList()
+        }
+        launchTask(appCtx, task, isResume = canResume)
+    }
+
+    fun cancel(context: Context, id: Int) {
+        val appCtx = context.applicationContext
+        synchronized(tasksLock) {
+            val t = tasks.firstOrNull { it.id == id } ?: return@synchronized
+            t.cancelRequested.set(true)
+            if (t.status == AndroidDownloadStatus.Paused) {
+                t.status = AndroidDownloadStatus.Canceled
+                runCatching { File(t.filePath).delete() }
+            }
+        }
+        saveHistory(appCtx)
+        publishSnapshots()
+    }
+
+    fun retry(context: Context, id: Int) {
+        val appCtx = context.applicationContext
+        val task = synchronized(tasksLock) { tasks.firstOrNull { it.id == id } } ?: return
+        task.downloadedBytes.set(0)
+        task.segments = emptyList()
+        task.errorMessage = ""
+        launchTask(appCtx, task, isResume = false)
+    }
+
+    fun remove(context: Context, id: Int) {
+        val appCtx = context.applicationContext
+        synchronized(tasksLock) {
+            val idx = tasks.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                tasks[idx].cancelRequested.set(true)
+                tasks.removeAt(idx)
+            }
+        }
+        saveHistory(appCtx)
+        publishSnapshots()
+    }
+
+    fun clearFinished(context: Context) {
+        val appCtx = context.applicationContext
+        synchronized(tasksLock) {
+            tasks.removeAll {
+                it.status == AndroidDownloadStatus.Completed ||
+                    it.status == AndroidDownloadStatus.Failed ||
+                    it.status == AndroidDownloadStatus.Canceled
+            }
+        }
+        saveHistory(appCtx)
+        publishSnapshots()
+    }
+
+    fun openDownloadedFile(context: Context, item: AndroidDownloadSnapshot) {
+        val file = File(item.filePath)
+        if (!file.exists()) {
+            Toast.makeText(context, "File not found on device", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val mime = if (file.name.endsWith(".apk", ignoreCase = true)) {
+                "application/vnd.android.package-archive"
+            } else {
+                item.mimeType.ifBlank { guessMime(file.name) }
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            Toast.makeText(context, "No app available to open ${file.name}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchTask(appCtx: Context, task: TaskRuntime, isResume: Boolean) {
+        scope.launch {
+            task.pauseRequested.set(false)
+            task.cancelRequested.set(false)
+            task.status = AndroidDownloadStatus.Connecting
+            task.speedBytesPerSec = 0.0
+            publishSnapshots()
+
+            if (!isResume || task.segments.isEmpty()) {
+                val probe = probeUrl(task.url, task.userAgent, task.cookieHeader)
+                if (task.cancelRequested.get()) {
+                    task.status = AndroidDownloadStatus.Canceled
+                    publishSnapshots()
+                    return@launch
+                }
+                task.finalUrl = probe.finalUrl
+                task.supportsRanges.set(probe.supportsRanges)
+                if (probe.contentLength > 0) task.totalBytes.set(probe.contentLength)
+                if (probe.dispFilename.isNotBlank()) {
+                    val dlDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appCtx.cacheDir
+                    val fresh = deduplicateFile(dlDir, sanitizeFilename(probe.dispFilename))
+                    task.filename = fresh.name
+                    task.filePath = fresh.absolutePath
+                    task.mimeType = guessMime(fresh.name)
+                }
+
+                val total = task.totalBytes.get()
+                val segCount = if (task.supportsRanges.get() && total >= MIN_SPLIT_SIZE) DEFAULT_SEGMENTS else 1
+                task.segments = if (segCount > 1) {
+                    val chunk = total / segCount
+                    List(segCount) { i ->
+                        val start = i * chunk
+                        val end = if (i == segCount - 1) total - 1 else (i + 1) * chunk - 1
+                        SegmentRuntime(start, end)
+                    }
+                } else {
+                    listOf(SegmentRuntime(0, if (total > 0) total - 1 else -1L))
+                }
+
+                val outFile = File(task.filePath)
+                runCatching {
+                    RandomAccessFile(outFile, "rw").use { raf ->
+                        raf.setLength(if (total > 0) total else 0L)
+                    }
+                }.onFailure {
+                    task.errorMessage = "Could not create file"
+                    task.status = AndroidDownloadStatus.Failed
+                    publishSnapshots()
+                    return@launch
+                }
+            }
+
+            task.status = AndroidDownloadStatus.Downloading
+            publishSnapshots()
+
+            val segs = task.segments
+            val multiSegment = segs.size > 1
+            val anyFailed = AtomicBoolean(false)
+            val doneSampling = AtomicBoolean(false)
+
+            val meterJob = scope.launch {
+                var prevBytes = task.downloadedBytes.get()
+                var prevTime = System.nanoTime()
+                while (!doneSampling.get()) {
+                    delay(250)
+                    if (doneSampling.get()) break
+                    val now = System.nanoTime()
+                    val secs = (now - prevTime) / 1_000_000_000.0
+                    val cur = task.downloadedBytes.get()
+                    if (secs > 0.05) {
+                        val inst = (cur - prevBytes) / secs
+                        task.speedBytesPerSec = if (task.speedBytesPerSec <= 0.1) inst else (task.speedBytesPerSec * 0.6 + inst * 0.4)
+                        prevBytes = cur
+                        prevTime = now
+                    }
+                    publishSnapshots()
+                }
+            }
+
+            val jobs = segs.map { seg ->
+                async(Dispatchers.IO) {
+                    val segLen = if (seg.end >= seg.start) (seg.end - seg.start + 1) else -1L
+                    if (segLen > 0 && seg.downloaded.get() >= segLen) return@async
+
+                    val resumePos = seg.start + seg.downloaded.get()
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = openFollowingRedirects(
+                            urlStr = task.finalUrl,
+                            userAgent = task.userAgent,
+                            cookieHeader = task.cookieHeader,
+                            rangeHeader = if (multiSegment || (task.supportsRanges.get() && seg.downloaded.get() > 0)) {
+                                if (seg.end >= seg.start) "bytes=$resumePos-${seg.end}" else "bytes=$resumePos-"
+                            } else null
+                        )
+                        val code = conn.responseCode
+                        if (code !in 200..299) {
+                            anyFailed.set(true)
+                            return@async
+                        }
+                        if (!multiSegment && task.totalBytes.get() <= 0) {
+                            val cl = conn.contentLengthLong
+                            if (cl > 0) task.totalBytes.set(cl)
+                        }
+                        val buf = ByteArray(64 * 1024)
+                        RandomAccessFile(File(task.filePath), "rw").use { raf ->
+                            raf.seek(resumePos)
+                            conn.inputStream.use { input ->
+                                while (!task.cancelRequested.get() && !task.pauseRequested.get()) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    raf.write(buf, 0, n)
+                                    seg.downloaded.addAndGet(n.toLong())
+                                    task.downloadedBytes.addAndGet(n.toLong())
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        if (!task.cancelRequested.get() && !task.pauseRequested.get()) {
+                            anyFailed.set(true)
+                        }
+                    } finally {
+                        conn?.disconnect()
+                    }
+                }
+            }
+
+            jobs.awaitAll()
+            doneSampling.set(true)
+            meterJob.cancel()
+            task.speedBytesPerSec = 0.0
+
+            when {
+                task.cancelRequested.get() -> {
+                    task.status = AndroidDownloadStatus.Canceled
+                    runCatching { File(task.filePath).delete() }
+                }
+                task.pauseRequested.get() -> {
+                    task.status = AndroidDownloadStatus.Paused
+                }
+                anyFailed.get() -> {
+                    if (task.errorMessage.isBlank()) task.errorMessage = "Network interrupted"
+                    task.status = AndroidDownloadStatus.Failed
+                }
+                else -> {
+                    val dl = task.downloadedBytes.get()
+                    if (task.totalBytes.get() <= 0 && dl > 0) task.totalBytes.set(dl)
+                    task.status = AndroidDownloadStatus.Completed
+                    // Mirror non-APK downloads to public Android Downloads so they appear in My Files too
+                    if (!task.filename.endsWith(".apk", ignoreCase = true)) {
+                        exportToPublicDownloads(appCtx, File(task.filePath), task.filename, task.mimeType)
+                    }
+                }
+            }
+
+            saveHistory(appCtx)
+            publishSnapshots()
+
+            if (task.status == AndroidDownloadStatus.Completed && task.autoOpenWhenDone) {
+                val snap = _downloads.value.firstOrNull { it.id == task.id }
+                if (snap != null) {
+                    withContext(Dispatchers.Main) {
+                        openDownloadedFile(appCtx, snap)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun exportToPublicDownloads(context: Context, src: File, filename: String, mimeType: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !src.exists()) return
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+            resolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { inp -> inp.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+    }
+
+    private data class ProbeResult(
+        val finalUrl: String,
+        val dispFilename: String,
+        val contentLength: Long,
+        val supportsRanges: Boolean
+    )
+
+    private fun openFollowingRedirects(
+        urlStr: String,
+        userAgent: String,
+        cookieHeader: String,
+        rangeHeader: String?
+    ): HttpURLConnection {
+        var current = urlStr
+        repeat(8) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 12000
+                readTimeout = 25000
+                setRequestProperty("User-Agent", userAgent)
+                if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+                if (!rangeHeader.isNullOrBlank()) setRequestProperty("Range", rangeHeader)
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) return conn
+                current = URL(URL(current), loc).toString()
+            } else {
+                return conn
+            }
+        }
+        return (URL(current).openConnection() as HttpURLConnection)
+    }
+
+    private fun probeUrl(url: String, userAgent: String, cookieHeader: String): ProbeResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openFollowingRedirects(url, userAgent, cookieHeader, "bytes=0-0")
+            val finalUrl = conn.url?.toString() ?: url
+            val code = conn.responseCode
+            val disp = parseContentDisposition(conn.getHeaderField("Content-Disposition").orEmpty())
+            when {
+                code == 206 -> {
+                    val cr = conn.getHeaderField("Content-Range").orEmpty()
+                    val total = cr.substringAfter('/', "").trim().toLongOrNull() ?: -1L
+                    ProbeResult(finalUrl, disp, total, true)
+                }
+                code in 200..299 -> {
+                    val cl = conn.contentLengthLong
+                    val ar = conn.getHeaderField("Accept-Ranges").orEmpty().lowercase().contains("bytes")
+                    ProbeResult(finalUrl, disp, cl, ar)
+                }
+                else -> ProbeResult(finalUrl, disp, -1L, false)
+            }
+        } catch (_: Throwable) {
+            ProbeResult(url, "", -1L, false)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun parseContentDisposition(header: String): String {
+        val idx = header.indexOf("filename=", ignoreCase = true)
+        if (idx < 0) return ""
+        val rest = header.substring(idx + 9).trim()
+        return if (rest.startsWith("\"")) {
+            rest.substring(1).substringBefore("\"")
+        } else {
+            rest.substringBefore(";").trim()
+        }
+    }
+
+    private fun sanitizeFilename(raw: String): String {
+        val cleaned = raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim(' ', '.')
+        return cleaned.ifBlank { "download.bin" }.take(120)
+    }
+
+    private fun guessFilenameFromUrl(url: String): String {
+        val clean = url.substringBefore('?').substringBefore('#')
+        val tail = clean.substringAfterLast('/')
+        val decoded = runCatching { URLDecoder.decode(tail, "UTF-8") }.getOrDefault(tail)
+        return if (decoded.isNotBlank() && decoded.contains('.')) decoded else "download.bin"
+    }
+
+    private fun deduplicateFile(dir: File, name: String): File {
+        var cand = File(dir, name)
+        if (!cand.exists()) return cand
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        for (i in 1..999) {
+            cand = File(dir, "$base ($i)$ext")
+            if (!cand.exists()) return cand
+        }
+        return File(dir, name)
+    }
+
+    private fun guessMime(name: String): String {
+        if (name.endsWith(".apk", ignoreCase = true)) return "application/vnd.android.package-archive"
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+}

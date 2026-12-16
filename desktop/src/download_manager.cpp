@@ -1,0 +1,754 @@
+#include "download_manager.h"
+#include "browser_store.h"
+#include "core_bridge.h"
+
+#include <shlobj.h>
+#include <winhttp.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <thread>
+
+namespace {
+
+constexpr int kDefaultSegments = 8;
+constexpr int64_t kMinSplitSizeBytes = 512 * 1024; // 512 KB
+
+std::wstring DownloadsHistoryPath() {
+    std::wstring root = GetAppDataRoot();
+    CreateDirectoryW(root.c_str(), nullptr);
+    return root + L"\\downloads.tsv";
+}
+
+std::wstring SanitizeFilename(std::wstring name) {
+    for (auto& ch : name) {
+        if (ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' || ch == L'?' ||
+            ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|' || ch < 32) {
+            ch = L'_';
+        }
+    }
+    while (!name.empty() && (name.front() == L' ' || name.front() == L'.')) name.erase(name.begin());
+    while (!name.empty() && (name.back() == L' ' || name.back() == L'.')) name.pop_back();
+    if (name.empty()) name = L"download.bin";
+    if (name.size() > 140) name.resize(140);
+    return name;
+}
+
+std::wstring GuessFilenameFromUrl(const std::wstring& url) {
+    size_t q = url.find_first_of(L"?#");
+    std::wstring clean = (q == std::wstring::npos) ? url : url.substr(0, q);
+    size_t slash = clean.find_last_of(L'/');
+    if (slash != std::wstring::npos && slash + 1 < clean.size()) {
+        std::wstring tail = clean.substr(slash + 1);
+        // Basic %20 decode
+        std::wstring decoded;
+        for (size_t i = 0; i < tail.size(); ++i) {
+            if (tail[i] == L'%' && i + 2 < tail.size()) {
+                wchar_t hex[3] = { tail[i + 1], tail[i + 2], 0 };
+                wchar_t* end = nullptr;
+                unsigned long v = wcstoul(hex, &end, 16);
+                if (end == hex + 2 && v >= 32 && v < 127) {
+                    decoded.push_back(static_cast<wchar_t>(v));
+                    i += 2;
+                    continue;
+                }
+            }
+            decoded.push_back(tail[i]);
+        }
+        if (!decoded.empty() && decoded.find(L'.') != std::wstring::npos) {
+            return SanitizeFilename(decoded);
+        }
+    }
+    return L"download.bin";
+}
+
+std::wstring ParseContentDispositionFilename(const std::wstring& header) {
+    if (header.empty()) return {};
+    std::wstring low = header;
+    for (auto& c : low) c = static_cast<wchar_t>(towlower(c));
+    size_t pos = low.find(L"filename=");
+    if (pos == std::wstring::npos) return {};
+    pos += 9;
+    if (pos < header.size() && header[pos] == L'"') {
+        size_t end = header.find(L'"', pos + 1);
+        if (end != std::wstring::npos) return SanitizeFilename(header.substr(pos + 1, end - pos - 1));
+    } else {
+        size_t end = header.find(L';', pos);
+        std::wstring val = (end == std::wstring::npos) ? header.substr(pos) : header.substr(pos, end - pos);
+        return SanitizeFilename(val);
+    }
+    return {};
+}
+
+std::wstring DeduplicatePath(const std::wstring& dir, const std::wstring& filename) {
+    std::wstring base = filename;
+    std::wstring ext;
+    size_t dot = filename.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0) {
+        base = filename.substr(0, dot);
+        ext = filename.substr(dot);
+    }
+    std::wstring candidate = dir + L"\\" + filename;
+    if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return candidate;
+    }
+    for (int i = 1; i <= 999; ++i) {
+        candidate = dir + L"\\" + base + L" (" + std::to_wstring(i) + L")" + ext;
+        if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            return candidate;
+        }
+    }
+    return dir + L"\\" + filename;
+}
+
+struct ProbeInfo {
+    bool ok = false;
+    std::wstring finalUrl;
+    std::wstring dispFilename;
+    int64_t contentLength = -1;
+    bool supportsRanges = false;
+};
+
+struct CrackedUrl {
+    bool ok = false;
+    std::wstring host;
+    std::wstring path;
+    INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+    bool https = true;
+};
+
+CrackedUrl CrackUrlW(const std::wstring& url) {
+    CrackedUrl out;
+    URL_COMPONENTSW uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[256]{};
+    wchar_t pathBuf[4096]{};
+    uc.lpszHostName = hostBuf;
+    uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = 4096;
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return out;
+    out.ok = true;
+    out.host = hostBuf;
+    out.path = pathBuf[0] ? std::wstring(pathBuf) : L"/";
+    out.port = uc.nPort;
+    out.https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    return out;
+}
+
+std::wstring QueryHeaderString(HINTERNET hRequest, DWORD infoLevel, const wchar_t* customName = nullptr) {
+    DWORD sz = 0;
+    WinHttpQueryHeaders(hRequest, infoLevel, customName ? customName : WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &sz, WINHTTP_NO_HEADER_INDEX);
+    if (sz == 0) return {};
+    std::wstring out(sz / sizeof(wchar_t), L'\0');
+    if (WinHttpQueryHeaders(hRequest, infoLevel, customName ? customName : WINHTTP_HEADER_NAME_BY_INDEX, out.data(), &sz, WINHTTP_NO_HEADER_INDEX)) {
+        while (!out.empty() && out.back() == L'\0') out.pop_back();
+        return out;
+    }
+    return {};
+}
+
+ProbeInfo ProbeDownloadUrl(const std::wstring& url, const std::wstring& ua, const std::wstring& cookies) {
+    ProbeInfo info;
+    info.finalUrl = url;
+    CrackedUrl cu = CrackUrlW(url);
+    if (!cu.ok) return info;
+
+    std::wstring agent = ua.empty() ? L"NanamiBrowser/Rotator" : ua;
+    HINTERNET hSession = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return info;
+    WinHttpSetTimeouts(hSession, 10000, 10000, 15000, 20000);
+    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+
+    // Try GET with Range: bytes=0-0 (works even on CDNs like GitHub/S3 that reject HEAD or omit Accept-Ranges on HEAD!)
+    HINTERNET hConnect = WinHttpConnect(hSession, cu.host.c_str(), cu.port, 0);
+    if (hConnect) {
+        DWORD flags = cu.https ? WINHTTP_FLAG_SECURE : 0;
+        HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", cu.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (hReq) {
+            std::wstring hdrs = L"Range: bytes=0-0\r\n";
+            if (!cookies.empty()) hdrs += L"Cookie: " + cookies + L"\r\n";
+            if (WinHttpSendRequest(hReq, hdrs.c_str(), static_cast<DWORD>(hdrs.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                WinHttpReceiveResponse(hReq, nullptr)) {
+                DWORD status = 0;
+                DWORD stSz = sizeof(status);
+                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSz, WINHTTP_NO_HEADER_INDEX);
+
+                // Query final redirected URL
+                DWORD urlSz = 0;
+                WinHttpQueryOption(hReq, WINHTTP_OPTION_URL, nullptr, &urlSz);
+                if (urlSz > 0) {
+                    std::wstring finalU(urlSz / sizeof(wchar_t), L'\0');
+                    if (WinHttpQueryOption(hReq, WINHTTP_OPTION_URL, finalU.data(), &urlSz)) {
+                        while (!finalU.empty() && finalU.back() == L'\0') finalU.pop_back();
+                        if (!finalU.empty()) info.finalUrl = finalU;
+                    }
+                }
+
+                std::wstring disp = QueryHeaderString(hReq, WINHTTP_QUERY_CUSTOM, L"Content-Disposition");
+                info.dispFilename = ParseContentDispositionFilename(disp);
+
+                if (status == 206) {
+                    info.ok = true;
+                    info.supportsRanges = true;
+                    // Parse Content-Range: bytes 0-0/123456
+                    std::wstring cr = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_RANGE);
+                    size_t slash = cr.find(L'/');
+                    if (slash != std::wstring::npos) {
+                        std::wstring totalStr = cr.substr(slash + 1);
+                        int64_t total = _wcstoi64(totalStr.c_str(), nullptr, 10);
+                        if (total > 0) info.contentLength = total;
+                    }
+                } else if (status >= 200 && status < 300) {
+                    info.ok = true;
+                    std::wstring cl = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_LENGTH);
+                    if (!cl.empty()) {
+                        int64_t total = _wcstoi64(cl.c_str(), nullptr, 10);
+                        if (total > 0) info.contentLength = total;
+                    }
+                    std::wstring ar = QueryHeaderString(hReq, WINHTTP_QUERY_ACCEPT_RANGES);
+                    std::wstring arLow = ar;
+                    for (auto& c : arLow) c = static_cast<wchar_t>(towlower(c));
+                    info.supportsRanges = (arLow.find(L"bytes") != std::wstring::npos);
+                }
+            }
+            WinHttpCloseHandle(hReq);
+        }
+        WinHttpCloseHandle(hConnect);
+    }
+    WinHttpCloseHandle(hSession);
+    return info;
+}
+
+bool WriteAtOffset(HANDLE hFile, int64_t offset, const char* data, DWORD len) {
+    OVERLAPPED ov{};
+    ov.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFULL);
+    ov.OffsetHigh = static_cast<DWORD>((static_cast<uint64_t>(offset) >> 32) & 0xFFFFFFFFULL);
+    DWORD written = 0;
+    return WriteFile(hFile, data, len, &written, &ov) && written == len;
+}
+
+} // namespace
+
+DownloadManager::DownloadManager(NotifyCallback onChanged)
+    : m_onChanged(std::move(onChanged)) {
+    LoadHistory();
+}
+
+DownloadManager::~DownloadManager() {
+    m_shuttingDown = true;
+    std::lock_guard<std::mutex> lk(m_mutex);
+    for (auto& t : m_tasks) {
+        t->cancelRequested = true;
+    }
+}
+
+std::wstring DownloadManager::GetDownloadsFolder() const {
+    PWSTR dlPath = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &dlPath)) && dlPath) {
+        std::wstring out(dlPath);
+        CoTaskMemFree(dlPath);
+        return out;
+    }
+    std::wstring fallback = GetAppDataRoot() + L"\\Downloads";
+    CreateDirectoryW(fallback.c_str(), nullptr);
+    return fallback;
+}
+
+void DownloadManager::LoadHistory() {
+    std::ifstream ifs(DownloadsHistoryPath(), std::ios::binary);
+    if (!ifs) return;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        // status \t totalBytes \t filename \t savePath \t url
+        std::vector<std::string> parts;
+        size_t start = 0;
+        while (true) {
+            size_t tab = line.find('\t', start);
+            if (tab == std::string::npos) {
+                parts.push_back(line.substr(start));
+                break;
+            }
+            parts.push_back(line.substr(start, tab - start));
+            start = tab + 1;
+        }
+        if (parts.size() < 5) continue;
+        auto task = std::make_shared<DownloadTask>();
+        task->id = m_nextId++;
+        int st = std::atoi(parts[0].c_str());
+        if (st == static_cast<int>(DownloadStatus::Downloading) || st == static_cast<int>(DownloadStatus::Connecting)) {
+            st = static_cast<int>(DownloadStatus::Paused);
+        }
+        task->status = st;
+        int64_t total = _strtoi64(parts[1].c_str(), nullptr, 10);
+        task->totalBytes = total;
+        if (st == static_cast<int>(DownloadStatus::Completed)) {
+            task->downloadedBytes = total;
+        }
+        task->filename = Utf8ToWide(parts[2]);
+        task->savePath = Utf8ToWide(parts[3]);
+        task->url = Utf8ToWide(parts[4]);
+        m_tasks.push_back(std::move(task));
+        if (m_tasks.size() >= 60) break;
+    }
+}
+
+void DownloadManager::SaveHistoryLocked() const {
+    std::ofstream ofs(DownloadsHistoryPath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return;
+    auto clean = [](std::wstring s) {
+        for (auto& c : s) {
+            if (c == L'\t' || c == L'\r' || c == L'\n') c = L' ';
+        }
+        return WideToUtf8(s);
+    };
+    size_t count = 0;
+    for (const auto& t : m_tasks) {
+        if (count++ >= 60) break;
+        ofs << t->status.load() << "\t"
+            << t->totalBytes.load() << "\t"
+            << clean(t->filename) << "\t"
+            << clean(t->savePath) << "\t"
+            << clean(t->url) << "\n";
+    }
+}
+
+void DownloadManager::NotifyChanged() {
+    if (m_onChanged && !m_shuttingDown.load()) {
+        m_onChanged();
+    }
+}
+
+int DownloadManager::StartDownload(
+    const std::wstring& url,
+    const std::wstring& suggestedFilename,
+    const std::wstring& userAgent,
+    const std::wstring& cookieHeader
+) {
+    auto task = std::make_shared<DownloadTask>();
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        task->id = m_nextId++;
+        task->url = url;
+        task->finalUrl = url;
+        task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
+        task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+        task->userAgent = userAgent;
+        task->cookieHeader = cookieHeader;
+        task->status = static_cast<int>(DownloadStatus::Connecting);
+        m_tasks.insert(m_tasks.begin(), task);
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
+    LaunchTaskThread(task, false);
+    return task->id;
+}
+
+void DownloadManager::LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume) {
+    std::thread([this, task, isResume]() {
+        RunTask(task, isResume);
+    }).detach();
+}
+
+void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume) {
+    task->pauseRequested = false;
+    task->cancelRequested = false;
+    task->status = static_cast<int>(DownloadStatus::Connecting);
+    task->speedBytesPerSec = 0.0;
+    NotifyChanged();
+
+    if (!isResume || task->segments.empty()) {
+        ProbeInfo probe = ProbeDownloadUrl(task->url, task->userAgent, task->cookieHeader);
+        if (task->cancelRequested.load() || m_shuttingDown.load()) {
+            task->status = static_cast<int>(DownloadStatus::Canceled);
+            NotifyChanged();
+            return;
+        }
+
+        if (!probe.ok) {
+            // Even if Range probe returned non-200 (some servers dislike Range: 0-0), fall back to direct single stream!
+            task->finalUrl = task->url;
+            task->supportsRanges = false;
+            task->totalBytes = 0;
+        } else {
+            task->finalUrl = probe.finalUrl;
+            task->supportsRanges = probe.supportsRanges;
+            if (probe.contentLength > 0) task->totalBytes = probe.contentLength;
+            if (!probe.dispFilename.empty()) {
+                std::lock_guard<std::mutex> lk(m_mutex);
+                task->filename = probe.dispFilename;
+                task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+            }
+        }
+
+        int64_t total = task->totalBytes.load();
+        int segCount = (task->supportsRanges.load() && total >= kMinSplitSizeBytes) ? kDefaultSegments : 1;
+        {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            task->segments.clear();
+            if (segCount > 1) {
+                int64_t chunk = total / segCount;
+                for (int i = 0; i < segCount; ++i) {
+                    auto seg = std::make_shared<SegmentRuntime>();
+                    seg->start = i * chunk;
+                    seg->end = (i == segCount - 1) ? (total - 1) : ((i + 1) * chunk - 1);
+                    seg->downloaded = 0;
+                    task->segments.push_back(std::move(seg));
+                }
+            } else {
+                auto seg = std::make_shared<SegmentRuntime>();
+                seg->start = 0;
+                seg->end = total > 0 ? (total - 1) : -1;
+                seg->downloaded = 0;
+                task->segments.push_back(std::move(seg));
+            }
+        }
+
+        // Create and pre-allocate file cleanly
+        HANDLE hInit = CreateFileW(
+            task->savePath.c_str(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
+        );
+        if (hInit == INVALID_HANDLE_VALUE) {
+            {
+                std::lock_guard<std::mutex> mlk(task->metaMutex);
+                task->errorMessage = L"Could not create file in Downloads";
+            }
+            task->status = static_cast<int>(DownloadStatus::Failed);
+            NotifyChanged();
+            return;
+        }
+        if (total > 0) {
+            LARGE_INTEGER li{};
+            li.QuadPart = total;
+            SetFilePointerEx(hInit, li, nullptr, FILE_BEGIN);
+            SetEndOfFile(hInit);
+        }
+        CloseHandle(hInit);
+    }
+
+    task->status = static_cast<int>(DownloadStatus::Downloading);
+    NotifyChanged();
+
+    std::vector<std::shared_ptr<SegmentRuntime>> segs;
+    {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        segs = task->segments;
+    }
+
+    bool multiSegment = (segs.size() > 1);
+    std::wstring targetUrl = task->finalUrl.empty() ? task->url : task->finalUrl;
+    CrackedUrl cu = CrackUrlW(targetUrl);
+    if (!cu.ok) {
+        {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            task->errorMessage = L"Invalid download URL";
+        }
+        task->status = static_cast<int>(DownloadStatus::Failed);
+        NotifyChanged();
+        return;
+    }
+
+    std::atomic<bool> anyFailed{ false };
+    std::atomic<bool> speedStop{ false };
+
+    // Speed meter thread (samples downloaded bytes every 400ms)
+    std::thread speedThread([task, &speedStop]() {
+        int64_t prevBytes = task->downloadedBytes.load();
+        auto prevTime = std::chrono::steady_clock::now();
+        while (!speedStop.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            if (speedStop.load()) break;
+            auto now = std::chrono::steady_clock::now();
+            double secs = std::chrono::duration<double>(now - prevTime).count();
+            int64_t curBytes = task->downloadedBytes.load();
+            if (secs > 0.05) {
+                double inst = static_cast<double>(curBytes - prevBytes) / secs;
+                double old = task->speedBytesPerSec.load();
+                task->speedBytesPerSec = (old <= 0.1) ? inst : (old * 0.6 + inst * 0.4);
+                prevBytes = curBytes;
+                prevTime = now;
+            }
+        }
+    });
+
+    std::vector<std::thread> workers;
+    workers.reserve(segs.size());
+    for (auto& seg : segs) {
+        workers.emplace_back([this, task, seg, cu, multiSegment, &anyFailed]() {
+            int64_t segLen = (seg->end >= seg->start) ? (seg->end - seg->start + 1) : -1;
+            if (segLen > 0 && seg->downloaded.load() >= segLen) {
+                return; // Segment already finished before pause
+            }
+
+            std::wstring agent = task->userAgent.empty() ? L"NanamiBrowser/Rotator" : task->userAgent;
+            HINTERNET hSession = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (!hSession) { anyFailed = true; return; }
+            WinHttpSetTimeouts(hSession, 12000, 12000, 20000, 30000);
+            DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+            WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+
+            HINTERNET hConnect = WinHttpConnect(hSession, cu.host.c_str(), cu.port, 0);
+            if (!hConnect) {
+                WinHttpCloseHandle(hSession);
+                anyFailed = true;
+                return;
+            }
+
+            DWORD flags = cu.https ? WINHTTP_FLAG_SECURE : 0;
+            HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", cu.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+            if (!hReq) {
+                WinHttpCloseHandle(hConnect);
+                WinHttpCloseHandle(hSession);
+                anyFailed = true;
+                return;
+            }
+
+            std::wstring hdrs;
+            int64_t resumePos = seg->start + seg->downloaded.load();
+            if (multiSegment || (task->supportsRanges.load() && seg->downloaded.load() > 0)) {
+                hdrs += L"Range: bytes=" + std::to_wstring(resumePos) + L"-";
+                if (seg->end >= seg->start) hdrs += std::to_wstring(seg->end);
+                hdrs += L"\r\n";
+            }
+            if (!task->cookieHeader.empty()) {
+                hdrs += L"Cookie: " + task->cookieHeader + L"\r\n";
+            }
+
+            bool ok = false;
+            if (WinHttpSendRequest(
+                    hReq,
+                    hdrs.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrs.c_str(),
+                    static_cast<DWORD>(hdrs.size()),
+                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                WinHttpReceiveResponse(hReq, nullptr)) {
+                DWORD status = 0;
+                DWORD stSz = sizeof(status);
+                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSz, WINHTTP_NO_HEADER_INDEX);
+
+                if (status >= 200 && status < 300) {
+                    if (!multiSegment && task->totalBytes.load() <= 0) {
+                        std::wstring cl = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_LENGTH);
+                        if (!cl.empty()) {
+                            int64_t total = _wcstoi64(cl.c_str(), nullptr, 10);
+                            if (total > 0) task->totalBytes = total;
+                        }
+                    }
+
+                    HANDLE hFile = CreateFileW(
+                        task->savePath.c_str(),
+                        GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        nullptr,
+                        OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL,
+                        nullptr
+                    );
+                    if (hFile != INVALID_HANDLE_VALUE) {
+                        std::vector<char> buf(64 * 1024);
+                        int64_t writeOffset = resumePos;
+                        ok = true;
+                        while (!task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load()) {
+                            DWORD bytesRead = 0;
+                            if (!WinHttpReadData(hReq, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead)) {
+                                ok = false;
+                                break;
+                            }
+                            if (bytesRead == 0) break;
+                            if (!WriteAtOffset(hFile, writeOffset, buf.data(), bytesRead)) {
+                                ok = false;
+                                break;
+                            }
+                            writeOffset += bytesRead;
+                            seg->downloaded += bytesRead;
+                            task->downloadedBytes += bytesRead;
+                        }
+                        CloseHandle(hFile);
+                    }
+                }
+            }
+
+            if (!ok && !task->cancelRequested.load() && !task->pauseRequested.load()) {
+                anyFailed = true;
+            }
+            WinHttpCloseHandle(hReq);
+            WinHttpCloseHandle(hConnect);
+            WinHttpCloseHandle(hSession);
+        });
+    }
+
+    for (auto& w : workers) {
+        if (w.joinable()) w.join();
+    }
+    speedStop = true;
+    if (speedThread.joinable()) speedThread.join();
+    task->speedBytesPerSec = 0.0;
+
+    if (task->cancelRequested.load() || m_shuttingDown.load()) {
+        task->status = static_cast<int>(DownloadStatus::Canceled);
+        DeleteFileW(task->savePath.c_str());
+    } else if (task->pauseRequested.load()) {
+        task->status = static_cast<int>(DownloadStatus::Paused);
+    } else if (anyFailed.load()) {
+        {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            if (task->errorMessage.empty()) task->errorMessage = L"Network interrupted";
+        }
+        task->status = static_cast<int>(DownloadStatus::Failed);
+    } else {
+        int64_t dl = task->downloadedBytes.load();
+        if (task->totalBytes.load() <= 0 && dl > 0) task->totalBytes = dl;
+        task->status = static_cast<int>(DownloadStatus::Completed);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
+}
+
+void DownloadManager::PauseDownload(int id) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    for (auto& t : m_tasks) {
+        if (t->id == id) {
+            t->pauseRequested = true;
+            break;
+        }
+    }
+}
+
+void DownloadManager::ResumeDownload(int id) {
+    std::shared_ptr<DownloadTask> target;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id) {
+                auto st = static_cast<DownloadStatus>(t->status.load());
+                if (st == DownloadStatus::Paused || st == DownloadStatus::Failed) {
+                    target = t;
+                }
+                break;
+            }
+        }
+    }
+    if (target) {
+        bool canResume = target->supportsRanges.load() && (GetFileAttributesW(target->savePath.c_str()) != INVALID_FILE_ATTRIBUTES);
+        if (!canResume) {
+            target->downloadedBytes = 0;
+            std::lock_guard<std::mutex> mlk(target->metaMutex);
+            target->segments.clear();
+        }
+        LaunchTaskThread(target, canResume);
+    }
+}
+
+void DownloadManager::CancelDownload(int id) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    for (auto& t : m_tasks) {
+        if (t->id == id) {
+            t->cancelRequested = true;
+            if (static_cast<DownloadStatus>(t->status.load()) == DownloadStatus::Paused) {
+                t->status = static_cast<int>(DownloadStatus::Canceled);
+                DeleteFileW(t->savePath.c_str());
+                SaveHistoryLocked();
+            }
+            break;
+        }
+    }
+    NotifyChanged();
+}
+
+void DownloadManager::RetryDownload(int id) {
+    std::shared_ptr<DownloadTask> target;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id) {
+                target = t;
+                target->downloadedBytes = 0;
+                std::lock_guard<std::mutex> mlk(target->metaMutex);
+                target->segments.clear();
+                target->errorMessage.clear();
+                break;
+            }
+        }
+    }
+    if (target) LaunchTaskThread(target, false);
+}
+
+void DownloadManager::RemoveDownload(int id) {
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto it = m_tasks.begin(); it != m_tasks.end(); ++it) {
+            if ((*it)->id == id) {
+                (*it)->cancelRequested = true;
+                m_tasks.erase(it);
+                break;
+            }
+        }
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
+}
+
+void DownloadManager::ClearFinished() {
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        m_tasks.erase(
+            std::remove_if(m_tasks.begin(), m_tasks.end(), [](const std::shared_ptr<DownloadTask>& t) {
+                auto st = static_cast<DownloadStatus>(t->status.load());
+                return st == DownloadStatus::Completed || st == DownloadStatus::Failed || st == DownloadStatus::Canceled;
+            }),
+            m_tasks.end()
+        );
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
+}
+
+std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    std::vector<DownloadItemSnapshot> out;
+    out.reserve(m_tasks.size());
+    for (const auto& t : m_tasks) {
+        DownloadItemSnapshot s;
+        s.id = t->id;
+        s.url = t->url;
+        s.filename = t->filename;
+        s.savePath = t->savePath;
+        s.status = static_cast<DownloadStatus>(t->status.load());
+        s.totalBytes = t->totalBytes.load();
+        s.downloadedBytes = t->downloadedBytes.load();
+        s.speedBytesPerSec = t->speedBytesPerSec.load();
+        {
+            std::lock_guard<std::mutex> mlk(t->metaMutex);
+            s.errorMessage = t->errorMessage;
+            s.segmentCount = (std::max)(1, static_cast<int>(t->segments.size()));
+            for (const auto& seg : t->segments) {
+                s.segments.push_back({ seg->start, seg->end, seg->downloaded.load() });
+            }
+        }
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+bool DownloadManager::HasActiveDownloads() const {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    for (const auto& t : m_tasks) {
+        auto st = static_cast<DownloadStatus>(t->status.load());
+        if (st == DownloadStatus::Connecting || st == DownloadStatus::Downloading) return true;
+    }
+    return false;
+}

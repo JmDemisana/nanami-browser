@@ -140,6 +140,8 @@ jobs:
             desktop\src\context_menu.cpp ^
             desktop\src\core_bridge.cpp ^
             desktop\src\default_browser.cpp ^
+            desktop\src\download_manager.cpp ^
+            desktop\src\downloads_panel.cpp ^
             desktop\src\history_panel.cpp ^
             desktop\src\password_panel.cpp ^
             desktop\src\prompt_card.cpp ^

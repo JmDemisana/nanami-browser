@@ -23,6 +23,8 @@
 #include "context_menu.h"
 #include "core_bridge.h"
 #include "default_browser.h"
+#include "download_manager.h"
+#include "downloads_panel.h"
 #include "error_page.h"
 #include "history_panel.h"
 #include "password_panel.h"
@@ -44,6 +46,7 @@ constexpr UINT WM_APP_TRANSLATE_RESULT = WM_APP + 4;
 constexpr UINT WM_APP_AGENT_CMD = WM_APP + 5;
 constexpr UINT WM_APP_UPDATE_READY = WM_APP + 6;
 constexpr UINT WM_APP_HIRES_ICON = WM_APP + 7;
+constexpr UINT WM_APP_DOWNLOADS_CHANGED = WM_APP + 8;
 
 struct TranslateBatchResult {
     int batchId = 0;
@@ -163,12 +166,13 @@ enum class RailAction {
     Back = 2,
     Forward = 3,
     Reload = 4,
-    Translate = 5,
-    Scripts = 6,
-    Passwords = 7,
-    Shield = 8,
-    HistoryDevices = 9,
-    Settings = 10
+    Downloads = 5,
+    Translate = 6,
+    Scripts = 7,
+    Passwords = 8,
+    Shield = 9,
+    HistoryDevices = 10,
+    Settings = 11
 };
 
 struct RailItem {
@@ -366,6 +370,7 @@ public:
         if (m_webview18) m_webview18->Release();
         if (m_webview15) m_webview15->Release();
         if (m_webview11) m_webview11->Release();
+        if (m_webview4) m_webview4->Release();
         if (m_webview2) m_webview2->Release();
         if (m_webview) m_webview->Release();
         if (m_controller) {
@@ -521,6 +526,26 @@ public:
         m_scripts->Create(m_hInstance, m_hwnd);
         m_cachedScripts = LoadUserScripts();
 
+        m_downloadManager = std::make_unique<DownloadManager>([this]() {
+            if (IsWindow(m_hwnd)) {
+                PostMessageW(m_hwnd, WM_APP_DOWNLOADS_CHANGED, 0, 0);
+            }
+        });
+        m_downloads = std::make_unique<DownloadsPanel>(
+            *m_downloadManager,
+            [this](int id, int act) { HandleDownloadAction(id, act); },
+            [this](bool openFolder) {
+                if (openFolder) {
+                    std::wstring dir = m_downloadManager->GetDownloadsFolder();
+                    ShellExecuteW(m_hwnd, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                } else {
+                    m_downloadManager->ClearFinished();
+                }
+            },
+            [this]() { FocusWebView(); }
+        );
+        m_downloads->Create(m_hInstance, m_hwnd);
+
         m_prompt = std::make_unique<PromptCard>();
         m_prompt->Create(m_hInstance, m_hwnd);
 
@@ -570,6 +595,7 @@ private:
         if (m_history && m_history->IsVisible()) m_history->Hide();
         if (m_passwords && m_passwords->IsVisible()) m_passwords->Hide();
         if (m_scripts && m_scripts->IsVisible()) m_scripts->Hide();
+        if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
         if (m_contextMenu && m_contextMenu->IsVisible()) m_contextMenu->Hide();
     }
 
@@ -630,6 +656,79 @@ private:
             L"})();";
         m_webview->ExecuteScript(script.c_str(), nullptr);
         FocusWebView();
+    }
+
+    void HandleDownloadAction(int id, int act) {
+        if (!m_downloadManager) return;
+        if (act == 1) { m_downloadManager->PauseDownload(id); return; }
+        if (act == 2) { m_downloadManager->ResumeDownload(id); return; }
+        if (act == 3) { m_downloadManager->CancelDownload(id); return; }
+        if (act == 4) { m_downloadManager->RetryDownload(id); return; }
+        if (act == 7) { m_downloadManager->RemoveDownload(id); return; }
+
+        auto snaps = m_downloadManager->GetSnapshots();
+        for (const auto& s : snaps) {
+            if (s.id != id) continue;
+            if (act == 5) {
+                ShellExecuteW(m_hwnd, L"open", s.savePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (act == 6) {
+                std::wstring arg = L"/select,\"" + s.savePath + L"\"";
+                ShellExecuteW(m_hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+            }
+            break;
+        }
+    }
+
+    void StartSplitDownloadWithCookies(const std::wstring& url, const std::wstring& suggestedFilename) {
+        if (!m_downloadManager || url.empty()) return;
+        std::wstring ua = ComposeUserAgent(m_mobileSiteMode ? 4 : m_devicePresetIndex, m_browserPresetIndex);
+        if (m_webview2) {
+            ICoreWebView2CookieManager* cm = nullptr;
+            if (SUCCEEDED(m_webview2->get_CookieManager(&cm)) && cm) {
+                auto* cb = MakeCallback<
+                    ICoreWebView2GetCookiesCompletedHandler,
+                    HRESULT,
+                    ICoreWebView2CookieList*
+                >([this, url, suggestedFilename, ua](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+                    std::wstring cookieHdr;
+                    if (SUCCEEDED(hr) && list) {
+                        UINT count = 0;
+                        list->get_Count(&count);
+                        for (UINT i = 0; i < count; ++i) {
+                            ICoreWebView2Cookie* c = nullptr;
+                            if (SUCCEEDED(list->GetValueAtIndex(i, &c)) && c) {
+                                LPWSTR n = nullptr;
+                                LPWSTR v = nullptr;
+                                if (SUCCEEDED(c->get_Name(&n)) && SUCCEEDED(c->get_Value(&v)) && n && v) {
+                                    if (!cookieHdr.empty()) cookieHdr += L"; ";
+                                    cookieHdr += n;
+                                    cookieHdr += L"=";
+                                    cookieHdr += v;
+                                }
+                                if (n) CoTaskMemFree(n);
+                                if (v) CoTaskMemFree(v);
+                                c->Release();
+                            }
+                        }
+                    }
+                    m_downloadManager->StartDownload(url, suggestedFilename, ua, cookieHdr);
+                    if (m_downloads && !m_downloads->IsVisible()) {
+                        HideAllOverlays();
+                        m_downloads->Show(RailWidth());
+                    }
+                    return S_OK;
+                });
+                cm->GetCookies(url.c_str(), cb);
+                cb->Release();
+                cm->Release();
+                return;
+            }
+        }
+        m_downloadManager->StartDownload(url, suggestedFilename, ua, L"");
+        if (m_downloads && !m_downloads->IsVisible()) {
+            HideAllOverlays();
+            m_downloads->Show(RailWidth());
+        }
     }
 
     void PromptImportPasswordsCsv() {
@@ -1484,6 +1583,44 @@ private:
             ctxMenu->Release();
         }
 
+        // 2c. Intercept all downloads and route HTTP/HTTPS files to our 8-segment IDM-style Split Download Manager
+        if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview4))) && m_webview4) {
+            auto* dlStarting = MakeCallback<
+                ICoreWebView2DownloadStartingEventHandler,
+                ICoreWebView2*,
+                ICoreWebView2DownloadStartingEventArgs*
+            >([this](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) -> HRESULT {
+                if (!args) return S_OK;
+                ICoreWebView2DownloadOperation* op = nullptr;
+                std::wstring uri;
+                std::wstring suggestedName;
+                if (SUCCEEDED(args->get_DownloadOperation(&op)) && op) {
+                    LPWSTR uPtr = nullptr;
+                    if (SUCCEEDED(op->get_Uri(&uPtr)) && uPtr) {
+                        uri = uPtr;
+                        CoTaskMemFree(uPtr);
+                    }
+                    op->Release();
+                }
+                LPWSTR pPtr = nullptr;
+                if (SUCCEEDED(args->get_ResultFilePath(&pPtr)) && pPtr) {
+                    std::wstring full(pPtr);
+                    CoTaskMemFree(pPtr);
+                    size_t sl = full.find_last_of(L"\\/");
+                    suggestedName = (sl == std::wstring::npos) ? full : full.substr(sl + 1);
+                }
+
+                if (uri.rfind(L"http://", 0) == 0 || uri.rfind(L"https://", 0) == 0) {
+                    args->put_Handled(TRUE);
+                    args->put_Cancel(TRUE);
+                    StartSplitDownloadWithCookies(uri, suggestedName);
+                }
+                return S_OK;
+            });
+            m_webview4->add_DownloadStarting(dlStarting, &token);
+            dlStarting->Release();
+        }
+
         // 3. Lower-Left Prompt Card for External App URI launches (discord://, steam://, mailto:, etc.)
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview18))) && m_webview18) {
             auto* extUri = MakeCallback<
@@ -1680,6 +1817,9 @@ private:
             }
 
             SyncNavigationState();
+            if (isSuccess && (m_currentUrl.rfind(L"http://", 0) == 0 || m_currentUrl.rfind(L"https://", 0) == 0)) {
+                m_isShowingErrorPage = false;
+            }
             RefreshWindowFavicon();
             InjectCosmeticCss();
             InjectUserScripts(true);
@@ -1834,6 +1974,9 @@ private:
             } else if (ctrl && vk == 'H') {
                 args->put_Handled(TRUE);
                 TriggerRailAction(RailAction::HistoryDevices);
+            } else if (ctrl && vk == 'J') {
+                args->put_Handled(TRUE);
+                TriggerRailAction(RailAction::Downloads);
             } else if (ctrl && vk == 'W') {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
@@ -2334,18 +2477,25 @@ private:
         pushTop(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
         pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
 
-        // Bottom 6 tool icons: Translate -> Scripts & Styles -> Passwords -> Ad Blocking -> History & Devices -> Settings
-        int bottomCount = 6;
+        // Bottom 7 tool icons: Downloads -> Translate -> Scripts & Styles -> Passwords -> Ad Blocking -> History & Devices -> Settings
+        int bottomCount = 7;
         int bottomTotalH = bottomCount * btnSize + (bottomCount - 1) * gap;
         int bottomStart = (std::max)(y + Scale(8), height - bottomTotalH - Scale(8));
 
         m_railItems.push_back({
+            RailAction::Downloads,
+            L"\uE896",
+            L"Downloads (Ctrl+J)",
+            { padX, bottomStart, padX + btnSize, bottomStart + btnSize }
+        });
+        int trY = bottomStart + btnSize + gap;
+        m_railItems.push_back({
             RailAction::Translate,
             L"\uE8C1",
             m_isTranslated ? L"Show original page" : L"Translate page to English",
-            { padX, bottomStart, padX + btnSize, bottomStart + btnSize }
+            { padX, trY, padX + btnSize, trY + btnSize }
         });
-        int scrY = bottomStart + btnSize + gap;
+        int scrY = trY + btnSize + gap;
         m_railItems.push_back({
             RailAction::Scripts,
             L"\uE943",
@@ -2412,6 +2562,14 @@ private:
             case RailAction::Reload:
                 ReloadOrStop();
                 break;
+            case RailAction::Downloads: {
+                bool toggleOff = m_downloads && (m_downloads->IsVisible() || m_downloads->WasJustHidden());
+                HideAllOverlays();
+                if (!toggleOff && m_downloads) {
+                    m_downloads->Show(RailWidth());
+                }
+                break;
+            }
             case RailAction::Translate:
                 TogglePageTranslate();
                 break;
@@ -2550,6 +2708,8 @@ private:
                     fg = kAccentFg;
                 } else if (item.action == RailAction::Shield) {
                     fg = shieldPaused ? kIconMuted : kAccentFg;
+                } else if (item.action == RailAction::Downloads) {
+                    fg = (m_downloadManager && m_downloadManager->HasActiveDownloads()) ? kAccentFg : (hovered ? kIconNormal : kIconSubtle);
                 } else if (item.action == RailAction::Scripts) {
                     fg = (CountRunningScripts() > 0) ? kAccentFg : (hovered ? kIconNormal : kIconSubtle);
                 } else if ((item.action == RailAction::Settings || item.action == RailAction::HistoryDevices || item.action == RailAction::Passwords || (item.action == RailAction::Translate && !m_isTranslated)) && !hovered) {
@@ -2597,6 +2757,7 @@ private:
                 if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
                 if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
                 if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
+                if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 InvalidateRailOnly();
                 return 0;
@@ -2608,6 +2769,7 @@ private:
                 if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
                 if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
                 if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
+                if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 return 0;
 
@@ -2696,6 +2858,10 @@ private:
                 }
                 if (ctrl && wParam == 'H') {
                     TriggerRailAction(RailAction::HistoryDevices);
+                    return 0;
+                }
+                if (ctrl && wParam == 'J') {
+                    TriggerRailAction(RailAction::Downloads);
                     return 0;
                 }
                 if (ctrl && wParam == 'W') {
@@ -2837,6 +3003,14 @@ private:
                 return 0;
             }
 
+            case WM_APP_DOWNLOADS_CHANGED: {
+                if (m_downloads && m_downloads->IsVisible()) {
+                    m_downloads->RefreshLive();
+                }
+                InvalidateRailOnly();
+                return 0;
+            }
+
             case WM_CLOSE:
                 SaveWindowState(hwnd);
                 DestroyWindow(hwnd);
@@ -2899,6 +3073,8 @@ private:
     std::unique_ptr<HistoryPanel> m_history;
     std::unique_ptr<PasswordPanel> m_passwords;
     std::unique_ptr<ScriptsPanel> m_scripts;
+    std::unique_ptr<DownloadManager> m_downloadManager;
+    std::unique_ptr<DownloadsPanel> m_downloads;
     std::unique_ptr<PromptCard> m_prompt;
     std::unique_ptr<ContextMenuPopup> m_contextMenu;
     std::unique_ptr<AgentBridge> m_agentBridge;
@@ -2908,6 +3084,7 @@ private:
     ICoreWebView2Controller* m_controller = nullptr;
     ICoreWebView2* m_webview = nullptr;
     ICoreWebView2_2* m_webview2 = nullptr;
+    ICoreWebView2_4* m_webview4 = nullptr;
     ICoreWebView2_11* m_webview11 = nullptr;
     ICoreWebView2_15* m_webview15 = nullptr;
     ICoreWebView2_18* m_webview18 = nullptr;

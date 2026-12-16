@@ -393,10 +393,12 @@ void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const
 void PasswordPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding || m_authenticating) return;
     m_isHiding = true;
-    m_revealed = false;
     if (m_searchEdit) ShowWindow(m_searchEdit, SW_HIDE);
     m_lastHideTick = GetTickCount64();
-    ShowWindow(m_hwnd, SW_HIDE);
+    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | AW_HOR_NEGATIVE);
+    if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
+    m_revealed = false;
+    m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
 }

@@ -250,7 +250,9 @@ void SettingsPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
     m_lastHideTick = GetTickCount64();
-    ShowWindow(m_hwnd, SW_HIDE);
+    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | AW_HOR_NEGATIVE);
+    if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
+    m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
 }

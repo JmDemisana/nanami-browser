@@ -1,0 +1,604 @@
+#include "downloads_panel.h"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace {
+
+constexpr wchar_t kDownloadsPanelClass[] = L"NanamiDownloadsSlideout";
+constexpr UINT_PTR kLiveRefreshTimerId = 901;
+
+constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
+constexpr COLORREF kCardBg = RGB(0x19, 0x1B, 0x22);
+constexpr COLORREF kCardHover = RGB(0x22, 0x25, 0x2F);
+constexpr COLORREF kActiveBg = RGB(0x16, 0x23, 0x39);
+constexpr COLORREF kDividerCol = RGB(0x26, 0x29, 0x34);
+constexpr COLORREF kOneUiBlue = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kTrackBg = RGB(0x2A, 0x2F, 0x3D);
+constexpr COLORREF kPillBg = RGB(0x24, 0x28, 0x34);
+constexpr COLORREF kPillAccentBg = RGB(0x1D, 0x32, 0x52);
+constexpr COLORREF kGreenFg = RGB(0x3E, 0xCF, 0x8E);
+constexpr COLORREF kRedFg = RGB(0xFF, 0x6B, 0x6B);
+constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
+constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
+
+HFONT CreateDlFluentFont(int px) {
+    HFONT f = CreateFontW(
+        -px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons"
+    );
+    if (!f) {
+        f = CreateFontW(
+            -px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets"
+        );
+    }
+    return f;
+}
+
+std::wstring FormatBytes(int64_t bytes) {
+    if (bytes <= 0) return L"0 B";
+    wchar_t buf[48]{};
+    if (bytes >= 1024LL * 1024 * 1024) {
+        swprintf_s(buf, L"%.2f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+    } else if (bytes >= 1024LL * 1024) {
+        swprintf_s(buf, L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else if (bytes >= 1024LL) {
+        swprintf_s(buf, L"%.0f KB", static_cast<double>(bytes) / 1024.0);
+    } else {
+        swprintf_s(buf, L"%lld B", static_cast<long long>(bytes));
+    }
+    return buf;
+}
+
+std::wstring FormatSpeed(double bps) {
+    if (bps < 1024.0) return L"";
+    wchar_t buf[48]{};
+    if (bps >= 1024.0 * 1024.0) {
+        swprintf_s(buf, L"%.1f MB/s", bps / (1024.0 * 1024.0));
+    } else {
+        swprintf_s(buf, L"%.0f KB/s", bps / 1024.0);
+    }
+    return buf;
+}
+
+} // namespace
+
+DownloadsPanel::DownloadsPanel(
+    DownloadManager& manager,
+    ActionCallback onAction,
+    FooterCallback onFooter,
+    DismissCallback onDismiss
+)
+    : m_manager(manager),
+      m_onAction(std::move(onAction)),
+      m_onFooter(std::move(onFooter)),
+      m_onDismiss(std::move(onDismiss)) {}
+
+DownloadsPanel::~DownloadsPanel() {
+    if (m_headerFont) DeleteObject(m_headerFont);
+    if (m_titleFont) DeleteObject(m_titleFont);
+    if (m_subFont) DeleteObject(m_subFont);
+    if (m_btnFont) DeleteObject(m_btnFont);
+    if (m_smallIconFont) DeleteObject(m_smallIconFont);
+    if (m_bgBrush) DeleteObject(m_bgBrush);
+    if (m_divBrush) DeleteObject(m_divBrush);
+    if (m_hwnd) DestroyWindow(m_hwnd);
+}
+
+int DownloadsPanel::Scale(int px) const {
+    return MulDiv(px, static_cast<int>(m_dpi), 96);
+}
+
+void DownloadsPanel::RebuildResources() {
+    if (m_resDpi == m_dpi && m_headerFont) return;
+    m_resDpi = m_dpi;
+
+    if (m_headerFont) DeleteObject(m_headerFont);
+    if (m_titleFont) DeleteObject(m_titleFont);
+    if (m_subFont) DeleteObject(m_subFont);
+    if (m_btnFont) DeleteObject(m_btnFont);
+    if (m_smallIconFont) DeleteObject(m_smallIconFont);
+    if (m_bgBrush) DeleteObject(m_bgBrush);
+    if (m_divBrush) DeleteObject(m_divBrush);
+
+    m_headerFont = CreateFontW(-Scale(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_titleFont = CreateFontW(-Scale(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_btnFont = CreateFontW(-Scale(11), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_smallIconFont = CreateDlFluentFont(Scale(11));
+
+    m_bgBrush = CreateSolidBrush(kPanelBg);
+    m_divBrush = CreateSolidBrush(kDividerCol);
+}
+
+bool DownloadsPanel::Create(HINSTANCE hInstance, HWND owner) {
+    m_owner = owner;
+    m_dpi = GetDpiForWindow(owner);
+    if (m_dpi == 0) m_dpi = 96;
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
+    wc.lpfnWndProc = DownloadsPanel::WndProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kDownloadsPanelClass;
+    RegisterClassExW(&wc);
+
+    m_hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        kDownloadsPanelClass,
+        L"",
+        WS_POPUP | WS_CLIPCHILDREN,
+        0, 0, Scale(322), Scale(520),
+        owner, nullptr, hInstance, this
+    );
+    if (!m_hwnd) return false;
+    RebuildResources();
+    return true;
+}
+
+void DownloadsPanel::Reposition(int railWidthPx) {
+    if (!m_hwnd || !m_owner) return;
+    m_railWidth = railWidthPx;
+    m_dpi = GetDpiForWindow(m_owner);
+    if (m_dpi == 0) m_dpi = 96;
+    RebuildResources();
+
+    RECT client{};
+    GetClientRect(m_owner, &client);
+    POINT topLeft{ railWidthPx + 1, 0 };
+    ClientToScreen(m_owner, &topLeft);
+
+    int panelW = (std::min)(Scale(324), (std::max)(Scale(250), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
+    int panelH = (std::max)(Scale(300), static_cast<int>(client.bottom - client.top));
+
+    SetWindowPos(m_hwnd, HWND_TOP, topLeft.x, topLeft.y, panelW, panelH, SWP_NOACTIVATE);
+    ComputeLayout();
+}
+
+void DownloadsPanel::UpdateTimerState() {
+    if (!m_hwnd) return;
+    if (IsVisible() && m_manager.HasActiveDownloads()) {
+        SetTimer(m_hwnd, kLiveRefreshTimerId, 120, nullptr);
+    } else {
+        KillTimer(m_hwnd, kLiveRefreshTimerId);
+    }
+}
+
+void DownloadsPanel::Show(int railWidthPx) {
+    if (!m_hwnd) return;
+    if (IsWindowVisible(m_hwnd)) {
+        Hide();
+        return;
+    }
+    m_items = m_manager.GetSnapshots();
+    m_scrollOffset = 0;
+    m_hoveredSpecial = 0;
+    m_hoveredCard = -1;
+    m_hoveredCardBtn = 0;
+    m_isHiding = false;
+    Reposition(railWidthPx);
+
+    AnimateWindow(m_hwnd, 110, AW_SLIDE | AW_HOR_POSITIVE);
+    SetForegroundWindow(m_hwnd);
+    SetFocus(m_hwnd);
+    UpdateTimerState();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void DownloadsPanel::RefreshLive() {
+    if (!IsVisible()) return;
+    m_items = m_manager.GetSnapshots();
+    UpdateTimerState();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void DownloadsPanel::Hide() {
+    if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
+    m_isHiding = true;
+    KillTimer(m_hwnd, kLiveRefreshTimerId);
+    m_lastHideTick = GetTickCount64();
+    AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | AW_HOR_NEGATIVE);
+    if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
+    m_lastHideTick = GetTickCount64();
+    if (m_onDismiss) m_onDismiss();
+    m_isHiding = false;
+}
+
+bool DownloadsPanel::IsVisible() const {
+    return m_hwnd && IsWindowVisible(m_hwnd);
+}
+
+void DownloadsPanel::ComputeLayout() {
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    int pad = Scale(14);
+
+    int closeSz = Scale(28);
+    m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
+
+    int footerH = Scale(54);
+    m_listViewport = { 0, Scale(54), w, h - footerH };
+
+    m_cards.clear();
+    int y = m_listViewport.top + Scale(6) - m_scrollOffset;
+    int totalH = Scale(12);
+    int gap = Scale(10);
+
+    for (const auto& item : m_items) {
+        bool hasBar = (item.status == DownloadStatus::Connecting ||
+                       item.status == DownloadStatus::Downloading ||
+                       item.status == DownloadStatus::Paused);
+        int cardH = hasBar ? Scale(102) : Scale(86);
+
+        CardLayout c;
+        c.id = item.id;
+        c.cardRect = { pad, y, w - pad, y + cardH };
+
+        int btnY = c.cardRect.bottom - Scale(34);
+        int btnH = Scale(24);
+        int btnGap = Scale(8);
+        int innerW = (c.cardRect.right - c.cardRect.left) - Scale(24);
+        int btnW = (innerW - btnGap) / 2;
+
+        c.primaryBtn = { c.cardRect.left + Scale(12), btnY, c.cardRect.left + Scale(12) + btnW, btnY + btnH };
+        c.secondaryBtn = { c.primaryBtn.right + btnGap, btnY, c.cardRect.right - Scale(12), btnY + btnH };
+
+        if (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading) {
+            c.primaryAction = 1;   // Pause
+            c.secondaryAction = 3; // Cancel
+        } else if (item.status == DownloadStatus::Paused) {
+            c.primaryAction = 2;   // Resume
+            c.secondaryAction = 3; // Cancel
+        } else if (item.status == DownloadStatus::Completed) {
+            c.primaryAction = 5;   // Open
+            c.secondaryAction = 6; // Show in folder
+        } else {
+            c.primaryAction = 4;   // Retry
+            c.secondaryAction = 7; // Remove
+        }
+
+        m_cards.push_back(c);
+        y += cardH + gap;
+        totalH += cardH + gap;
+    }
+
+    int viewH = m_listViewport.bottom - m_listViewport.top;
+    m_maxScroll = (std::max)(0, totalH - viewH);
+    if (m_scrollOffset > m_maxScroll) m_scrollOffset = m_maxScroll;
+    if (m_scrollOffset < 0) m_scrollOffset = 0;
+
+    int fGap = Scale(8);
+    int fBtnW = (w - pad * 2 - fGap) / 2;
+    int fTop = h - footerH + Scale(10);
+    int fBot = h - Scale(10);
+    m_folderBtnRect = { pad, fTop, pad + fBtnW, fBot };
+    m_clearBtnRect = { pad + fBtnW + fGap, fTop, w - pad, fBot };
+}
+
+void DownloadsPanel::Paint(HDC screenDc) {
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+
+    HDC hdc = m_buf.Begin(screenDc, w, h);
+    ComputeLayout();
+    FillRect(hdc, &rc, m_bgBrush);
+
+    RECT rightBorder{ w - 1, 0, w, h };
+    FillRect(hdc, &rightBorder, m_divBrush);
+
+    SetBkMode(hdc, TRANSPARENT);
+    HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
+
+    // Header
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Downloads", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_hoveredSpecial == 1) {
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    // Scrollable list
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, m_listViewport.left, m_listViewport.top, m_listViewport.right, m_listViewport.bottom);
+
+    if (m_items.empty()) {
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT emptyRc{ Scale(18), m_listViewport.top + Scale(48), w - Scale(18), m_listViewport.top + Scale(130) };
+        DrawTextW(
+            hdc,
+            L"No downloads yet.\n\nFiles you download are automatically split into up to 8 fast parallel parts.",
+            -1, &emptyRc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
+        );
+    } else {
+        for (size_t i = 0; i < m_items.size() && i < m_cards.size(); ++i) {
+            const auto& item = m_items[i];
+            const auto& lay = m_cards[i];
+            if (lay.cardRect.bottom < m_listViewport.top || lay.cardRect.top > m_listViewport.bottom) continue;
+
+            bool isActive = (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading);
+            FillSmoothRoundRect(hdc, lay.cardRect, static_cast<float>(Scale(16)), isActive ? kActiveBg : kCardBg);
+
+            // Filename
+            SelectObject(hdc, m_titleFont);
+            SetTextColor(hdc, kTextPrimary);
+            RECT nameRc{ lay.cardRect.left + Scale(12), lay.cardRect.top + Scale(10), lay.cardRect.right - Scale(12), lay.cardRect.top + Scale(29) };
+            DrawTextW(hdc, item.filename.c_str(), -1, &nameRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            // Status / Speed / Segments subtitle
+            std::wstring sub;
+            COLORREF subCol = kTextMuted;
+            if (item.status == DownloadStatus::Connecting) {
+                sub = L"Connecting...";
+                subCol = kOneUiBlue;
+            } else if (item.status == DownloadStatus::Downloading) {
+                sub = FormatBytes(item.downloadedBytes);
+                if (item.totalBytes > 0) sub += L" / " + FormatBytes(item.totalBytes);
+                std::wstring sp = FormatSpeed(item.speedBytesPerSec);
+                if (!sp.empty()) sub += L"  \u2022  " + sp;
+                if (item.segmentCount > 1) sub += L"  \u2022  " + std::to_wstring(item.segmentCount) + L" parts";
+                subCol = kOneUiBlue;
+            } else if (item.status == DownloadStatus::Paused) {
+                sub = L"Paused  \u2022  " + FormatBytes(item.downloadedBytes);
+                if (item.totalBytes > 0) sub += L" / " + FormatBytes(item.totalBytes);
+            } else if (item.status == DownloadStatus::Completed) {
+                sub = L"Completed  \u2022  " + FormatBytes(item.totalBytes > 0 ? item.totalBytes : item.downloadedBytes);
+                subCol = kGreenFg;
+            } else if (item.status == DownloadStatus::Failed) {
+                sub = item.errorMessage.empty() ? L"Download failed" : item.errorMessage;
+                subCol = kRedFg;
+            } else {
+                sub = L"Canceled";
+            }
+
+            SelectObject(hdc, m_subFont);
+            SetTextColor(hdc, subCol);
+            RECT subRc{ lay.cardRect.left + Scale(12), lay.cardRect.top + Scale(30), lay.cardRect.right - Scale(12), lay.cardRect.top + Scale(47) };
+            DrawTextW(hdc, sub.c_str(), -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            // IDM-style multi-segment progress bar for active/paused downloads
+            if (item.status == DownloadStatus::Connecting ||
+                item.status == DownloadStatus::Downloading ||
+                item.status == DownloadStatus::Paused) {
+                int barLeft = lay.cardRect.left + Scale(12);
+                int barRight = lay.cardRect.right - Scale(12);
+                int barTop = lay.cardRect.top + Scale(52);
+                int barH = Scale(7);
+                int totalBarW = barRight - barLeft;
+
+                if (item.segments.size() > 1) {
+                    int n = static_cast<int>(item.segments.size());
+                    int segGap = Scale(3);
+                    int segW = (std::max)(Scale(6), (totalBarW - segGap * (n - 1)) / n);
+                    for (int s = 0; s < n; ++s) {
+                        int sx = barLeft + s * (segW + segGap);
+                        int sx2 = (s == n - 1) ? barRight : (sx + segW);
+                        RECT track{ sx, barTop, sx2, barTop + barH };
+                        FillSmoothRoundRect(hdc, track, static_cast<float>(Scale(3)), kTrackBg);
+
+                        const auto& seg = item.segments[static_cast<size_t>(s)];
+                        int64_t len = (seg.end >= seg.start) ? (seg.end - seg.start + 1) : 0;
+                        if (len > 0 && seg.downloaded > 0) {
+                            double frac = (std::min)(1.0, static_cast<double>(seg.downloaded) / static_cast<double>(len));
+                            int fillW = static_cast<int>((sx2 - sx) * frac);
+                            if (fillW > 1) {
+                                RECT fillRc{ sx, barTop, sx + fillW, barTop + barH };
+                                FillSmoothRoundRect(hdc, fillRc, static_cast<float>(Scale(3)), item.status == DownloadStatus::Paused ? kTextMuted : kOneUiBlue);
+                            }
+                        }
+                    }
+                } else {
+                    RECT track{ barLeft, barTop, barRight, barTop + barH };
+                    FillSmoothRoundRect(hdc, track, static_cast<float>(Scale(3)), kTrackBg);
+                    if (item.totalBytes > 0 && item.downloadedBytes > 0) {
+                        double frac = (std::min)(1.0, static_cast<double>(item.downloadedBytes) / static_cast<double>(item.totalBytes));
+                        int fillW = static_cast<int>(totalBarW * frac);
+                        if (fillW > 1) {
+                            RECT fillRc{ barLeft, barTop, barLeft + fillW, barTop + barH };
+                            FillSmoothRoundRect(hdc, fillRc, static_cast<float>(Scale(3)), item.status == DownloadStatus::Paused ? kTextMuted : kOneUiBlue);
+                        }
+                    }
+                }
+            }
+
+            // Action pills
+            auto btnLabel = [](int act) -> const wchar_t* {
+                switch (act) {
+                    case 1: return L"Pause";
+                    case 2: return L"Resume";
+                    case 3: return L"Cancel";
+                    case 4: return L"Retry";
+                    case 5: return L"Open";
+                    case 6: return L"Folder";
+                    case 7: return L"Remove";
+                    default: return L"";
+                }
+            };
+
+            bool hov1 = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == 1);
+            bool hov2 = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == 2);
+
+            FillSmoothRoundRect(hdc, lay.primaryBtn, static_cast<float>(Scale(8)), hov1 ? kCardHover : kPillAccentBg);
+            SelectObject(hdc, m_btnFont);
+            SetTextColor(hdc, kOneUiBlue);
+            RECT pRc = lay.primaryBtn;
+            DrawTextW(hdc, btnLabel(lay.primaryAction), -1, &pRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+            FillSmoothRoundRect(hdc, lay.secondaryBtn, static_cast<float>(Scale(8)), hov2 ? kCardHover : kPillBg);
+            SetTextColor(hdc, kTextPrimary);
+            RECT sRc = lay.secondaryBtn;
+            DrawTextW(hdc, btnLabel(lay.secondaryAction), -1, &sRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+    }
+
+    RestoreDC(hdc, saved);
+
+    // Footer divider & buttons
+    RECT footDiv{ 0, m_listViewport.bottom, w, m_listViewport.bottom + 1 };
+    FillRect(hdc, &footDiv, m_divBrush);
+
+    FillSmoothRoundRect(hdc, m_folderBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 2 ? kCardHover : kCardBg);
+    SelectObject(hdc, m_btnFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT fr = m_folderBtnRect;
+    DrawTextW(hdc, L"Open folder", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    FillSmoothRoundRect(hdc, m_clearBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 3 ? kCardHover : kCardBg);
+    SetTextColor(hdc, kTextMuted);
+    RECT cr = m_clearBtnRect;
+    DrawTextW(hdc, L"Clear finished", -1, &cr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    SelectObject(hdc, oldFont);
+    SelectObject(hdc, oldPen);
+    m_buf.End(screenDc, w, h);
+}
+
+LRESULT CALLBACK DownloadsPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    DownloadsPanel* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        self = reinterpret_cast<DownloadsPanel*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    } else {
+        self = reinterpret_cast<DownloadsPanel*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (self) return self->HandleMessage(hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_ACTIVATE:
+            if (LOWORD(wParam) == WA_INACTIVE) Hide();
+            return 0;
+
+        case WM_KILLFOCUS:
+            Hide();
+            return 0;
+
+        case WM_TIMER:
+            if (wParam == kLiveRefreshTimerId) {
+                RefreshLive();
+            }
+            return 0;
+
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE) {
+                Hide();
+                return 0;
+            }
+            break;
+
+        case WM_MOUSEWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            m_scrollOffset -= (delta / WHEEL_DELTA) * Scale(44);
+            if (m_scrollOffset < 0) m_scrollOffset = 0;
+            if (m_scrollOffset > m_maxScroll) m_scrollOffset = m_maxScroll;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+
+        case WM_MOUSEMOVE: {
+            int x = static_cast<short>(LOWORD(lParam));
+            int y = static_cast<short>(HIWORD(lParam));
+            auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+
+            int newSpec = 0;
+            int newCard = -1;
+            int newBtn = 0;
+            if (inRect(m_closeRect)) newSpec = 1;
+            else if (inRect(m_folderBtnRect)) newSpec = 2;
+            else if (inRect(m_clearBtnRect)) newSpec = 3;
+            else if (inRect(m_listViewport)) {
+                for (size_t i = 0; i < m_cards.size(); ++i) {
+                    if (inRect(m_cards[i].primaryBtn)) { newCard = static_cast<int>(i); newBtn = 1; break; }
+                    if (inRect(m_cards[i].secondaryBtn)) { newCard = static_cast<int>(i); newBtn = 2; break; }
+                }
+            }
+
+            if (newSpec != m_hoveredSpecial || newCard != m_hoveredCard || newBtn != m_hoveredCardBtn) {
+                m_hoveredSpecial = newSpec;
+                m_hoveredCard = newCard;
+                m_hoveredCardBtn = newBtn;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            if (!m_trackingMouse) {
+                TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+                m_trackingMouse = true;
+            }
+            return 0;
+        }
+
+        case WM_MOUSELEAVE:
+            m_trackingMouse = false;
+            m_hoveredSpecial = 0;
+            m_hoveredCard = -1;
+            m_hoveredCardBtn = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+
+        case WM_LBUTTONUP: {
+            int x = static_cast<short>(LOWORD(lParam));
+            int y = static_cast<short>(HIWORD(lParam));
+            auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+
+            if (inRect(m_closeRect)) {
+                Hide();
+                return 0;
+            }
+            if (inRect(m_folderBtnRect)) {
+                if (m_onFooter) m_onFooter(true);
+                return 0;
+            }
+            if (inRect(m_clearBtnRect)) {
+                if (m_onFooter) m_onFooter(false);
+                return 0;
+            }
+            if (inRect(m_listViewport)) {
+                for (const auto& c : m_cards) {
+                    if (inRect(c.primaryBtn)) {
+                        if (m_onAction) m_onAction(c.id, c.primaryAction);
+                        return 0;
+                    }
+                    if (inRect(c.secondaryBtn)) {
+                        if (m_onAction) m_onAction(c.id, c.secondaryAction);
+                        return 0;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PRINTCLIENT:
+            Paint(reinterpret_cast<HDC>(wParam));
+            return 0;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            Paint(hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}

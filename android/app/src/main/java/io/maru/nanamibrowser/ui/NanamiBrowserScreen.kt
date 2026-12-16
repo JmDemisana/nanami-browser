@@ -30,6 +30,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -58,10 +60,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -97,6 +101,9 @@ import io.maru.nanamibrowser.R
 import io.maru.nanamibrowser.core.LanPeer
 import io.maru.nanamibrowser.core.NanamiCore
 import io.maru.nanamibrowser.core.ResolvedNavigation
+import io.maru.nanamibrowser.download.AndroidDownloadSnapshot
+import io.maru.nanamibrowser.download.AndroidDownloadStatus
+import io.maru.nanamibrowser.download.NanamiDownloadManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -108,6 +115,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.UUID
 import kotlin.math.hypot
 
@@ -729,7 +737,37 @@ private fun authenticateDeviceLock(
     }
 }
 
-private enum class ActiveDrawer { None, Passwords, Scripts, Shield, History, Settings }
+private data class MobileSuggestion(
+    val title: String,
+    val value: String,
+    val isSite: Boolean
+)
+
+private suspend fun fetchBingSuggestionsMobile(query: String, maxCount: Int = 4): List<MobileSuggestion> =
+    withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.length < 2 || q.startsWith(":") || q.startsWith("!")) return@withContext emptyList()
+        runCatching {
+            val enc = URLEncoder.encode(q, "UTF-8")
+            val conn = (URL("https://api.bing.com/osjson.aspx?query=$enc").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2500
+                readTimeout = 3500
+                setRequestProperty("User-Agent", "NanamiBrowser/Rotator")
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val root = JSONArray(body)
+            val arr = root.optJSONArray(1) ?: return@runCatching emptyList()
+            buildList {
+                for (i in 0 until minOf(arr.length(), maxCount)) {
+                    val item = arr.optString(i).trim()
+                    if (item.isNotEmpty()) add(MobileSuggestion(item, item, false))
+                }
+            }
+        }.getOrElse { emptyList() }
+    }
+
+private enum class ActiveDrawer { None, Downloads, Passwords, Scripts, Shield, History, Settings }
 
 private fun escapeHtml(s: String): String =
     s.replace("&", "&amp;")
@@ -833,6 +871,7 @@ fun NanamiBrowserScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl.orEmpty()) }
     var lastFailedUrl by remember { mutableStateOf("") }
+    var lastErrorHtml by remember { mutableStateOf("") }
     var isShowingErrorPage by remember { mutableStateOf(false) }
     var isStartPage by remember { mutableStateOf(initialUrl.isNullOrBlank()) }
     var isLoading by remember { mutableStateOf(false) }
@@ -903,7 +942,13 @@ fun NanamiBrowserScreen(
         else userScripts.count { it.enabled && scriptMatchesUrl(it, currentUrl) }
     }
 
+    val downloadsList by NanamiDownloadManager.downloads.collectAsState()
+    val hasActiveDownloads = remember(downloadsList) {
+        downloadsList.any { it.status == AndroidDownloadStatus.Connecting || it.status == AndroidDownloadStatus.Downloading }
+    }
+
     LaunchedEffect(Unit) {
+        NanamiDownloadManager.ensureLoaded(context)
         NanamiCore.syncSetEnabled(lanSyncEnabled)
         NanamiCore.syncStart(Build.MODEL ?: "Android", "Android")
         withContext(Dispatchers.IO) {
@@ -961,7 +1006,17 @@ fun NanamiBrowserScreen(
     fun checkUpdateChannel(rotator: Boolean) {
         val readyUrl = if (rotator) pendingRotatorUrl else pendingStableUrl
         if (readyUrl != null) {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(readyUrl))) }
+            val fileName = if (rotator) "NanamiBrowser-rotator.apk" else "NanamiBrowser-stable.apk"
+            NanamiDownloadManager.startDownload(
+                context = context,
+                url = readyUrl,
+                suggestedFilename = fileName,
+                mimeType = "application/vnd.android.package-archive",
+                userAgent = composeUserAgent(if (desktopSiteMode) 1 else devicePresetIdx, browserPresetIdx),
+                cookieHeader = CookieManager.getInstance().getCookie(readyUrl).orEmpty(),
+                autoOpenWhenDone = true
+            )
+            activeDrawer = ActiveDrawer.Downloads
             return
         }
         if (rotator) rotatorStatus = "Checking rotator..." else stableStatus = "Checking stable..."
@@ -1033,6 +1088,7 @@ fun NanamiBrowserScreen(
                     canGoBack = canGoBack,
                     canGoForward = canGoForward,
                     isLoading = isLoading,
+                    hasActiveDownloads = hasActiveDownloads,
                     hasRunningScripts = runningScriptsCount > 0,
                     onBrandClick = {
                         activeDrawer = ActiveDrawer.None
@@ -1172,7 +1228,11 @@ fun NanamiBrowserScreen(
                                     lastFailedUrl = failed
                                     currentUrl = failed
                                     val html = buildNanamiErrorPageHtml(isSignal, title, detail, codeLabel, failed)
-                                    view?.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
+                                    lastErrorHtml = html
+                                    view?.stopLoading()
+                                    view?.post {
+                                        view.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
+                                    }
                                 }
 
                                 override fun onReceivedSslError(
@@ -1193,12 +1253,22 @@ fun NanamiBrowserScreen(
                                             errorCode = "ERR_CERT_INVALID",
                                             failedUrl = failed
                                         )
-                                        view?.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
+                                        lastErrorHtml = html
+                                        view?.stopLoading()
+                                        view?.post {
+                                            view.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
+                                        }
                                     }
                                 }
 
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     super.onPageCommitVisible(view, url)
+                                    if (url != null && url.startsWith("chrome-error://") && lastErrorHtml.isNotBlank()) {
+                                        view?.post {
+                                            view.loadDataWithBaseURL("file:///android_asset/", lastErrorHtml, "text/html", "UTF-8", lastFailedUrl)
+                                        }
+                                        return
+                                    }
                                     if (!isShowingErrorPage) {
                                         injectCosmeticCssAndroid(view, url)
                                         injectBingAppUpsellBlocker(view, url)
@@ -1209,6 +1279,16 @@ fun NanamiBrowserScreen(
                                     isLoading = false
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
+                                    if (url != null && url.startsWith("chrome-error://") && lastErrorHtml.isNotBlank()) {
+                                        isShowingErrorPage = true
+                                        view?.post {
+                                            view.loadDataWithBaseURL("file:///android_asset/", lastErrorHtml, "text/html", "UTF-8", lastFailedUrl)
+                                        }
+                                        return
+                                    }
+                                    if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                        isShowingErrorPage = false
+                                    }
                                     if (!isStartPage && !isShowingErrorPage && !url.isNullOrBlank() && !url.startsWith("file:///android_asset/")) {
                                         val title = view?.title?.takeIf { it.isNotBlank() } ?: NanamiCore.formatHost(url)
                                         onTitleChanged(title)
@@ -1218,6 +1298,23 @@ fun NanamiBrowserScreen(
                                         injectBingAppUpsellBlocker(view, url)
                                         injectScriptsIntoWebView(view, url, userScripts)
                                     }
+                                }
+                            }
+
+                            setDownloadListener { dlUrl, ua, contentDisposition, mime, _ ->
+                                if (!dlUrl.isNullOrBlank() && (dlUrl.startsWith("http://") || dlUrl.startsWith("https://"))) {
+                                    val guessedName = android.webkit.URLUtil.guessFileName(dlUrl, contentDisposition, mime)
+                                    val cookies = CookieManager.getInstance().getCookie(dlUrl).orEmpty()
+                                    NanamiDownloadManager.startDownload(
+                                        context = ctx,
+                                        url = dlUrl,
+                                        suggestedFilename = guessedName,
+                                        mimeType = mime.orEmpty(),
+                                        userAgent = ua.orEmpty(),
+                                        cookieHeader = cookies,
+                                        autoOpenWhenDone = guessedName.endsWith(".apk", ignoreCase = true)
+                                    )
+                                    activeDrawer = ActiveDrawer.Downloads
                                 }
                             }
 
@@ -1279,6 +1376,7 @@ fun NanamiBrowserScreen(
                     canGoForward = canGoForward,
                     isLoading = isLoading,
                     desktopSiteMode = desktopSiteMode,
+                    hasActiveDownloads = hasActiveDownloads,
                     hasRunningScripts = runningScriptsCount > 0,
                     onDismiss = { mobileRailOpen = false },
                     onHome = {
@@ -1329,6 +1427,7 @@ fun NanamiBrowserScreen(
         ) {
             SpotlightOverlay(
                 initialUrl = if (isStartPage) "" else currentUrl,
+                historyEntries = historyList,
                 onDismiss = { spotlightVisible = false },
                 onSubmit = { input, newWin -> handleSubmit(input, newWin) }
             )
@@ -1336,8 +1435,45 @@ fun NanamiBrowserScreen(
 
         val railOffset = if (isTablet) 47 else 0
 
+        // Samsung One UI Downloads drawer (8-segment IDM-style split download manager)
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Downloads, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+            SlideoutShell(railOffset, "Downloads", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+                Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (downloadsList.isEmpty()) {
+                            item {
+                                Text(
+                                    "No downloads yet. Files you download are automatically split into up to 8 fast parallel parts.",
+                                    color = TextMuted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            items(downloadsList, key = { it.id }) { item ->
+                                AndroidDownloadCard(
+                                    item = item,
+                                    onPause = { NanamiDownloadManager.pause(item.id) },
+                                    onResume = { NanamiDownloadManager.resume(context, item.id) },
+                                    onCancel = { NanamiDownloadManager.cancel(context, item.id) },
+                                    onRetry = { NanamiDownloadManager.retry(context, item.id) },
+                                    onOpen = { NanamiDownloadManager.openDownloadedFile(context, item) },
+                                    onRemove = { NanamiDownloadManager.remove(context, item.id) }
+                                )
+                            }
+                        }
+                    }
+                    if (downloadsList.isNotEmpty()) {
+                        DrawerTabChip("Clear finished", false, Modifier.fillMaxWidth()) {
+                            NanamiDownloadManager.clearFinished(context)
+                        }
+                    }
+                }
+            }
+        }
+
         // Password Manager drawer (hidden by default behind One UI toggle + live search + CSV import)
-        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Passwords, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Passwords, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             val currentHost = if (isStartPage) "" else NanamiCore.formatHost(currentUrl).lowercase()
             val query = passwordSearch.trim().lowercase()
             val filtered = remember(savedPasswords, query, currentHost) {
@@ -1470,7 +1606,7 @@ fun NanamiBrowserScreen(
         }
 
         // Built-in Scripts & Styles drawer
-        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Scripts, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Scripts, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             val running = userScripts.filter { it.enabled && !isStartPage && scriptMatchesUrl(it, currentUrl) }
             val others = userScripts.filterNot { it.enabled && !isStartPage && scriptMatchesUrl(it, currentUrl) }
 
@@ -1536,7 +1672,7 @@ fun NanamiBrowserScreen(
         }
 
         // Samsung One UI Ad Blocking drawer
-        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Shield, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Shield, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             val host = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
             var paused by remember(host) { mutableStateOf(host.isNotEmpty() && NanamiCore.adblockIsSitePaused(host)) }
             val isOn = !paused
@@ -1593,7 +1729,7 @@ fun NanamiBrowserScreen(
         }
 
         // History & Devices drawer
-        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.History, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.History, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             var tab by remember { mutableIntStateOf(0) }
             LaunchedEffect(activeDrawer) {
                 if (activeDrawer == ActiveDrawer.History) {
@@ -1658,7 +1794,7 @@ fun NanamiBrowserScreen(
         }
 
         // Samsung One UI Settings drawer
-        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Settings, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Settings, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             SlideoutShell(railOffset, "Settings", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(14.dp),
@@ -1808,6 +1944,7 @@ private fun MobileGridMenuOverlay(
     canGoForward: Boolean,
     isLoading: Boolean,
     desktopSiteMode: Boolean,
+    hasActiveDownloads: Boolean,
     hasRunningScripts: Boolean,
     onDismiss: () -> Unit,
     onHome: () -> Unit,
@@ -1894,10 +2031,10 @@ private fun MobileGridMenuOverlay(
                 }
             }
 
-            // Compact Navigation Strip: Back | Forward | Reload
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Compact Navigation Strip: Back | Forward | Reload | Desktop
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowBack, "Back", enabled = canGoBack, accent = false, modifier = Modifier.weight(1f), onClick = onBack)
-                MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", enabled = canGoForward, accent = false, modifier = Modifier.weight(1f), onClick = onForward)
+                MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowForward, "Fwd", enabled = canGoForward, accent = false, modifier = Modifier.weight(1f), onClick = onForward)
                 MobileCompactPill(
                     if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
                     if (isLoading) "Stop" else "Reload",
@@ -1906,24 +2043,27 @@ private fun MobileGridMenuOverlay(
                     modifier = Modifier.weight(1f),
                     onClick = onReloadOrStop
                 )
+                MobileCompactPill(Icons.Rounded.DesktopWindows, "PC", enabled = true, accent = desktopSiteMode, modifier = Modifier.weight(1f), onClick = onToggleDesktopSite)
             }
 
             // Tool Grid Row 1 (2x3 symmetrical One UI grid)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileGridTile(Icons.Rounded.Download, "Downloads", enabled = true, accent = hasActiveDownloads, modifier = Modifier.weight(1f)) {
+                    onOpenDrawer(ActiveDrawer.Downloads)
+                }
                 MobileGridTile(Icons.Rounded.Key, "Passwords", enabled = true, accent = false, modifier = Modifier.weight(1f)) {
                     onOpenDrawer(ActiveDrawer.Passwords)
                 }
                 MobileGridTile(Icons.Rounded.Code, "Scripts", enabled = true, accent = hasRunningScripts, modifier = Modifier.weight(1f)) {
                     onOpenDrawer(ActiveDrawer.Scripts)
                 }
-                MobileGridTile(Icons.Rounded.Shield, "Ad Block", enabled = true, accent = true, modifier = Modifier.weight(1f)) {
-                    onOpenDrawer(ActiveDrawer.Shield)
-                }
             }
 
             // Tool Grid Row 2
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MobileGridTile(Icons.Rounded.DesktopWindows, "Desktop", enabled = true, accent = desktopSiteMode, modifier = Modifier.weight(1f), onClick = onToggleDesktopSite)
+                MobileGridTile(Icons.Rounded.Shield, "Ad Block", enabled = true, accent = true, modifier = Modifier.weight(1f)) {
+                    onOpenDrawer(ActiveDrawer.Shield)
+                }
                 MobileGridTile(Icons.Rounded.History, "History", enabled = true, accent = false, modifier = Modifier.weight(1f)) {
                     onOpenDrawer(ActiveDrawer.History)
                 }
@@ -2276,7 +2416,7 @@ private fun DrawerTabChip(label: String, active: Boolean, modifier: Modifier, on
 }
 
 @Composable
-private fun SlideoutShell(railOffsetDp: Int, title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+private fun AnimatedVisibilityScope.SlideoutShell(railOffsetDp: Int, title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2286,6 +2426,10 @@ private fun SlideoutShell(railOffsetDp: Int, title: String, onDismiss: () -> Uni
     ) {
         Column(
             modifier = Modifier
+                .animateEnterExit(
+                    enter = slideInHorizontally(animationSpec = tween(170)) { -it },
+                    exit = slideOutHorizontally(animationSpec = tween(150)) { -it }
+                )
                 .width(292.dp)
                 .fillMaxHeight()
                 .background(PanelBg)
@@ -2310,6 +2454,7 @@ private fun NanamiNavigationRail(
     canGoBack: Boolean,
     canGoForward: Boolean,
     isLoading: Boolean,
+    hasActiveDownloads: Boolean,
     hasRunningScripts: Boolean,
     onBrandClick: () -> Unit,
     onOpenSpotlight: () -> Unit,
@@ -2352,6 +2497,8 @@ private fun NanamiNavigationRail(
 
         Spacer(Modifier.weight(1f))
 
+        RailIconButton(Icons.Rounded.Download, "Downloads", accent = hasActiveDownloads, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Downloads) })
+        Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.Rounded.Code, "Scripts & Styles", accent = hasRunningScripts, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Scripts) })
         Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.Rounded.Key, "Password Manager", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Passwords) })
@@ -2406,14 +2553,168 @@ private fun RailIconButton(icon: ImageVector, description: String, accent: Boole
     }
 }
 
+private fun formatBytesMobile(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    return when {
+        bytes >= 1024L * 1024L * 1024L -> String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format("%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+}
+
+private fun formatSpeedMobile(bps: Double): String {
+    if (bps < 1024.0) return ""
+    return if (bps >= 1024.0 * 1024.0) String.format("%.1f MB/s", bps / (1024.0 * 1024.0))
+    else String.format("%.0f KB/s", bps / 1024.0)
+}
+
 @Composable
-private fun SpotlightOverlay(initialUrl: String, onDismiss: () -> Unit, onSubmit: (String, Boolean) -> Unit) {
+private fun AndroidDownloadCard(
+    item: AndroidDownloadSnapshot,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val isActive = item.status == AndroidDownloadStatus.Connecting || item.status == AndroidDownloadStatus.Downloading
+    val isApk = item.filename.endsWith(".apk", ignoreCase = true)
+    val subColor = when (item.status) {
+        AndroidDownloadStatus.Connecting, AndroidDownloadStatus.Downloading -> OneUiBlue
+        AndroidDownloadStatus.Completed -> Color(0xFF3ECF8E)
+        AndroidDownloadStatus.Failed -> Color(0xFFFF6B6B)
+        else -> TextMuted
+    }
+    val subText = when (item.status) {
+        AndroidDownloadStatus.Connecting -> "Connecting..."
+        AndroidDownloadStatus.Downloading -> buildString {
+            append(formatBytesMobile(item.downloadedBytes))
+            if (item.totalBytes > 0) append(" / ${formatBytesMobile(item.totalBytes)}")
+            val sp = formatSpeedMobile(item.speedBytesPerSec)
+            if (sp.isNotEmpty()) append("  •  $sp")
+            if (item.segments.size > 1) append("  •  ${item.segments.size} parts")
+        }
+        AndroidDownloadStatus.Paused -> "Paused  •  ${formatBytesMobile(item.downloadedBytes)}" +
+            if (item.totalBytes > 0) " / ${formatBytesMobile(item.totalBytes)}" else ""
+        AndroidDownloadStatus.Completed -> "Completed  •  ${formatBytesMobile(if (item.totalBytes > 0) item.totalBytes else item.downloadedBytes)}"
+        AndroidDownloadStatus.Failed -> item.errorMessage.ifBlank { "Download failed" }
+        AndroidDownloadStatus.Canceled -> "Canceled"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isActive) MasterOnBg else CardBg)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(item.filename, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        if (isActive || item.status == AndroidDownloadStatus.Paused) {
+            if (item.segments.size > 1) {
+                Row(modifier = Modifier.fillMaxWidth().height(7.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    item.segments.forEach { seg ->
+                        val len = (seg.end - seg.start + 1).coerceAtLeast(1L)
+                        val frac = (seg.downloaded.toFloat() / len.toFloat()).coerceIn(0f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF2A2F3D))
+                        ) {
+                            if (frac > 0.01f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(frac)
+                                        .fillMaxHeight()
+                                        .background(if (item.status == AndroidDownloadStatus.Paused) TextMuted else OneUiBlue)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val frac = if (item.totalBytes > 0) (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                Box(modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF2A2F3D))) {
+                    if (frac > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(frac)
+                                .fillMaxHeight()
+                                .background(if (item.status == AndroidDownloadStatus.Paused) TextMuted else OneUiBlue)
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (item.status) {
+                AndroidDownloadStatus.Connecting, AndroidDownloadStatus.Downloading -> {
+                    DrawerTabChip("Pause", true, Modifier.weight(1f), onClick = onPause)
+                    DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onCancel)
+                }
+                AndroidDownloadStatus.Paused -> {
+                    DrawerTabChip("Resume", true, Modifier.weight(1f), onClick = onResume)
+                    DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onCancel)
+                }
+                AndroidDownloadStatus.Completed -> {
+                    DrawerTabChip(if (isApk) "Install" else "Open", true, Modifier.weight(1f), onClick = onOpen)
+                    DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                }
+                AndroidDownloadStatus.Failed, AndroidDownloadStatus.Canceled -> {
+                    DrawerTabChip("Retry", true, Modifier.weight(1f), onClick = onRetry)
+                    DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotlightOverlay(
+    initialUrl: String,
+    historyEntries: List<Pair<String, String>>,
+    onDismiss: () -> Unit,
+    onSubmit: (String, Boolean) -> Unit
+) {
     var field by remember(initialUrl) {
         mutableStateOf(TextFieldValue(text = initialUrl, selection = TextRange(0, initialUrl.length)))
     }
     val focusRequester = remember { FocusRequester() }
     val preview: ResolvedNavigation? = remember(field.text) {
         if (field.text.isBlank()) null else NanamiCore.resolveInput(field.text)
+    }
+
+    val localSuggestions = remember(field.text, historyEntries) {
+        val q = field.text.trim().lowercase()
+        if (q.isEmpty() || q.startsWith(":") || q.startsWith("!")) emptyList()
+        else historyEntries
+            .filter { (t, u) -> t.lowercase().contains(q) || u.lowercase().contains(q) }
+            .take(3)
+            .map { (t, u) -> MobileSuggestion(t.ifBlank { u }, u, true) }
+    }
+    var webSuggestions by remember { mutableStateOf<List<MobileSuggestion>>(emptyList()) }
+
+    LaunchedEffect(field.text) {
+        val q = field.text.trim()
+        if (q.length < 2 || q.startsWith(":") || q.startsWith("!")) {
+            webSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(140)
+        webSuggestions = fetchBingSuggestionsMobile(q, 4)
+    }
+
+    val mergedSuggestions = remember(localSuggestions, webSuggestions) {
+        (localSuggestions + webSuggestions).take(6)
     }
 
     LaunchedEffect(Unit) {
@@ -2489,6 +2790,35 @@ private fun SpotlightOverlay(initialUrl: String, onDismiss: () -> Unit, onSubmit
                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, "New Window", tint = TextPrimary, modifier = Modifier.size(13.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("New Win", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+
+            if (mergedSuggestions.isNotEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CardBorder))
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    mergedSuggestions.forEach { sug ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSubmit(sug.value, false) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (sug.isSite) Icons.Rounded.Public else Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = if (sug.isSite) AccentFg else TextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sug.title, color = TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (sug.isSite && sug.value != sug.title) {
+                                    Text(sug.value, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
