@@ -90,16 +90,20 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - uses: taiki-e/install-action@cargo-ndk
-
       - name: Build libnanami_core.so (arm64-v8a, 16KB aligned)
         shell: bash
         run: |
           NDK_VER=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VER"
-          echo "Using NDK: $ANDROID_NDK_HOME"
+          TOOLCHAIN="$ANDROID_HOME/ndk/$NDK_VER/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "Using NDK toolchain: $TOOLCHAIN"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           cd core
-          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
+          cargo build --release --target aarch64-linux-android
+          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libnanami_core.so ../android/app/src/main/jniLibs/arm64-v8a/
           ls -lh ../android/app/src/main/jniLibs/arm64-v8a/libnanami_core.so
 
       - name: Build Android APK
