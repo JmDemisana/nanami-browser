@@ -18,6 +18,7 @@ constexpr COLORREF kTrackBg = RGB(0x2A, 0x2F, 0x3D);
 constexpr COLORREF kPillBg = RGB(0x24, 0x28, 0x34);
 constexpr COLORREF kPillAccentBg = RGB(0x1D, 0x32, 0x52);
 constexpr COLORREF kGreenFg = RGB(0x3E, 0xCF, 0x8E);
+constexpr COLORREF kAmberFg = RGB(0xF5, 0xB8, 0x41);
 constexpr COLORREF kRedFg = RGB(0xFF, 0x6B, 0x6B);
 constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
 constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
@@ -240,6 +241,31 @@ void DownloadsPanel::ComputeLayout() {
         CardLayout c;
         c.id = item.id;
         c.cardRect = { pad, y, w - pad, y + cardH };
+        c.fileMissing = item.fileMissing;
+
+        // Top-right quick icon buttons: [Copy path] [Delete file] [Clear entry]
+        int icoSz = Scale(22);
+        int icoGap = Scale(4);
+        int icoY = c.cardRect.top + Scale(8);
+        int rx = c.cardRect.right - Scale(10);
+
+        bool isFinished = (item.status == DownloadStatus::Completed ||
+                           item.status == DownloadStatus::Failed ||
+                           item.status == DownloadStatus::Canceled);
+        if (isFinished) {
+            c.hasClearEntry = true;
+            c.clearEntryBtn = { rx - icoSz, icoY, rx, icoY + icoSz };
+            rx -= icoSz + icoGap;
+        }
+        if (item.status == DownloadStatus::Completed && !item.fileMissing && !item.savePath.empty()) {
+            c.hasDeleteFile = true;
+            c.deleteFileBtn = { rx - icoSz, icoY, rx, icoY + icoSz };
+            rx -= icoSz + icoGap;
+        }
+        if (!item.savePath.empty()) {
+            c.hasCopyPath = true;
+            c.copyPathBtn = { rx - icoSz, icoY, rx, icoY + icoSz };
+        }
 
         int btnY = c.cardRect.bottom - Scale(34);
         int btnH = Scale(24);
@@ -256,12 +282,15 @@ void DownloadsPanel::ComputeLayout() {
         } else if (item.status == DownloadStatus::Paused) {
             c.primaryAction = 2;   // Resume
             c.secondaryAction = 3; // Cancel
-        } else if (item.status == DownloadStatus::Completed) {
+        } else if (item.status == DownloadStatus::Completed && !item.fileMissing) {
             c.primaryAction = 5;   // Open
             c.secondaryAction = 6; // Show in folder
+        } else if (item.status == DownloadStatus::Completed && item.fileMissing) {
+            c.primaryAction = 4;   // Re-download
+            c.secondaryAction = 7; // Clear entry
         } else {
             c.primaryAction = 4;   // Retry
-            c.secondaryAction = 7; // Remove
+            c.secondaryAction = 7; // Clear entry
         }
 
         m_cards.push_back(c);
@@ -334,11 +363,36 @@ void DownloadsPanel::Paint(HDC screenDc) {
             bool isActive = (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading);
             FillSmoothRoundRect(hdc, lay.cardRect, static_cast<float>(Scale(16)), isActive ? kActiveBg : kCardBg);
 
-            // Filename
+            // Filename (clipped before top-right quick icons)
+            int titleRight = lay.cardRect.right - Scale(12);
+            if (lay.hasCopyPath) titleRight = lay.copyPathBtn.left - Scale(6);
+            else if (lay.hasDeleteFile) titleRight = lay.deleteFileBtn.left - Scale(6);
+            else if (lay.hasClearEntry) titleRight = lay.clearEntryBtn.left - Scale(6);
+
             SelectObject(hdc, m_titleFont);
-            SetTextColor(hdc, kTextPrimary);
-            RECT nameRc{ lay.cardRect.left + Scale(12), lay.cardRect.top + Scale(10), lay.cardRect.right - Scale(12), lay.cardRect.top + Scale(29) };
+            SetTextColor(hdc, item.fileMissing ? kTextMuted : kTextPrimary);
+            RECT nameRc{ lay.cardRect.left + Scale(12), lay.cardRect.top + Scale(10), titleRight, lay.cardRect.top + Scale(29) };
             DrawTextW(hdc, item.filename.c_str(), -1, &nameRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            // Top-right quick icon buttons: Copy path, Delete file, Clear entry
+            auto drawQuickIcon = [&](const RECT& r, const wchar_t* glyph, int btnCode, COLORREF hoverFg, COLORREF normalFg) {
+                bool h = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == btnCode);
+                if (h) FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(6)), kCardHover);
+                SelectObject(hdc, m_smallIconFont);
+                SetTextColor(hdc, h ? hoverFg : normalFg);
+                RECT tr = r;
+                DrawTextW(hdc, glyph, 1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            };
+            if (lay.hasCopyPath) {
+                bool justCopied = (m_copiedCardId == item.id);
+                drawQuickIcon(lay.copyPathBtn, justCopied ? L"\uE73E" : L"\uE8C8", 3, kOneUiBlue, justCopied ? kGreenFg : kTextMuted);
+            }
+            if (lay.hasDeleteFile) {
+                drawQuickIcon(lay.deleteFileBtn, L"\uE74D", 4, kRedFg, kTextMuted);
+            }
+            if (lay.hasClearEntry) {
+                drawQuickIcon(lay.clearEntryBtn, L"\uE711", 5, kTextPrimary, kTextMuted);
+            }
 
             // Status / Speed / Segments subtitle
             std::wstring sub;
@@ -356,6 +410,9 @@ void DownloadsPanel::Paint(HDC screenDc) {
             } else if (item.status == DownloadStatus::Paused) {
                 sub = L"Paused  \u2022  " + FormatBytes(item.downloadedBytes);
                 if (item.totalBytes > 0) sub += L" / " + FormatBytes(item.totalBytes);
+            } else if (item.status == DownloadStatus::Completed && item.fileMissing) {
+                sub = L"File deleted  \u2022  " + FormatBytes(item.totalBytes > 0 ? item.totalBytes : item.downloadedBytes);
+                subCol = kAmberFg;
             } else if (item.status == DownloadStatus::Completed) {
                 sub = L"Completed  \u2022  " + FormatBytes(item.totalBytes > 0 ? item.totalBytes : item.downloadedBytes);
                 subCol = kGreenFg;
@@ -417,15 +474,15 @@ void DownloadsPanel::Paint(HDC screenDc) {
             }
 
             // Action pills
-            auto btnLabel = [](int act) -> const wchar_t* {
+            auto btnLabel = [&](int act) -> const wchar_t* {
                 switch (act) {
                     case 1: return L"Pause";
                     case 2: return L"Resume";
                     case 3: return L"Cancel";
-                    case 4: return L"Retry";
+                    case 4: return lay.fileMissing ? L"Re-download" : L"Retry";
                     case 5: return L"Open";
                     case 6: return L"Folder";
-                    case 7: return L"Remove";
+                    case 7: return L"Clear entry";
                     default: return L"";
                 }
             };
@@ -526,6 +583,9 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             else if (inRect(m_clearBtnRect)) newSpec = 3;
             else if (inRect(m_listViewport)) {
                 for (size_t i = 0; i < m_cards.size(); ++i) {
+                    if (m_cards[i].hasCopyPath && inRect(m_cards[i].copyPathBtn)) { newCard = static_cast<int>(i); newBtn = 3; break; }
+                    if (m_cards[i].hasDeleteFile && inRect(m_cards[i].deleteFileBtn)) { newCard = static_cast<int>(i); newBtn = 4; break; }
+                    if (m_cards[i].hasClearEntry && inRect(m_cards[i].clearEntryBtn)) { newCard = static_cast<int>(i); newBtn = 5; break; }
                     if (inRect(m_cards[i].primaryBtn)) { newCard = static_cast<int>(i); newBtn = 1; break; }
                     if (inRect(m_cards[i].secondaryBtn)) { newCard = static_cast<int>(i); newBtn = 2; break; }
                 }
@@ -572,6 +632,21 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             if (inRect(m_listViewport)) {
                 for (const auto& c : m_cards) {
+                    if (c.hasCopyPath && inRect(c.copyPathBtn)) {
+                        m_copiedCardId = c.id;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        if (m_onAction) m_onAction(c.id, 8);
+                        return 0;
+                    }
+                    if (c.hasDeleteFile && inRect(c.deleteFileBtn)) {
+                        bool permanent = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                        if (m_onAction) m_onAction(c.id, permanent ? 10 : 9);
+                        return 0;
+                    }
+                    if (c.hasClearEntry && inRect(c.clearEntryBtn)) {
+                        if (m_onAction) m_onAction(c.id, 7);
+                        return 0;
+                    }
                     if (inRect(c.primaryBtn)) {
                         if (m_onAction) m_onAction(c.id, c.primaryAction);
                         return 0;

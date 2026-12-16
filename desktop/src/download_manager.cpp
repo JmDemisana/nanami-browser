@@ -2,6 +2,7 @@
 #include "browser_store.h"
 #include "core_bridge.h"
 
+#include <shellapi.h>
 #include <shlobj.h>
 #include <winhttp.h>
 
@@ -702,6 +703,39 @@ void DownloadManager::RemoveDownload(int id) {
     NotifyChanged();
 }
 
+void DownloadManager::DeleteFileAndRemove(int id, bool permanent) {
+    std::wstring pathToDelete;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto it = m_tasks.begin(); it != m_tasks.end(); ++it) {
+            if ((*it)->id == id) {
+                (*it)->cancelRequested = true;
+                pathToDelete = (*it)->savePath;
+                m_tasks.erase(it);
+                break;
+            }
+        }
+        SaveHistoryLocked();
+    }
+    if (!pathToDelete.empty() && GetFileAttributesW(pathToDelete.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (permanent) {
+            DeleteFileW(pathToDelete.c_str());
+        } else {
+            std::wstring dblNull = pathToDelete;
+            dblNull.push_back(L'\0');
+            dblNull.push_back(L'\0');
+            SHFILEOPSTRUCTW op{};
+            op.wFunc = FO_DELETE;
+            op.pFrom = dblNull.c_str();
+            op.fFlags = FOF_ALLOWUNDO | FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI;
+            if (SHFileOperationW(&op) != 0) {
+                DeleteFileW(pathToDelete.c_str());
+            }
+        }
+    }
+    NotifyChanged();
+}
+
 void DownloadManager::ClearFinished() {
     {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -731,6 +765,9 @@ std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
         s.totalBytes = t->totalBytes.load();
         s.downloadedBytes = t->downloadedBytes.load();
         s.speedBytesPerSec = t->speedBytesPerSec.load();
+        if (s.status == DownloadStatus::Completed && !s.savePath.empty()) {
+            s.fileMissing = (GetFileAttributesW(s.savePath.c_str()) == INVALID_FILE_ATTRIBUTES);
+        }
         {
             std::lock_guard<std::mutex> mlk(t->metaMutex);
             s.errorMessage = t->errorMessage;

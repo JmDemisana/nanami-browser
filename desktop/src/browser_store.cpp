@@ -537,6 +537,162 @@ int ImportCredentialsFromCsv(const std::wstring& csvPath) {
     return added;
 }
 
+std::wstring ExtractRegistrableDomain(const std::wstring& urlOrHost) {
+    std::wstring s = urlOrHost;
+    for (auto& ch : s) ch = static_cast<wchar_t>(towlower(ch));
+    size_t scheme = s.find(L"://");
+    if (scheme != std::wstring::npos) s = s.substr(scheme + 3);
+    size_t slash = s.find_first_of(L"/?#");
+    if (slash != std::wstring::npos) s = s.substr(0, slash);
+    size_t at = s.rfind(L'@');
+    if (at != std::wstring::npos) s = s.substr(at + 1);
+    size_t colon = s.find(L':');
+    if (colon != std::wstring::npos) s = s.substr(0, colon);
+    while (!s.empty() && s.back() == L'.') s.pop_back();
+    if (s.rfind(L"www.", 0) == 0) s.erase(0, 4);
+
+    // Split by '.' and take registrable eTLD+1 (handling common two-part public suffixes)
+    std::vector<std::wstring> parts;
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t dot = s.find(L'.', pos);
+        if (dot == std::wstring::npos) {
+            parts.push_back(s.substr(pos));
+            break;
+        }
+        parts.push_back(s.substr(pos, dot - pos));
+        pos = dot + 1;
+    }
+    if (parts.size() <= 2) return s;
+
+    const std::wstring& last = parts[parts.size() - 1];
+    const std::wstring& secondLast = parts[parts.size() - 2];
+    bool multiTld = (last.size() == 2) &&
+        (secondLast == L"co" || secondLast == L"com" || secondLast == L"org" ||
+         secondLast == L"net" || secondLast == L"edu" || secondLast == L"gov" ||
+         secondLast == L"ac" || secondLast == L"ne" || secondLast == L"or");
+    if (multiTld && parts.size() >= 3) {
+        return parts[parts.size() - 3] + L"." + secondLast + L"." + last;
+    }
+    return secondLast + L"." + last;
+}
+
+bool CredentialMatchesPageUrl(const SavedCredential& cred, const std::wstring& pageUrl) {
+    if (pageUrl.empty()) return false;
+    std::wstring pageDom = ExtractRegistrableDomain(pageUrl);
+    if (pageDom.empty()) return false;
+    std::wstring credDom = ExtractRegistrableDomain(cred.url.empty() ? cred.siteName : cred.url);
+    if (!credDom.empty() && credDom == pageDom) return true;
+    std::wstring siteDom = ExtractRegistrableDomain(cred.siteName);
+    return !siteDom.empty() && siteDom == pageDom;
+}
+
+std::wstring SerializeCredentialsToTsv(const std::vector<SavedCredential>& creds) {
+    std::wstring out;
+    out.reserve(creds.size() * 96);
+    for (const auto& c : creds) {
+        if (c.password.empty()) continue;
+        out += SanitizeTsv(c.siteName);
+        out += L'\t';
+        out += SanitizeTsv(c.url);
+        out += L'\t';
+        out += SanitizeTsv(c.username);
+        out += L'\t';
+        out += SanitizeTsv(c.password);
+        out += L'\n';
+    }
+    return out;
+}
+
+int MergeMissingCredentialsFromTsv(const std::wstring& tsv, int* outSkipped) {
+    auto lowerStr = [](std::wstring s) {
+        for (auto& ch : s) ch = static_cast<wchar_t>(towlower(ch));
+        return s;
+    };
+
+    std::vector<SavedCredential> creds = LoadSavedCredentials();
+    std::set<std::wstring> existingKeys;
+    for (const auto& c : creds) {
+        if (c.password.empty()) continue;
+        std::wstring dom = ExtractRegistrableDomain(c.url.empty() ? c.siteName : c.url);
+        existingKeys.insert(dom + L"\t" + lowerStr(c.username));
+    }
+
+    int added = 0;
+    int skipped = 0;
+    std::wistringstream iss(tsv);
+    std::wstring line;
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == L'\r' || line.back() == L'\n')) line.pop_back();
+        if (line.empty()) continue;
+        size_t t1 = line.find(L'\t');
+        if (t1 == std::wstring::npos) continue;
+        size_t t2 = line.find(L'\t', t1 + 1);
+        if (t2 == std::wstring::npos) continue;
+        size_t t3 = line.find(L'\t', t2 + 1);
+        if (t3 == std::wstring::npos) continue;
+
+        SavedCredential c;
+        c.siteName = line.substr(0, t1);
+        c.url = line.substr(t1 + 1, t2 - t1 - 1);
+        c.username = line.substr(t2 + 1, t3 - t2 - 1);
+        c.password = line.substr(t3 + 1);
+        if (c.password.empty() || (c.url.empty() && c.siteName.empty())) continue;
+        if (c.siteName.empty()) c.siteName = ExtractRegistrableDomain(c.url);
+
+        std::wstring dom = ExtractRegistrableDomain(c.url.empty() ? c.siteName : c.url);
+        std::wstring key = dom + L"\t" + lowerStr(c.username);
+        if (existingKeys.count(key) > 0) {
+            ++skipped;
+            continue;
+        }
+        existingKeys.insert(key);
+        creds.push_back(std::move(c));
+        ++added;
+    }
+
+    if (added > 0) {
+        SaveAllCredentials(creds);
+    }
+    if (outSkipped) *outSkipped = skipped;
+    return added;
+}
+
+bool UpsertCredential(const SavedCredential& cred, bool* outWasUpdate) {
+    if (outWasUpdate) *outWasUpdate = false;
+    if (cred.password.empty() || (cred.url.empty() && cred.siteName.empty())) return false;
+
+    auto lowerStr = [](std::wstring s) {
+        for (auto& ch : s) ch = static_cast<wchar_t>(towlower(ch));
+        return s;
+    };
+
+    std::vector<SavedCredential> creds = LoadSavedCredentials();
+    std::wstring targetDom = ExtractRegistrableDomain(cred.url.empty() ? cred.siteName : cred.url);
+    std::wstring targetUser = lowerStr(cred.username);
+
+    for (auto& existing : creds) {
+        std::wstring exDom = ExtractRegistrableDomain(existing.url.empty() ? existing.siteName : existing.url);
+        if (exDom == targetDom && lowerStr(existing.username) == targetUser) {
+            if (existing.password == cred.password) {
+                return false; // Already identical
+            }
+            existing.password = cred.password;
+            if (!cred.url.empty()) existing.url = cred.url;
+            if (!cred.siteName.empty()) existing.siteName = cred.siteName;
+            SaveAllCredentials(creds);
+            if (outWasUpdate) *outWasUpdate = true;
+            return true;
+        }
+    }
+
+    SavedCredential copy = cred;
+    if (copy.siteName.empty()) copy.siteName = targetDom;
+    creds.insert(creds.begin(), std::move(copy));
+    SaveAllCredentials(creds);
+    return true;
+}
+
 namespace {
 
 std::string UrlEncodeUtf8(const std::string& s) {

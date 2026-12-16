@@ -203,3 +203,70 @@ pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_syncGetPeersTs
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultShareStartNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    creds_tsv: JString,
+    count: jint,
+) -> jstring {
+    let tsv: String = env.get_string(&creds_tsv).map(|s| s.into()).unwrap_or_default();
+    let res = match crate::sync::start_vault_share(&tsv, count.max(0) as usize) {
+        Ok((code, port)) => format!("{code}|{port}"),
+        Err(_) => String::new(),
+    };
+    env.new_string(res)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultShareStopNative(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    crate::sync::stop_vault_share();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultShareIsActiveNative(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    if crate::sync::is_vault_share_active() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultGetPeersTsvNative(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let tsv = crate::sync::format_vault_peers_tsv();
+    env.new_string(tsv)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultPullNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    ip: JString,
+    port: jint,
+    code: JString,
+) -> jstring {
+    let ip_str: String = env.get_string(&ip).map(|s| s.into()).unwrap_or_default();
+    let code_str: String = env.get_string(&code).map(|s| s.into()).unwrap_or_default();
+    let out = if port <= 0 || port > 65535 {
+        "ERR:-3".to_string()
+    } else {
+        match crate::sync::pull_vault_from_peer(&ip_str, port as u16, &code_str) {
+            Ok(tsv) => format!("OK:{tsv}"),
+            Err(e) => format!("ERR:{e}"),
+        }
+    };
+    env.new_string(out)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}

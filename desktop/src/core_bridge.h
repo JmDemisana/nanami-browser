@@ -24,6 +24,14 @@ struct LanPeerEntry {
     std::wstring url;
 };
 
+struct VaultPeerEntry {
+    std::wstring deviceName;
+    std::wstring platform;
+    std::wstring ip;
+    int port = 0;
+    int count = 0;
+};
+
 class CoreBridge {
 public:
     CoreBridge();
@@ -52,6 +60,14 @@ public:
     void SyncAnnounce(std::wstring_view url, std::wstring_view title) const;
     std::vector<LanPeerEntry> SyncGetPeers() const;
 
+    // Encrypted Local LAN Password Vault Sync (6-digit pairing PIN)
+    int VaultShareStart(const std::wstring& credsTsv, int count, std::wstring& outCode) const;
+    void VaultShareStop() const;
+    bool VaultShareIsActive() const;
+    std::vector<VaultPeerEntry> VaultGetPeers() const;
+    // Returns 0 on success, -2 on wrong/expired PIN, -3 on network error
+    int VaultPull(const std::wstring& ip, int port, const std::wstring& code, std::wstring& outTsv) const;
+
 private:
     using FnResolve = int (*)(const char*, char*, size_t, char*, size_t, int*);
     using FnFormatHost = int (*)(const char*, char*, size_t);
@@ -70,6 +86,12 @@ private:
     using FnSyncAnnounce = void (*)(const char*, const char*);
     using FnSyncPeers = int (*)(char*, size_t);
 
+    using FnVaultShareStart = int (*)(const char*, int, char*, size_t);
+    using FnVaultShareStop = void (*)();
+    using FnVaultShareActive = int (*)();
+    using FnVaultPeers = int (*)(char*, size_t);
+    using FnVaultPull = int (*)(const char*, int, const char*, char*, size_t);
+
     void* m_module = nullptr;
     FnResolve m_resolve = nullptr;
     FnFormatHost m_formatHost = nullptr;
@@ -87,6 +109,12 @@ private:
     FnSyncIsEnabled m_syncIsEnabled = nullptr;
     FnSyncAnnounce m_syncAnnounce = nullptr;
     FnSyncPeers m_syncPeers = nullptr;
+
+    FnVaultShareStart m_vaultShareStart = nullptr;
+    FnVaultShareStop m_vaultShareStop = nullptr;
+    FnVaultShareActive m_vaultShareActive = nullptr;
+    FnVaultPeers m_vaultPeers = nullptr;
+    FnVaultPull m_vaultPull = nullptr;
 };
 
 std::string WideToUtf8(std::wstring_view w);

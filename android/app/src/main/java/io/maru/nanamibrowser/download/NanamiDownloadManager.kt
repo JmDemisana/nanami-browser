@@ -1,8 +1,11 @@
 package io.maru.nanamibrowser.download
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -46,13 +49,16 @@ data class AndroidDownloadSnapshot(
     val url: String,
     val filename: String,
     val filePath: String,
+    val displayPath: String,
+    val mediaUri: String,
     val mimeType: String,
     val status: AndroidDownloadStatus,
     val totalBytes: Long,
     val downloadedBytes: Long,
     val speedBytesPerSec: Double,
     val segments: List<AndroidSegmentProgress>,
-    val errorMessage: String = ""
+    val errorMessage: String = "",
+    val fileMissing: Boolean = false
 )
 
 object NanamiDownloadManager {
@@ -73,6 +79,7 @@ object NanamiDownloadManager {
         @Volatile var finalUrl: String,
         @Volatile var filename: String,
         @Volatile var filePath: String,
+        @Volatile var mediaUri: String,
         @Volatile var mimeType: String,
         val userAgent: String,
         val cookieHeader: String,
@@ -91,10 +98,12 @@ object NanamiDownloadManager {
 
     private val tasksLock = Any()
     private val tasks = mutableListOf<TaskRuntime>()
+    @Volatile private var appContextRef: Context? = null
     private val _downloads = MutableStateFlow<List<AndroidDownloadSnapshot>>(emptyList())
     val downloads: StateFlow<List<AndroidDownloadSnapshot>> = _downloads.asStateFlow()
 
     fun ensureLoaded(context: Context) {
+        appContextRef = context.applicationContext
         if (!initialized.compareAndSet(false, true)) return
         val prefs = context.applicationContext.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
         val raw = prefs.getString("downloads_v1", null) ?: return
@@ -115,6 +124,7 @@ object NanamiDownloadManager {
                         finalUrl = o.optString("url", ""),
                         filename = o.optString("filename", "download.bin"),
                         filePath = o.optString("filePath", ""),
+                        mediaUri = o.optString("mediaUri", ""),
                         mimeType = o.optString("mimeType", "application/octet-stream"),
                         userAgent = "",
                         cookieHeader = "",
@@ -140,6 +150,7 @@ object NanamiDownloadManager {
                         put("url", t.url)
                         put("filename", t.filename)
                         put("filePath", t.filePath)
+                        put("mediaUri", t.mediaUri)
                         put("mimeType", t.mimeType)
                         put("status", t.status.name)
                         put("totalBytes", t.totalBytes.get())
@@ -153,21 +164,60 @@ object NanamiDownloadManager {
             .apply()
     }
 
+    private fun checkIsFileMissing(t: TaskRuntime): Boolean {
+        if (t.status != AndroidDownloadStatus.Completed) return false
+        val ctx = appContextRef
+        if (t.mediaUri.isNotBlank() && ctx != null) {
+            val uri = runCatching { Uri.parse(t.mediaUri) }.getOrNull()
+            if (uri != null) {
+                val existsInMedia = runCatching {
+                    val cols = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_TRASHED)
+                    } else {
+                        arrayOf(MediaStore.MediaColumns._ID)
+                    }
+                    ctx.contentResolver.query(uri, cols, null, null, null)?.use { c ->
+                        if (!c.moveToFirst()) false
+                        else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) c.getInt(1) == 0
+                        else true
+                    } ?: false
+                }.getOrDefault(false)
+                if (!existsInMedia) return true
+                return false
+            }
+        }
+        return t.filePath.isBlank() || !File(t.filePath).exists()
+    }
+
+    fun refreshPresence(context: Context) {
+        appContextRef = context.applicationContext
+        ensureLoaded(context)
+        publishSnapshots()
+    }
+
     private fun publishSnapshots() {
         val list = synchronized(tasksLock) {
             tasks.map { t ->
+                val dispPath = if (t.mediaUri.isNotBlank()) {
+                    "/storage/emulated/0/Download/${t.filename}"
+                } else {
+                    t.filePath
+                }
                 AndroidDownloadSnapshot(
                     id = t.id,
                     url = t.url,
                     filename = t.filename,
                     filePath = t.filePath,
+                    displayPath = dispPath,
+                    mediaUri = t.mediaUri,
                     mimeType = t.mimeType,
                     status = t.status,
                     totalBytes = t.totalBytes.get(),
                     downloadedBytes = t.downloadedBytes.get(),
                     speedBytesPerSec = t.speedBytesPerSec,
                     segments = t.segments.map { AndroidSegmentProgress(it.start, it.end, it.downloaded.get()) },
-                    errorMessage = t.errorMessage
+                    errorMessage = t.errorMessage,
+                    fileMissing = checkIsFileMissing(t)
                 )
             }
         }
@@ -202,6 +252,7 @@ object NanamiDownloadManager {
             finalUrl = url,
             filename = outFile.name,
             filePath = outFile.absolutePath,
+            mediaUri = "",
             mimeType = resolvedMime,
             userAgent = userAgent.ifBlank { "NanamiBrowser/Rotator" },
             cookieHeader = cookieHeader,
@@ -272,6 +323,62 @@ object NanamiDownloadManager {
         publishSnapshots()
     }
 
+    fun deleteFileAndRemove(context: Context, id: Int, permanent: Boolean) {
+        val appCtx = context.applicationContext
+        var filePath = ""
+        var mediaUri = ""
+        synchronized(tasksLock) {
+            val idx = tasks.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val t = tasks[idx]
+                t.cancelRequested.set(true)
+                filePath = t.filePath
+                mediaUri = t.mediaUri
+                tasks.removeAt(idx)
+            }
+        }
+        saveHistory(appCtx)
+
+        var movedToTrash = false
+        if (mediaUri.isNotBlank()) {
+            val uri = runCatching { Uri.parse(mediaUri) }.getOrNull()
+            if (uri != null) {
+                if (!permanent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val trashed = runCatching {
+                        val cv = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
+                        appCtx.contentResolver.update(uri, cv, null, null) > 0
+                    }.getOrDefault(false)
+                    if (trashed) {
+                        movedToTrash = true
+                    } else {
+                        runCatching { appCtx.contentResolver.delete(uri, null, null) }
+                    }
+                } else {
+                    runCatching { appCtx.contentResolver.delete(uri, null, null) }
+                }
+            }
+        }
+        if (filePath.isNotBlank()) {
+            runCatching { File(filePath).delete() }
+        }
+        publishSnapshots()
+        Toast.makeText(
+            context,
+            when {
+                permanent -> "Permanently deleted"
+                movedToTrash -> "Moved to Trash"
+                else -> "Deleted file"
+            },
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun copyFilePath(context: Context, item: AndroidDownloadSnapshot) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("File path", item.displayPath))
+        Toast.makeText(context, "Copied file path", Toast.LENGTH_SHORT).show()
+    }
+
     fun clearFinished(context: Context) {
         val appCtx = context.applicationContext
         synchronized(tasksLock) {
@@ -287,12 +394,17 @@ object NanamiDownloadManager {
 
     fun openDownloadedFile(context: Context, item: AndroidDownloadSnapshot) {
         val file = File(item.filePath)
-        if (!file.exists()) {
-            Toast.makeText(context, "File not found on device", Toast.LENGTH_SHORT).show()
+        if (item.fileMissing || (!file.exists() && item.mediaUri.isBlank())) {
+            refreshPresence(context)
+            Toast.makeText(context, "File was deleted from device", Toast.LENGTH_SHORT).show()
             return
         }
         runCatching {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val uri = if (file.exists()) {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            } else {
+                Uri.parse(item.mediaUri)
+            }
             val mime = if (file.name.endsWith(".apk", ignoreCase = true)) {
                 "application/vnd.android.package-archive"
             } else {
@@ -458,7 +570,7 @@ object NanamiDownloadManager {
                     task.status = AndroidDownloadStatus.Completed
                     // Mirror non-APK downloads to public Android Downloads so they appear in My Files too
                     if (!task.filename.endsWith(".apk", ignoreCase = true)) {
-                        exportToPublicDownloads(appCtx, File(task.filePath), task.filename, task.mimeType)
+                        task.mediaUri = exportToPublicDownloads(appCtx, File(task.filePath), task.filename, task.mimeType)
                     }
                 }
             }
@@ -477,23 +589,24 @@ object NanamiDownloadManager {
         }
     }
 
-    private fun exportToPublicDownloads(context: Context, src: File, filename: String, mimeType: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !src.exists()) return
-        runCatching {
+    private fun exportToPublicDownloads(context: Context, src: File, filename: String, mimeType: String): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !src.exists()) return ""
+        return runCatching {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, filename)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return ""
             resolver.openOutputStream(uri)?.use { out ->
                 src.inputStream().use { inp -> inp.copyTo(out) }
             }
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-        }
+            uri.toString()
+        }.getOrDefault("")
     }
 
     private data class ProbeResult(

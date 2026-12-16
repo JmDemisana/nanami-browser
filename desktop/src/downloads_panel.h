@@ -10,7 +10,8 @@
 
 class DownloadsPanel {
 public:
-    using ActionCallback = std::function<void(int id, int actionKind)>; // 1=pause, 2=resume, 3=cancel, 4=retry, 5=open, 6=folder, 7=remove
+    // 1=pause, 2=resume, 3=cancel, 4=retry/redownload, 5=open, 6=folder, 7=clear entry, 8=copy path, 9=delete file
+    using ActionCallback = std::function<void(int id, int actionKind)>;
     using FooterCallback = std::function<void(bool openFolder)>;       // true=open folder, false=clear finished
     using DismissCallback = std::function<void()>;
 
@@ -31,6 +32,13 @@ private:
         RECT cardRect{};
         RECT primaryBtn{};
         RECT secondaryBtn{};
+        RECT copyPathBtn{};
+        RECT deleteFileBtn{};
+        RECT clearEntryBtn{};
+        bool hasCopyPath = false;
+        bool hasDeleteFile = false;
+        bool hasClearEntry = false;
+        bool fileMissing = false;
         int primaryAction = 0;
         int secondaryAction = 0;
     };
@@ -69,7 +77,8 @@ private:
 
     int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear
     int m_hoveredCard = -1;
-    int m_hoveredCardBtn = 0; // 1=primary, 2=secondary
+    int m_hoveredCardBtn = 0; // 1=primary, 2=secondary, 3=copyPath, 4=deleteFile, 5=clearEntry
+    int m_copiedCardId = 0;
 
     GdiDoubleBuffer m_buf;
     HFONT m_headerFont = nullptr;

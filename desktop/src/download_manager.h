@@ -36,6 +36,7 @@ struct DownloadItemSnapshot {
     int segmentCount = 1;
     std::vector<SegmentSnapshot> segments;
     std::wstring errorMessage;
+    bool fileMissing = false;
 };
 
 class DownloadManager {
@@ -57,6 +58,7 @@ public:
     void CancelDownload(int id);
     void RetryDownload(int id);
     void RemoveDownload(int id);
+    void DeleteFileAndRemove(int id, bool permanent = false);
     void ClearFinished();
 
     std::vector<DownloadItemSnapshot> GetSnapshots() const;

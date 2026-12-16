@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "agent_bridge.h"
+#include "autofill_script.h"
 #include "browser_store.h"
 #include "context_menu.h"
 #include "core_bridge.h"
@@ -493,10 +494,12 @@ public:
         m_history->Create(m_hInstance, m_hwnd);
 
         m_passwords = std::make_unique<PasswordPanel>(
+            m_core,
             [this](const SavedCredential& cred, bool copyOnly) {
                 HandleCredentialAction(cred, copyOnly);
             },
             [this]() { PromptImportPasswordsCsv(); },
+            [this]() { PushAutofillAccountsForCurrentPage(); },
             [this]() { FocusWebView(); }
         );
         m_passwords->Create(m_hInstance, m_hwnd);
@@ -630,6 +633,45 @@ private:
         CloseClipboard();
     }
 
+    void PushAutofillAccountsForCurrentPage() {
+        m_pageAutofillCreds.clear();
+        if (!m_webview || m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return;
+        if (m_currentUrl.rfind(L"http://", 0) != 0 && m_currentUrl.rfind(L"https://", 0) != 0) return;
+
+        auto allCreds = LoadSavedCredentials();
+        for (const auto& c : allCreds) {
+            if (CredentialMatchesPageUrl(c, m_currentUrl)) {
+                m_pageAutofillCreds.push_back(c);
+            }
+        }
+
+        std::wstring js = L"if (window.__nanamiAutofill) window.__nanamiAutofill.setAccounts([";
+        for (size_t i = 0; i < m_pageAutofillCreds.size(); ++i) {
+            if (i > 0) js += L",";
+            const auto& c = m_pageAutofillCreds[i];
+            std::wstring site = c.siteName.empty() ? ExtractRegistrableDomain(c.url) : c.siteName;
+            js += L"{id:" + std::to_wstring(i) +
+                  L",site:'" + EscapeJsString(site) +
+                  L"',user:'" + EscapeJsString(c.username) + L"'}";
+        }
+        js += L"]);";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void FillCredentialIntoActivePage(const SavedCredential& cred) {
+        if (!m_webview || m_isStartPage) return;
+        std::wstring script = L"(() => {"
+            L"const u = '" + EscapeJsString(cred.username) + L"';"
+            L"const p = '" + EscapeJsString(cred.password) + L"';"
+            L"if (window.__nanamiAutofill) { window.__nanamiAutofill.fill(u, p); return; }"
+            L"const setVal = (el, val) => { if (!el) return; const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); if (d && d.set) d.set.call(el, val); else el.value = val; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); };"
+            L"const pw = document.querySelector('input[type=\"password\"]');"
+            L"const user = document.querySelector('input[type=\"email\"], input[autocomplete=\"username\"], input[name*=\"user\" i], input[name*=\"email\" i]');"
+            L"setVal(user, u); setVal(pw, p);"
+            L"})();";
+        m_webview->ExecuteScript(script.c_str(), nullptr);
+    }
+
     void HandleCredentialAction(const SavedCredential& cred, bool copyOnly) {
         if (copyOnly || !m_webview || m_isStartPage) {
             CopyTextToClipboard(cred.password);
@@ -646,16 +688,67 @@ private:
             return;
         }
 
-        std::wstring script = L"(() => {"
-            L"const u = '" + EscapeJsString(cred.username) + L"';"
-            L"const p = '" + EscapeJsString(cred.password) + L"';"
-            L"const setVal = (el, val) => { if (!el) return; const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); if (d && d.set) d.set.call(el, val); else el.value = val; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); };"
-            L"const pw = document.querySelector('input[type=\"password\"]');"
-            L"const user = document.querySelector('input[type=\"email\"], input[autocomplete=\"username\"], input[name*=\"user\" i], input[name*=\"email\" i], input[type=\"text\"]');"
-            L"setVal(user, u); setVal(pw, p);"
-            L"})();";
-        m_webview->ExecuteScript(script.c_str(), nullptr);
+        FillCredentialIntoActivePage(cred);
         FocusWebView();
+    }
+
+    void HandleCapturedLoginPrompt(const std::wstring& payload) {
+        size_t t1 = payload.find(L'\t');
+        if (t1 == std::wstring::npos) return;
+        size_t t2 = payload.find(L'\t', t1 + 1);
+        if (t2 == std::wstring::npos) return;
+        size_t t3 = payload.find(L'\t', t2 + 1);
+        if (t3 == std::wstring::npos) return;
+
+        SavedCredential incoming;
+        incoming.url = payload.substr(0, t1);
+        incoming.siteName = payload.substr(t1 + 1, t2 - t1 - 1);
+        incoming.username = payload.substr(t2 + 1, t3 - t2 - 1);
+        incoming.password = payload.substr(t3 + 1);
+        if (incoming.password.size() < 2 || incoming.url.empty()) return;
+
+        std::wstring dom = ExtractRegistrableDomain(incoming.url);
+        if (dom.empty()) return;
+        if (incoming.siteName.empty() || incoming.siteName.size() > 48) {
+            incoming.siteName = dom;
+        }
+
+        auto lowerStr = [](std::wstring s) {
+            for (auto& ch : s) ch = static_cast<wchar_t>(towlower(ch));
+            return s;
+        };
+        std::wstring inUserLow = lowerStr(incoming.username);
+
+        bool isUpdate = false;
+        auto existing = LoadSavedCredentials();
+        for (const auto& c : existing) {
+            std::wstring exDom = ExtractRegistrableDomain(c.url.empty() ? c.siteName : c.url);
+            if (exDom == dom && lowerStr(c.username) == inUserLow) {
+                if (c.password == incoming.password) {
+                    return; // Already saved identically
+                }
+                isUpdate = true;
+                break;
+            }
+        }
+
+        if (m_prompt) {
+            std::wstring label = incoming.username.empty() ? dom : (incoming.username + L" on " + dom);
+            m_prompt->Show(
+                RailWidth(),
+                isUpdate ? L"Update password?" : L"Save password?",
+                (isUpdate ? L"Update saved password for " : L"Save login for ") + label + L"?",
+                isUpdate ? L"Update" : L"Save",
+                L"Not now",
+                [this, incoming](bool accepted) {
+                    if (accepted) {
+                        UpsertCredential(incoming);
+                        PushAutofillAccountsForCurrentPage();
+                    }
+                    FocusWebView();
+                }
+            );
+        }
     }
 
     void HandleDownloadAction(int id, int act) {
@@ -665,10 +758,20 @@ private:
         if (act == 3) { m_downloadManager->CancelDownload(id); return; }
         if (act == 4) { m_downloadManager->RetryDownload(id); return; }
         if (act == 7) { m_downloadManager->RemoveDownload(id); return; }
+        if (act == 9) { m_downloadManager->DeleteFileAndRemove(id, false); return; }
+        if (act == 10) { m_downloadManager->DeleteFileAndRemove(id, true); return; }
 
         auto snaps = m_downloadManager->GetSnapshots();
         for (const auto& s : snaps) {
             if (s.id != id) continue;
+            if (act == 8) {
+                CopyTextToClipboard(s.savePath);
+                break;
+            }
+            if (s.savePath.empty() || GetFileAttributesW(s.savePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                if (m_downloads) m_downloads->RefreshLive();
+                break;
+            }
             if (act == 5) {
                 ShellExecuteW(m_hwnd, L"open", s.savePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             } else if (act == 6) {
@@ -744,6 +847,7 @@ private:
 
         if (GetOpenFileNameW(&ofn)) {
             int imported = ImportCredentialsFromCsv(fileBuf);
+            PushAutofillAccountsForCurrentPage();
             if (m_prompt) {
                 m_prompt->Show(
                     RailWidth(),
@@ -1251,6 +1355,12 @@ private:
             settings->put_IsBuiltInErrorPageEnabled(FALSE);
             // Intercept JS alerts / confirms / beforeunload leave-page prompts in our lower-left card
             settings->put_AreDefaultScriptDialogsEnabled(FALSE);
+            ICoreWebView2Settings4* settings4 = nullptr;
+            if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings4))) && settings4) {
+                // Disable Edge's slow built-in password prompt so Nanami's instant inline autofill handles logins
+                settings4->put_IsPasswordAutosaveEnabled(FALSE);
+                settings4->Release();
+            }
             settings->Release();
         }
         ApplyUserAgentToWebView();
@@ -1322,6 +1432,7 @@ private:
             >([this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs*) -> HRESULT {
                 InjectCosmeticCss();
                 InjectUserScripts(true);
+                PushAutofillAccountsForCurrentPage();
                 return S_OK;
             });
             m_webview2->add_DOMContentLoaded(domLoaded, &token);
@@ -1358,6 +1469,7 @@ private:
             }, true);
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(pipInitScript, nullptr);
+        m_webview->AddScriptToExecuteOnDocumentCreated(kNanamiAutofillInitScript, nullptr);
 
         // 2a-bis. Hide "Use Chrome / Watch with Chrome" across Google products and "Use Edge / Bing app" across Microsoft products
         const wchar_t* antiUpsellScript = LR"JS((() => {
@@ -1823,6 +1935,7 @@ private:
             RefreshWindowFavicon();
             InjectCosmeticCss();
             InjectUserScripts(true);
+            PushAutofillAccountsForCurrentPage();
             if (!m_isStartPage && !m_isShowingErrorPage && !m_currentUrl.empty()) {
                 RecordHistoryVisit(m_currentTitle, m_currentUrl);
                 m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
@@ -1839,6 +1952,7 @@ private:
             ICoreWebView2SourceChangedEventArgs*
         >([this](ICoreWebView2*, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
             SyncNavigationState();
+            PushAutofillAccountsForCurrentPage();
             InvalidateRailOnly();
             return S_OK;
         });
@@ -1927,6 +2041,16 @@ private:
                         std::wstring clip = ReadClipboardText();
                         OpenSpotlightWithTyped(clip);
                     }
+                } else if (msg.rfind(L"AF_FILL:", 0) == 0) {
+                    int idx = _wtoi(msg.substr(8).c_str());
+                    if (idx >= 0 && static_cast<size_t>(idx) < m_pageAutofillCreds.size()) {
+                        const auto& cred = m_pageAutofillCreds[static_cast<size_t>(idx)];
+                        if (CredentialMatchesPageUrl(cred, m_currentUrl)) {
+                            FillCredentialIntoActivePage(cred);
+                        }
+                    }
+                } else if (msg.rfind(L"AF_SAVE:", 0) == 0) {
+                    HandleCapturedLoginPrompt(msg.substr(8));
                 } else if (msg.rfind(L"TR:", 0) == 0) {
                     size_t sep = msg.find(L':', 3);
                     if (sep != std::wstring::npos) {
@@ -3072,6 +3196,7 @@ private:
     std::unique_ptr<ShieldPanel> m_shield;
     std::unique_ptr<HistoryPanel> m_history;
     std::unique_ptr<PasswordPanel> m_passwords;
+    std::vector<SavedCredential> m_pageAutofillCreds;
     std::unique_ptr<ScriptsPanel> m_scripts;
     std::unique_ptr<DownloadManager> m_downloadManager;
     std::unique_ptr<DownloadsPanel> m_downloads;

@@ -12,11 +12,14 @@ import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -38,10 +41,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,7 +63,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
@@ -91,7 +98,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,6 +110,7 @@ import io.maru.nanamibrowser.R
 import io.maru.nanamibrowser.core.LanPeer
 import io.maru.nanamibrowser.core.NanamiCore
 import io.maru.nanamibrowser.core.ResolvedNavigation
+import io.maru.nanamibrowser.core.VaultPeer
 import io.maru.nanamibrowser.download.AndroidDownloadSnapshot
 import io.maru.nanamibrowser.download.AndroidDownloadStatus
 import io.maru.nanamibrowser.download.NanamiDownloadManager
@@ -641,6 +651,352 @@ private fun importPasswordsCsvFromUri(context: Context, uri: Uri, existing: List
     return mutable to added
 }
 
+private fun extractRegistrableDomain(urlOrHost: String): String {
+    var s = urlOrHost.trim().lowercase()
+    val schemeIdx = s.indexOf("://")
+    if (schemeIdx >= 0) s = s.substring(schemeIdx + 3)
+    s = s.substringBefore('/').substringBefore('?').substringBefore('#')
+    val atIdx = s.lastIndexOf('@')
+    if (atIdx >= 0) s = s.substring(atIdx + 1)
+    s = s.substringBefore(':').trimEnd('.')
+    if (s.startsWith("www.")) s = s.removePrefix("www.")
+    val parts = s.split('.').filter { it.isNotEmpty() }
+    if (parts.size <= 2) return s
+    val last = parts.last()
+    val secondLast = parts[parts.size - 2]
+    val multiTld = last.length == 2 && secondLast in setOf("co", "com", "org", "net", "edu", "gov", "ac", "ne", "or")
+    return if (multiTld && parts.size >= 3) {
+        "${parts[parts.size - 3]}.$secondLast.$last"
+    } else {
+        "$secondLast.$last"
+    }
+}
+
+private fun credentialMatchesPageUrl(item: SavedPasswordItem, pageUrl: String): Boolean {
+    if (pageUrl.isBlank()) return false
+    val pageDom = extractRegistrableDomain(pageUrl)
+    if (pageDom.isEmpty()) return false
+    val credDom = extractRegistrableDomain(item.url.ifBlank { item.siteName })
+    if (credDom.isNotEmpty() && credDom == pageDom) return true
+    val siteDom = extractRegistrableDomain(item.siteName)
+    return siteDom.isNotEmpty() && siteDom == pageDom
+}
+
+private fun serializePasswordsToTsv(list: List<SavedPasswordItem>): String {
+    fun clean(v: String) = v.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+    return buildString {
+        list.forEach { p ->
+            if (p.password.isNotEmpty()) {
+                append(clean(p.siteName)).append('\t')
+                append(clean(p.url)).append('\t')
+                append(clean(p.username)).append('\t')
+                append(clean(p.password)).append('\n')
+            }
+        }
+    }
+}
+
+private fun mergeMissingPasswordsFromTsv(
+    context: Context,
+    existing: List<SavedPasswordItem>,
+    tsv: String
+): Triple<List<SavedPasswordItem>, Int, Int> {
+    val mutable = existing.toMutableList()
+    val existingKeys = mutable
+        .filter { it.password.isNotEmpty() }
+        .map { "${extractRegistrableDomain(it.url.ifBlank { it.siteName })}\t${it.username.lowercase()}" }
+        .toMutableSet()
+
+    var added = 0
+    var skipped = 0
+    tsv.lineSequence().forEach { raw ->
+        val line = raw.trimEnd('\r', '\n')
+        if (line.isBlank()) return@forEach
+        val cols = line.split('\t')
+        if (cols.size < 4) return@forEach
+        val site = cols[0].ifBlank { extractRegistrableDomain(cols[1]) }
+        val url = cols[1]
+        val user = cols[2]
+        val pass = cols[3]
+        if (pass.isEmpty() || (url.isBlank() && site.isBlank())) return@forEach
+        val key = "${extractRegistrableDomain(url.ifBlank { site })}\t${user.lowercase()}"
+        if (key in existingKeys) {
+            skipped++
+        } else {
+            existingKeys.add(key)
+            mutable.add(SavedPasswordItem(UUID.randomUUID().toString(), site, url, user, pass))
+            added++
+        }
+    }
+    if (added > 0) savePasswordsToPrefs(context, mutable)
+    return Triple(mutable, added, skipped)
+}
+
+private fun upsertSavedPassword(
+    context: Context,
+    existing: List<SavedPasswordItem>,
+    incoming: SavedPasswordItem
+): List<SavedPasswordItem> {
+    val mutable = existing.toMutableList()
+    val dom = extractRegistrableDomain(incoming.url.ifBlank { incoming.siteName })
+    val userLow = incoming.username.lowercase()
+    val idx = mutable.indexOfFirst {
+        extractRegistrableDomain(it.url.ifBlank { it.siteName }) == dom && it.username.lowercase() == userLow
+    }
+    if (idx >= 0) {
+        mutable[idx] = mutable[idx].copy(
+            siteName = incoming.siteName.ifBlank { mutable[idx].siteName },
+            url = incoming.url.ifBlank { mutable[idx].url },
+            password = incoming.password
+        )
+    } else {
+        mutable.add(0, incoming)
+    }
+    savePasswordsToPrefs(context, mutable)
+    return mutable
+}
+
+private const val ANDROID_AUTOFILL_INIT_JS = """
+(() => {
+  if (window.__nanamiAutofill) return;
+  let accounts = [];
+  let lastFocused = null;
+  let popupHost = null;
+  let captured = { user: '', pass: '' };
+  let lastSentSig = '';
+
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const t = (el.type || '').toLowerCase();
+    if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'checkbox' || t === 'radio' || t === 'file') return false;
+    try {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 24 && r.height >= 12;
+    } catch { return false; }
+  };
+
+  const fieldMeta = (el) => ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('autocomplete') || '')).toLowerCase();
+
+  const isSearchInput = (el) => {
+    const t = (el.type || '').toLowerCase();
+    if (t === 'search') return true;
+    if ((el.getAttribute('role') || '').toLowerCase() === 'searchbox') return true;
+    const n = (el.name || '').toLowerCase();
+    if (n === 'q' || n === 's' || n === 'query' || n === 'search') return true;
+    const m = fieldMeta(el);
+    if (/\b(search|query|filter|find)\b/.test(m) && !/\b(user|email|login|account|pass)\b/.test(m)) return true;
+    if (el.closest && el.closest('[role="search"], form[action*="search" i]')) return true;
+    return false;
+  };
+
+  const isPasswordInput = (el) => {
+    if (!el || el.tagName !== 'INPUT') return false;
+    const t = (el.type || '').toLowerCase();
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    return t === 'password' || ac.includes('current-password') || ac.includes('new-password');
+  };
+
+  const scoreUsernameInput = (el, nearForm) => {
+    if (!el || el.tagName !== 'INPUT' || !isVisible(el) || isPasswordInput(el) || isSearchInput(el)) return -1;
+    const t = (el.type || 'text').toLowerCase();
+    if (t !== 'email' && t !== 'text' && t !== 'tel' && t !== '') return -1;
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const m = fieldMeta(el);
+    let score = 0;
+    if (ac === 'username' || ac === 'email') score += 60;
+    if (t === 'email') score += 45;
+    if (/\b(user|username|email|e-mail|login|account|acct|identifier|handle|member|phone|userid|loginid)\b/.test(m)) score += 35;
+    if (nearForm && el.form === nearForm) score += 25;
+    if (t === 'text' && score === 0 && nearForm && el.form === nearForm) score += 10;
+    return score;
+  };
+
+  const collectInputs = (root, out = []) => {
+    if (!root) return out;
+    try {
+      const nodes = root.querySelectorAll('input, iframe, *');
+      for (const n of nodes) {
+        if (n.tagName === 'INPUT') out.push(n);
+        else if (n.tagName === 'IFRAME') { try { if (n.contentDocument) collectInputs(n.contentDocument, out); } catch {} }
+        if (n.shadowRoot) collectInputs(n.shadowRoot, out);
+      }
+    } catch {}
+    return out;
+  };
+
+  const isEligibleTrigger = (el) => {
+    if (!el || el.tagName !== 'INPUT' || !isVisible(el) || isSearchInput(el)) return false;
+    if (isPasswordInput(el)) return true;
+    if (scoreUsernameInput(el, el.form) >= 25) return true;
+    const all = collectInputs(document);
+    const hasVisPw = all.some((i) => isPasswordInput(i) && isVisible(i) && (!el.form || !i.form || i.form === el.form));
+    return hasVisPw && scoreUsernameInput(el, el.form) >= 0;
+  };
+
+  const setNativeValue = (el, val) => {
+    if (!el || val == null) return;
+    try { el.focus({ preventScroll: true }); } catch {}
+    const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    const prev = el.value;
+    if (proto && proto.set) proto.set.call(el, val); else el.value = val;
+    try { if (el._valueTracker) el._valueTracker.setValue(prev === val ? '' : prev); } catch {}
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: val, inputType: 'insertText' })); }
+    catch { el.dispatchEvent(new Event('input', { bubbles: true, composed: true })); }
+    el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+  };
+
+  const hidePopup = () => { if (popupHost) { popupHost.remove(); popupHost = null; } };
+
+  const renderPopup = (target) => {
+    hidePopup();
+    if (!target || !accounts.length || !isVisible(target)) return;
+    const rect = target.getBoundingClientRect();
+    const width = Math.max(220, Math.min(window.innerWidth - 16, Math.max(rect.width, 260)));
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left));
+    const estH = Math.min(200, accounts.length * 52 + 12);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top = spaceBelow >= estH + 8 ? rect.bottom + 6 : Math.max(8, rect.top - estH - 6);
+
+    popupHost = document.createElement('div');
+    popupHost.style.cssText = 'all:initial;position:fixed;left:' + Math.round(left) + 'px;top:' + Math.round(top) + 'px;width:' + Math.round(width) + 'px;z-index:2147483647;';
+    const shadow = popupHost.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = '.card{background:#191B22;border:1px solid #2D3240;border-radius:14px;padding:6px;box-shadow:0 12px 28px rgba(0,0,0,.6);font-family:system-ui,-apple-system,sans-serif;max-height:200px;overflow-y:auto;}.row{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;}.row:active{background:#232836;}.ico{width:28px;height:28px;border-radius:8px;background:#182742;color:#3E91FF;display:flex;align-items:center;justify-content:center;font-size:13px;flex:0 0 auto;}.meta{min-width:0;flex:1;}.u{color:#F5F6FA;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.s{color:#9097AA;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.tag{color:#3E91FF;font-size:11px;font-weight:600;flex:0 0 auto;}';
+    shadow.appendChild(style);
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    accounts.forEach((acc) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const ico = document.createElement('div'); ico.className = 'ico'; ico.textContent = '\u26BF';
+      const meta = document.createElement('div'); meta.className = 'meta';
+      const u = document.createElement('div'); u.className = 'u'; u.textContent = acc.user || acc.site || 'Saved login';
+      const s = document.createElement('div'); s.className = 's'; s.textContent = acc.site || location.hostname;
+      meta.appendChild(u); meta.appendChild(s);
+      const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = 'Fill';
+      row.appendChild(ico); row.appendChild(meta); row.appendChild(tag);
+      const pick = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        hidePopup();
+        if (window.NanamiAutofill && window.NanamiAutofill.requestFill) {
+          window.NanamiAutofill.requestFill(acc.id);
+        }
+      };
+      row.addEventListener('touchstart', pick, { passive: false });
+      row.addEventListener('mousedown', pick);
+      card.appendChild(row);
+    });
+    shadow.appendChild(card);
+    (document.documentElement || document.body).appendChild(popupHost);
+  };
+
+  const trackTyped = (el) => {
+    if (!el || el.tagName !== 'INPUT') return;
+    if (isPasswordInput(el)) {
+      if (el.value && el.value.length >= 2) {
+        captured.pass = el.value;
+        const all = collectInputs(document);
+        let bestU = null, bestSc = -1;
+        for (const inp of all) {
+          if (!inp.value || !inp.value.trim()) continue;
+          const sc = scoreUsernameInput(inp, el.form);
+          if (sc > bestSc) { bestSc = sc; bestU = inp; }
+        }
+        if (bestU) captured.user = bestU.value.trim();
+      }
+    } else if (scoreUsernameInput(el, el.form) >= 10 && el.value && el.value.trim()) {
+      captured.user = el.value.trim();
+    }
+  };
+
+  const maybeCapture = () => {
+    const all = collectInputs(document);
+    for (const inp of all) {
+      if (isPasswordInput(inp) && inp.value && inp.value.length >= 2) captured.pass = inp.value;
+    }
+    if (!captured.pass || captured.pass.length < 2) return;
+    if (!captured.user) {
+      let bestU = null, bestSc = -1;
+      for (const inp of all) {
+        if (!inp.value || !inp.value.trim()) continue;
+        const sc = scoreUsernameInput(inp, null);
+        if (sc > bestSc) { bestSc = sc; bestU = inp; }
+      }
+      if (bestU) captured.user = bestU.value.trim();
+    }
+    const sig = location.hostname + '|' + captured.user + '|' + captured.pass;
+    if (sig === lastSentSig) return;
+    lastSentSig = sig;
+    if (window.NanamiAutofill && window.NanamiAutofill.captureLogin) {
+      window.NanamiAutofill.captureLogin(location.href, document.title || location.hostname, captured.user, captured.pass);
+    }
+  };
+
+  document.addEventListener('focusin', (e) => {
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    if (el && el.tagName === 'INPUT') {
+      if (isEligibleTrigger(el)) { lastFocused = el; if (accounts.length > 0) renderPopup(el); }
+      else hidePopup();
+    }
+  }, true);
+
+  document.addEventListener('click', (e) => {
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    if (el && el.tagName === 'INPUT' && isEligibleTrigger(el)) {
+      lastFocused = el; if (accounts.length > 0) renderPopup(el); return;
+    }
+    if (popupHost && el && !popupHost.contains(el)) hidePopup();
+    const btn = el && el.closest ? el.closest('button, input[type="submit"], [role="button"]') : null;
+    if (btn && captured.pass.length >= 2) {
+      const txt = ((btn.innerText || btn.value || btn.getAttribute('aria-label') || '') + '').toLowerCase();
+      if (btn.type === 'submit' || /\b(sign in|log in|login|continue|next|submit|enter)\b/.test(txt)) maybeCapture();
+    }
+  }, true);
+
+  document.addEventListener('input', (e) => trackTyped((e.composedPath && e.composedPath()[0]) || e.target), true);
+  document.addEventListener('change', (e) => trackTyped((e.composedPath && e.composedPath()[0]) || e.target), true);
+  document.addEventListener('submit', () => maybeCapture(), true);
+  window.addEventListener('scroll', hidePopup, true);
+
+  window.__nanamiAutofill = {
+    setAccounts(list) {
+      accounts = Array.isArray(list) ? list : [];
+      if (accounts.length > 0 && document.activeElement && isEligibleTrigger(document.activeElement)) {
+        lastFocused = document.activeElement; renderPopup(lastFocused);
+      } else if (!accounts.length) hidePopup();
+    },
+    fill(u, p) {
+      hidePopup();
+      const all = collectInputs(document);
+      const focusEl = (lastFocused && isVisible(lastFocused)) ? lastFocused
+        : (document.activeElement && document.activeElement.tagName === 'INPUT' && isVisible(document.activeElement) ? document.activeElement : null);
+      let pw = (focusEl && isPasswordInput(focusEl)) ? focusEl : null;
+      if (!pw && focusEl && focusEl.form) pw = all.find((i) => isPasswordInput(i) && isVisible(i) && i.form === focusEl.form) || null;
+      if (!pw) pw = all.find((i) => isPasswordInput(i) && isVisible(i)) || null;
+      const targetForm = (pw && pw.form) || (focusEl && focusEl.form) || null;
+      let user = (focusEl && !isPasswordInput(focusEl) && !isSearchInput(focusEl)) ? focusEl : null;
+      if (!user) {
+        let best = null, bestSc = -1;
+        for (const inp of all) {
+          const sc = scoreUsernameInput(inp, targetForm);
+          if (sc > bestSc) { bestSc = sc; best = inp; }
+        }
+        if (bestSc >= 10) user = best;
+      }
+      if (user && u) setNativeValue(user, u);
+      if (pw && p) setNativeValue(pw, p);
+      if (!user && !pw && focusEl) setNativeValue(focusEl, u || p);
+      captured.user = u || captured.user;
+      captured.pass = p || captured.pass;
+      lastSentSig = location.hostname + '|' + (u || '') + '|' + (p || '');
+    }
+  };
+})();
+"""
+
 private fun loadHistoryFromPrefs(context: Context): List<Pair<String, String>> {
     val prefs = context.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
     val raw = prefs.getString("history_v1", null) ?: return emptyList()
@@ -900,32 +1256,47 @@ fun NanamiBrowserScreen(
     var savedPasswords by remember { mutableStateOf(loadPasswordsFromPrefs(context)) }
     var passwordsRevealed by remember { mutableStateOf(false) }
     var passwordSearch by remember { mutableStateOf("") }
+    var passwordSyncMode by remember { mutableStateOf(false) }
     var editingPassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
+    var pendingSaveCred by remember { mutableStateOf<SavedPasswordItem?>(null) }
+    var pendingSaveIsUpdate by remember { mutableStateOf(false) }
+    val pageAutofillCreds = remember { mutableStateListOf<SavedPasswordItem>() }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    fun pushAutofillForPage(wv: WebView?, url: String?, creds: List<SavedPasswordItem> = savedPasswords) {
+        pageAutofillCreds.clear()
+        if (wv == null || url.isNullOrBlank() || isStartPage || isShowingErrorPage) return
+        if (!(url.startsWith("http://") || url.startsWith("https://"))) return
+        val matched = creds.filter { credentialMatchesPageUrl(it, url) }
+        pageAutofillCreds.addAll(matched)
+        val arrJson = buildString {
+            append('[')
+            matched.forEachIndexed { i, c ->
+                if (i > 0) append(',')
+                val site = c.siteName.ifBlank { extractRegistrableDomain(c.url) }
+                append("{id:").append(i)
+                    .append(",site:'").append(escapeJs(site))
+                    .append("',user:'").append(escapeJs(c.username)).append("'}")
+            }
+            append(']')
+        }
+        wv.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
+        wv.evaluateJavascript("if (window.__nanamiAutofill) window.__nanamiAutofill.setAccounts($arrJson);", null)
+    }
 
     val csvImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val (updated, added) = importPasswordsCsvFromUri(context, uri, savedPasswords)
             savedPasswords = updated
+            pushAutofillForPage(webViewRef, currentUrl, updated)
             Toast.makeText(context, "Imported $added login(s)", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun fillPasswordIntoPage(item: SavedPasswordItem) {
         val wv = webViewRef ?: return
-        val js = """(() => {
-            const u = '${escapeJs(item.username)}';
-            const p = '${escapeJs(item.password)}';
-            const setVal = (el, val) => {
-                if (!el) return;
-                const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-                if (d && d.set) d.set.call(el, val); else el.value = val;
-                el.dispatchEvent(new Event('input', {bubbles:true}));
-                el.dispatchEvent(new Event('change', {bubbles:true}));
-            };
-            const pw = document.querySelector('input[type="password"]');
-            const user = document.querySelector('input[type="email"], input[autocomplete="username"], input[name*="user" i], input[name*="email" i], input[type="text"]');
-            setVal(user, u); setVal(pw, p);
-        })();"""
+        wv.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
+        val js = "(() => { const u = '${escapeJs(item.username)}'; const p = '${escapeJs(item.password)}'; if (window.__nanamiAutofill) { window.__nanamiAutofill.fill(u, p); } })();"
         wv.evaluateJavascript(js, null)
         activeDrawer = ActiveDrawer.None
         Toast.makeText(context, "Filled login for ${item.siteName}", Toast.LENGTH_SHORT).show()
@@ -1152,6 +1523,48 @@ fun NanamiBrowserScreen(
                                 userAgentString = composeUserAgent(devicePresetIdx, browserPresetIdx)
                             }
 
+                            addJavascriptInterface(
+                                object {
+                                    @JavascriptInterface
+                                    fun requestFill(idx: Int) {
+                                        mainHandler.post {
+                                            val item = pageAutofillCreds.getOrNull(idx) ?: return@post
+                                            if (credentialMatchesPageUrl(item, currentUrl)) {
+                                                val js = "if (window.__nanamiAutofill) window.__nanamiAutofill.fill('${escapeJs(item.username)}', '${escapeJs(item.password)}');"
+                                                evaluateJavascript(js, null)
+                                            }
+                                        }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun captureLogin(url: String?, title: String?, username: String?, password: String?) {
+                                        val u = url.orEmpty().trim()
+                                        val p = password.orEmpty()
+                                        if (u.isBlank() || p.length < 2) return
+                                        val dom = extractRegistrableDomain(u)
+                                        if (dom.isBlank()) return
+                                        val user = username.orEmpty().trim()
+                                        val site = title.orEmpty().trim().takeIf { it.isNotBlank() && it.length <= 48 } ?: dom
+                                        mainHandler.post {
+                                            val existingMatch = savedPasswords.firstOrNull {
+                                                extractRegistrableDomain(it.url.ifBlank { it.siteName }) == dom &&
+                                                    it.username.equals(user, ignoreCase = true)
+                                            }
+                                            if (existingMatch != null && existingMatch.password == p) return@post
+                                            pendingSaveIsUpdate = (existingMatch != null)
+                                            pendingSaveCred = SavedPasswordItem(
+                                                id = existingMatch?.id ?: UUID.randomUUID().toString(),
+                                                siteName = site,
+                                                url = u,
+                                                username = user,
+                                                password = p
+                                            )
+                                        }
+                                    }
+                                },
+                                "NanamiAutofill"
+                            )
+
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(
                                     view: WebView?,
@@ -1297,6 +1710,7 @@ fun NanamiBrowserScreen(
                                         injectCosmeticCssAndroid(view, url)
                                         injectBingAppUpsellBlocker(view, url)
                                         injectScriptsIntoWebView(view, url, userScripts)
+                                        pushAutofillForPage(view, url, savedPasswords)
                                     }
                                 }
                             }
@@ -1437,6 +1851,11 @@ fun NanamiBrowserScreen(
 
         // Samsung One UI Downloads drawer (8-segment IDM-style split download manager)
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Downloads, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+            LaunchedEffect(activeDrawer) {
+                if (activeDrawer == ActiveDrawer.Downloads) {
+                    NanamiDownloadManager.refreshPresence(context)
+                }
+            }
             SlideoutShell(railOffset, "Downloads", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1458,6 +1877,8 @@ fun NanamiBrowserScreen(
                                     onCancel = { NanamiDownloadManager.cancel(context, item.id) },
                                     onRetry = { NanamiDownloadManager.retry(context, item.id) },
                                     onOpen = { NanamiDownloadManager.openDownloadedFile(context, item) },
+                                    onCopyPath = { NanamiDownloadManager.copyFilePath(context, item) },
+                                    onDeleteFile = { permanent -> NanamiDownloadManager.deleteFileAndRemove(context, item.id, permanent) },
                                     onRemove = { NanamiDownloadManager.remove(context, item.id) }
                                 )
                             }
@@ -1472,11 +1893,11 @@ fun NanamiBrowserScreen(
             }
         }
 
-        // Password Manager drawer (hidden by default behind One UI toggle + live search + CSV import)
+        // Password Manager drawer (hidden by default behind biometric/device lock + live search + LAN device sync + CSV import)
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Passwords, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             val currentHost = if (isStartPage) "" else NanamiCore.formatHost(currentUrl).lowercase()
             val query = passwordSearch.trim().lowercase()
-            val filtered = remember(savedPasswords, query, currentHost) {
+            val filtered = remember(savedPasswords, query, currentHost, currentUrl) {
                 savedPasswords
                     .filter { p ->
                         query.isEmpty() ||
@@ -1485,120 +1906,338 @@ fun NanamiBrowserScreen(
                             p.username.lowercase().contains(query)
                     }
                     .sortedByDescending { p ->
-                        currentHost.isNotEmpty() &&
-                            (p.url.lowercase().contains(currentHost) || p.siteName.lowercase().contains(currentHost))
+                        !isStartPage && (credentialMatchesPageUrl(p, currentUrl) ||
+                            (currentHost.isNotEmpty() && (p.url.lowercase().contains(currentHost) || p.siteName.lowercase().contains(currentHost))))
                     }
             }
 
-            SlideoutShell(railOffset, "Password Manager", onDismiss = {
-                passwordsRevealed = false
-                activeDrawer = ActiveDrawer.None
-            }) {
-                Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Master privacy toggle (hidden by default; requires Android Biometric / Lock Credentials to reveal)
-                    val toggleReveal: (Boolean) -> Unit = { wantShow ->
-                        if (!wantShow) {
-                            passwordsRevealed = false
-                        } else {
-                            authenticateDeviceLock(
-                                context = context,
-                                onVerified = { passwordsRevealed = true },
-                                onDenied = {
-                                    passwordsRevealed = false
-                                    Toast.makeText(context, "Verification required to show passwords", Toast.LENGTH_SHORT).show()
-                                }
-                            )
+            SlideoutShell(
+                railOffset,
+                if (passwordSyncMode) "Sync Devices" else "Password Manager",
+                onDismiss = {
+                    passwordsRevealed = false
+                    passwordSyncMode = false
+                    activeDrawer = ActiveDrawer.None
+                }
+            ) {
+                if (passwordSyncMode) {
+                    var shareCode by remember { mutableStateOf("") }
+                    var shareCount by remember { mutableIntStateOf(0) }
+                    var vaultPeers by remember { mutableStateOf<List<VaultPeer>>(emptyList()) }
+                    var selectedPeer by remember { mutableStateOf<VaultPeer?>(null) }
+                    var pinInput by remember { mutableStateOf("") }
+                    var pulling by remember { mutableStateOf(false) }
+                    var syncStatus by remember { mutableStateOf("") }
+                    var syncError by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(passwordSyncMode) {
+                        while (passwordSyncMode) {
+                            val peers = NanamiCore.vaultGetPeers()
+                            vaultPeers = peers
+                            if (selectedPeer != null && peers.none { it.ip == selectedPeer?.ip && it.port == selectedPeer?.port }) {
+                                selectedPeer = null
+                            }
+                            if (selectedPeer == null && peers.size == 1) {
+                                selectedPeer = peers.first()
+                            }
+                            if (shareCode.isNotEmpty() && !NanamiCore.vaultShareIsActive()) {
+                                shareCode = ""
+                            }
+                            delay(1200)
                         }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (passwordsRevealed) MasterOnBg else CardBg)
-                            .clickable { toggleReveal(!passwordsRevealed) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(if (passwordsRevealed) "Shown" else "Locked", color = if (passwordsRevealed) OneUiBlue else TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${savedPasswords.size} saved login(s)", color = TextMuted, fontSize = 11.sp)
-                        }
-                        OneUiSwitch(checked = passwordsRevealed, onCheckedChange = toggleReveal)
                     }
 
-                    if (passwordsRevealed) {
-                        // Search box
-                        Box(
+                    val startShareAction = {
+                        if (savedPasswords.isEmpty()) {
+                            syncStatus = "No saved passwords on this device to share."
+                            syncError = true
+                        } else {
+                            val tsv = serializePasswordsToTsv(savedPasswords)
+                            val sess = NanamiCore.vaultShareStart(tsv, savedPasswords.size)
+                            if (sess != null) {
+                                shareCode = sess.code
+                                shareCount = savedPasswords.size
+                                syncStatus = "Sharing ready! Open Sync on your other device."
+                                syncError = false
+                            } else {
+                                syncStatus = "Could not start local Wi-Fi share."
+                                syncError = true
+                            }
+                        }
+                    }
+
+                    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        DrawerTabChip("← Back to Passwords", false, Modifier.fillMaxWidth()) {
+                            passwordSyncMode = false
+                        }
+
+                        // Card 1: Share from this device
+                        val isSharing = shareCode.isNotEmpty() && NanamiCore.vaultShareIsActive()
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(CardBg)
-                                .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isSharing) MasterOnBg else CardBg)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (passwordSearch.isEmpty()) {
-                                Text("Search sites or usernames", color = TextMuted, fontSize = 13.sp)
+                            Text("Share from this device", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            if (isSharing) {
+                                val fmtCode = if (shareCode.length == 6) "${shareCode.substring(0, 3)} ${shareCode.substring(3)}" else shareCode
+                                Text(
+                                    fmtCode,
+                                    color = OneUiBlue,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    "$shareCount logins  •  Expires in 3 min",
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                DrawerTabChip("Stop sharing", false, Modifier.fillMaxWidth()) {
+                                    NanamiCore.vaultShareStop()
+                                    shareCode = ""
+                                    syncStatus = "Sharing stopped."
+                                    syncError = false
+                                }
+                            } else {
+                                Text("Send missing passwords to your PC or another device on Wi-Fi", color = TextMuted, fontSize = 11.sp)
+                                DrawerTabChip("Share on Wi-Fi", true, Modifier.fillMaxWidth()) {
+                                    if (passwordsRevealed) {
+                                        startShareAction()
+                                    } else {
+                                        authenticateDeviceLock(
+                                            context = context,
+                                            onVerified = {
+                                                passwordsRevealed = true
+                                                startShareAction()
+                                            },
+                                            onDenied = {
+                                                syncStatus = "Verification required to share passwords."
+                                                syncError = true
+                                            }
+                                        )
+                                    }
+                                }
                             }
-                            BasicTextField(
-                                value = passwordSearch,
-                                onValueChange = { passwordSearch = it },
-                                singleLine = true,
-                                cursorBrush = SolidColor(OneUiBlue),
-                                textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
                         }
 
-                        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (filtered.isEmpty()) {
+                        Text("Add missing from nearby device", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
+
+                        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (vaultPeers.isEmpty()) {
                                 item {
                                     Text(
-                                        if (savedPasswords.isEmpty()) "No saved logins yet. Add one or import a CSV below." else "No matching logins.",
+                                        "Looking for devices on Wi-Fi...\n\nOpen Passwords > Sync devices on your PC or other phone and tap Share.",
                                         color = TextMuted,
                                         fontSize = 12.sp,
                                         modifier = Modifier.padding(8.dp)
                                     )
                                 }
                             } else {
-                                items(filtered, key = { it.id }) { item ->
-                                    val isMatch = currentHost.isNotEmpty() &&
-                                        (item.url.lowercase().contains(currentHost) || item.siteName.lowercase().contains(currentHost))
+                                items(vaultPeers, key = { "${it.ip}:${it.port}" }) { peer ->
+                                    val sel = selectedPeer?.ip == peer.ip && selectedPeer?.port == peer.port
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(if (isMatch) MasterOnBg else CardBg)
-                                            .clickable { editingPassword = item }
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            .background(if (sel) MasterOnBg else CardBg)
+                                            .clickable { selectedPeer = peer }
+                                            .padding(12.dp)
                                     ) {
-                                        Column {
-                                            Text(item.siteName.ifBlank { item.url }, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text(item.username.ifBlank { item.url }, color = if (isMatch) OneUiBlue else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(peer.deviceName, color = if (sel) OneUiBlue else TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${peer.platform}  •  ${peer.count} logins", color = TextMuted, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        selectedPeer?.let { peer ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(CardBg)
+                                        .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    if (pinInput.isEmpty()) {
+                                        Text("6-digit code", color = TextMuted, fontSize = 13.sp)
+                                    }
+                                    BasicTextField(
+                                        value = pinInput,
+                                        onValueChange = { v -> pinInput = v.filter { it.isDigit() }.take(6) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                        cursorBrush = SolidColor(OneUiBlue),
+                                        textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                DrawerTabChip(if (pulling) "Syncing..." else "Add missing", true, Modifier.weight(1f)) {
+                                    if (pulling) return@DrawerTabChip
+                                    if (pinInput.length < 6) {
+                                        syncStatus = "Enter the 6-digit code shown on ${peer.deviceName}."
+                                        syncError = true
+                                        return@DrawerTabChip
+                                    }
+                                    pulling = true
+                                    syncStatus = "Connecting to ${peer.deviceName}..."
+                                    syncError = false
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            NanamiCore.vaultPull(peer.ip, peer.port, pinInput)
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (!isStartPage) {
-                                                DrawerTabChip("Fill", true, Modifier.weight(1f)) { fillPasswordIntoPage(item) }
+                                        pulling = false
+                                        if (res.ok) {
+                                            val (merged, added, skipped) = mergeMissingPasswordsFromTsv(context, savedPasswords, res.tsv)
+                                            savedPasswords = merged
+                                            if (added > 0) pushAutofillForPage(webViewRef, currentUrl, merged)
+                                            pinInput = ""
+                                            syncError = false
+                                            syncStatus = if (added > 0) {
+                                                "Added $added missing login(s)" + if (skipped > 0) " ($skipped already saved)" else ""
+                                            } else {
+                                                "All $skipped login(s) are already saved here."
                                             }
-                                            DrawerTabChip("Copy", false, Modifier.weight(1f)) { copyPasswordToClipboard(item) }
+                                        } else if (res.errorCode == -2) {
+                                            syncStatus = "Wrong or expired 6-digit code."
+                                            syncError = true
+                                        } else {
+                                            syncStatus = "Could not reach ${peer.deviceName}. Check Wi-Fi."
+                                            syncError = true
                                         }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text("Toggle on above to view your saved logins", color = TextMuted, fontSize = 12.sp)
+
+                        if (syncStatus.isNotEmpty()) {
+                            Text(
+                                syncStatus,
+                                color = if (syncError) Color(0xFFFF6B6B) else Color(0xFF3ECF8E),
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
                         }
                     }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val hostHint = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
-                        DrawerTabChip("+ Add", true, Modifier.weight(1f)) {
-                            editingPassword = SavedPasswordItem(UUID.randomUUID().toString(), hostHint, currentUrl, "", "")
+                } else {
+                    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Master privacy toggle (hidden by default; requires Android Biometric / Lock Credentials to reveal)
+                        val toggleReveal: (Boolean) -> Unit = { wantShow ->
+                            if (!wantShow) {
+                                passwordsRevealed = false
+                            } else {
+                                authenticateDeviceLock(
+                                    context = context,
+                                    onVerified = { passwordsRevealed = true },
+                                    onDenied = {
+                                        passwordsRevealed = false
+                                        Toast.makeText(context, "Verification required to show passwords", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
                         }
-                        DrawerTabChip("Import CSV", false, Modifier.weight(1f)) {
-                            csvImportLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (passwordsRevealed) MasterOnBg else CardBg)
+                                .clickable { toggleReveal(!passwordsRevealed) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(if (passwordsRevealed) "Shown" else "Locked", color = if (passwordsRevealed) OneUiBlue else TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${savedPasswords.size} saved login(s)", color = TextMuted, fontSize = 11.sp)
+                            }
+                            OneUiSwitch(checked = passwordsRevealed, onCheckedChange = toggleReveal)
+                        }
+
+                        if (passwordsRevealed) {
+                            // Search box
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(CardBg)
+                                    .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                            ) {
+                                if (passwordSearch.isEmpty()) {
+                                    Text("Search sites or usernames", color = TextMuted, fontSize = 13.sp)
+                                }
+                                BasicTextField(
+                                    value = passwordSearch,
+                                    onValueChange = { passwordSearch = it },
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(OneUiBlue),
+                                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (filtered.isEmpty()) {
+                                    item {
+                                        Text(
+                                            if (savedPasswords.isEmpty()) "No saved logins yet. Sync from another device, add one, or import a CSV below." else "No matching logins.",
+                                            color = TextMuted,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(8.dp)
+                                        )
+                                    }
+                                } else {
+                                    items(filtered, key = { it.id }) { item ->
+                                        val isMatch = !isStartPage && (credentialMatchesPageUrl(item, currentUrl) ||
+                                            (currentHost.isNotEmpty() && (item.url.lowercase().contains(currentHost) || item.siteName.lowercase().contains(currentHost))))
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(if (isMatch) MasterOnBg else CardBg)
+                                                .clickable { editingPassword = item }
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column {
+                                                Text(item.siteName.ifBlank { item.url }, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(item.username.ifBlank { item.url }, color = if (isMatch) OneUiBlue else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (!isStartPage) {
+                                                    DrawerTabChip("Fill", true, Modifier.weight(1f)) { fillPasswordIntoPage(item) }
+                                                }
+                                                DrawerTabChip("Copy", false, Modifier.weight(1f)) { copyPasswordToClipboard(item) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Text("Toggle on above to view your saved logins", color = TextMuted, fontSize = 12.sp)
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val hostHint = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
+                            DrawerTabChip("+ Add", false, Modifier.weight(1f)) {
+                                editingPassword = SavedPasswordItem(UUID.randomUUID().toString(), hostHint, currentUrl, "", "")
+                            }
+                            DrawerTabChip("Sync", true, Modifier.weight(1f)) {
+                                passwordSyncMode = true
+                            }
+                            DrawerTabChip("CSV", false, Modifier.weight(1f)) {
+                                csvImportLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                            }
                         }
                     }
                 }
@@ -1889,6 +2528,53 @@ fun NanamiBrowserScreen(
             }
         }
 
+        // Save / Update Password Prompt Card (Samsung One UI bottom toast card)
+        AnimatedVisibility(
+            visible = pendingSaveCred != null,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.96f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.96f),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 18.dp)
+        ) {
+            pendingSaveCred?.let { cred ->
+                val dom = extractRegistrableDomain(cred.url.ifBlank { cred.siteName })
+                val label = if (cred.username.isNotBlank()) "${cred.username} on $dom" else dom
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 420.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(PanelBg)
+                        .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        if (pendingSaveIsUpdate) "Update password?" else "Save password?",
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        (if (pendingSaveIsUpdate) "Update saved login for " else "Save login for ") + "$label?",
+                        color = TextMuted,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DrawerTabChip("Not now", false, Modifier.weight(1f)) {
+                            pendingSaveCred = null
+                        }
+                        DrawerTabChip(if (pendingSaveIsUpdate) "Update" else "Save", true, Modifier.weight(1f)) {
+                            val updated = upsertSavedPassword(context, savedPasswords, cred)
+                            savedPasswords = updated
+                            pushAutofillForPage(webViewRef, currentUrl, updated)
+                            pendingSaveCred = null
+                            Toast.makeText(context, if (pendingSaveIsUpdate) "Password updated" else "Password saved", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+
         // Password Add/Edit Dialog Overlay
         editingPassword?.let { draft ->
             PasswordEditorOverlay(
@@ -1899,6 +2585,7 @@ fun NanamiBrowserScreen(
                     val updated = savedPasswords.filterNot { it.id == draft.id }
                     savedPasswords = updated
                     savePasswordsToPrefs(context, updated)
+                    pushAutofillForPage(webViewRef, currentUrl, updated)
                     editingPassword = null
                 },
                 onSave = { saved ->
@@ -1906,6 +2593,7 @@ fun NanamiBrowserScreen(
                     val updated = if (exists) savedPasswords.map { if (it.id == saved.id) saved else it } else listOf(saved) + savedPasswords
                     savedPasswords = updated
                     savePasswordsToPrefs(context, updated)
+                    pushAutofillForPage(webViewRef, currentUrl, updated)
                     editingPassword = null
                 }
             )
@@ -2569,6 +3257,7 @@ private fun formatSpeedMobile(bps: Double): String {
     else String.format("%.0f KB/s", bps / 1024.0)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AndroidDownloadCard(
     item: AndroidDownloadSnapshot,
@@ -2577,30 +3266,37 @@ private fun AndroidDownloadCard(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onOpen: () -> Unit,
+    onCopyPath: () -> Unit,
+    onDeleteFile: (permanent: Boolean) -> Unit,
     onRemove: () -> Unit
 ) {
     val isActive = item.status == AndroidDownloadStatus.Connecting || item.status == AndroidDownloadStatus.Downloading
+    val isFinished = item.status == AndroidDownloadStatus.Completed || item.status == AndroidDownloadStatus.Failed || item.status == AndroidDownloadStatus.Canceled
     val isApk = item.filename.endsWith(".apk", ignoreCase = true)
-    val subColor = when (item.status) {
-        AndroidDownloadStatus.Connecting, AndroidDownloadStatus.Downloading -> OneUiBlue
-        AndroidDownloadStatus.Completed -> Color(0xFF3ECF8E)
-        AndroidDownloadStatus.Failed -> Color(0xFFFF6B6B)
+    val subColor = when {
+        item.status == AndroidDownloadStatus.Connecting || item.status == AndroidDownloadStatus.Downloading -> OneUiBlue
+        item.status == AndroidDownloadStatus.Completed && item.fileMissing -> Color(0xFFF5B841)
+        item.status == AndroidDownloadStatus.Completed -> Color(0xFF3ECF8E)
+        item.status == AndroidDownloadStatus.Failed -> Color(0xFFFF6B6B)
         else -> TextMuted
     }
-    val subText = when (item.status) {
-        AndroidDownloadStatus.Connecting -> "Connecting..."
-        AndroidDownloadStatus.Downloading -> buildString {
+    val subText = when {
+        item.status == AndroidDownloadStatus.Connecting -> "Connecting..."
+        item.status == AndroidDownloadStatus.Downloading -> buildString {
             append(formatBytesMobile(item.downloadedBytes))
             if (item.totalBytes > 0) append(" / ${formatBytesMobile(item.totalBytes)}")
             val sp = formatSpeedMobile(item.speedBytesPerSec)
             if (sp.isNotEmpty()) append("  •  $sp")
             if (item.segments.size > 1) append("  •  ${item.segments.size} parts")
         }
-        AndroidDownloadStatus.Paused -> "Paused  •  ${formatBytesMobile(item.downloadedBytes)}" +
+        item.status == AndroidDownloadStatus.Paused -> "Paused  •  ${formatBytesMobile(item.downloadedBytes)}" +
             if (item.totalBytes > 0) " / ${formatBytesMobile(item.totalBytes)}" else ""
-        AndroidDownloadStatus.Completed -> "Completed  •  ${formatBytesMobile(if (item.totalBytes > 0) item.totalBytes else item.downloadedBytes)}"
-        AndroidDownloadStatus.Failed -> item.errorMessage.ifBlank { "Download failed" }
-        AndroidDownloadStatus.Canceled -> "Canceled"
+        item.status == AndroidDownloadStatus.Completed && item.fileMissing ->
+            "File deleted  •  ${formatBytesMobile(if (item.totalBytes > 0) item.totalBytes else item.downloadedBytes)}"
+        item.status == AndroidDownloadStatus.Completed ->
+            "Completed  •  ${formatBytesMobile(if (item.totalBytes > 0) item.totalBytes else item.downloadedBytes)}"
+        item.status == AndroidDownloadStatus.Failed -> item.errorMessage.ifBlank { "Download failed" }
+        else -> "Canceled"
     }
 
     Column(
@@ -2611,9 +3307,59 @@ private fun AndroidDownloadCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(item.filename, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    item.filename,
+                    color = if (item.fileMissing) TextMuted else TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+
+            if (item.displayPath.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable(onClick = onCopyPath),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, "Copy file path", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (item.status == AndroidDownloadStatus.Completed && !item.fileMissing) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .combinedClickable(
+                            onClick = { onDeleteFile(false) },
+                            onLongClick = { onDeleteFile(true) }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, "Delete file (long press to permanently delete)", tint = Color(0xFFFF6B6B), modifier = Modifier.size(17.dp))
+                }
+            }
+            if (isFinished) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable(onClick = onRemove),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Close, "Clear entry", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
         }
 
         if (isActive || item.status == AndroidDownloadStatus.Paused) {
@@ -2666,12 +3412,17 @@ private fun AndroidDownloadCard(
                     DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onCancel)
                 }
                 AndroidDownloadStatus.Completed -> {
-                    DrawerTabChip(if (isApk) "Install" else "Open", true, Modifier.weight(1f), onClick = onOpen)
-                    DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                    if (item.fileMissing) {
+                        DrawerTabChip("Re-download", true, Modifier.weight(1f), onClick = onRetry)
+                        DrawerTabChip("Clear entry", false, Modifier.weight(1f), onClick = onRemove)
+                    } else {
+                        DrawerTabChip(if (isApk) "Install" else "Open", true, Modifier.weight(1f), onClick = onOpen)
+                        DrawerTabChip("Clear entry", false, Modifier.weight(1f), onClick = onRemove)
+                    }
                 }
                 AndroidDownloadStatus.Failed, AndroidDownloadStatus.Canceled -> {
                     DrawerTabChip("Retry", true, Modifier.weight(1f), onClick = onRetry)
-                    DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                    DrawerTabChip("Clear entry", false, Modifier.weight(1f), onClick = onRemove)
                 }
             }
         }

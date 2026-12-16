@@ -242,3 +242,79 @@ pub unsafe extern "C" fn nanami_sync_get_peers_tsv(out_buf: *mut c_char, cap: us
     let tsv = crate::sync::format_peers_tsv();
     write_c_string(&tsv, out_buf, cap)
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_vault_share_start(
+    creds_tsv: *const c_char,
+    count: c_int,
+    out_code: *mut c_char,
+    code_cap: usize,
+) -> c_int {
+    if out_code.is_null() || code_cap < 7 {
+        return -1;
+    }
+    let tsv = if creds_tsv.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(creds_tsv).to_str().unwrap_or("")
+    };
+    match crate::sync::start_vault_share(tsv, count.max(0) as usize) {
+        Ok((code, port)) => {
+            if write_c_string(&code, out_code, code_cap) != 0 {
+                return -1;
+            }
+            port as c_int
+        }
+        Err(_) => -1,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_vault_share_stop() {
+    crate::sync::stop_vault_share();
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_vault_share_is_active() -> c_int {
+    if crate::sync::is_vault_share_active() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_vault_get_peers_tsv(out_buf: *mut c_char, cap: usize) -> c_int {
+    if out_buf.is_null() || cap == 0 {
+        return -1;
+    }
+    let tsv = crate::sync::format_vault_peers_tsv();
+    write_c_string(&tsv, out_buf, cap)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_vault_pull(
+    ip: *const c_char,
+    port: c_int,
+    code: *const c_char,
+    out_tsv: *mut c_char,
+    tsv_cap: usize,
+) -> c_int {
+    if ip.is_null() || code.is_null() || out_tsv.is_null() || tsv_cap == 0 || port <= 0 || port > 65535 {
+        return -1;
+    }
+    let Ok(ip_str) = CStr::from_ptr(ip).to_str() else {
+        return -1;
+    };
+    let Ok(code_str) = CStr::from_ptr(code).to_str() else {
+        return -1;
+    };
+    match crate::sync::pull_vault_from_peer(ip_str, port as u16, code_str) {
+        Ok(tsv) => {
+            if tsv.len() + 1 > tsv_cap {
+                return -4;
+            }
+            if write_c_string(&tsv, out_tsv, tsv_cap) != 0 {
+                return -4;
+            }
+            tsv.len() as c_int
+        }
+        Err(err_code) => err_code as c_int,
+    }
+}

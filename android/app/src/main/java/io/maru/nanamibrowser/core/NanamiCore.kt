@@ -15,6 +15,25 @@ data class LanPeer(
     val url: String
 )
 
+data class VaultPeer(
+    val deviceName: String,
+    val platform: String,
+    val ip: String,
+    val port: Int,
+    val count: Int
+)
+
+data class VaultShareSession(
+    val code: String,
+    val port: Int
+)
+
+data class VaultPullOutcome(
+    val ok: Boolean,
+    val errorCode: Int = 0, // -2 = wrong/expired code, -3 = unreachable
+    val tsv: String = ""
+)
+
 object NanamiCore {
     private val nativeLoaded: Boolean = runCatching {
         System.loadLibrary("nanami_core")
@@ -37,6 +56,12 @@ object NanamiCore {
     @JvmStatic private external fun syncIsEnabledNative(): Boolean
     @JvmStatic private external fun syncAnnounceNative(url: String, title: String)
     @JvmStatic private external fun syncGetPeersTsvNative(): String?
+
+    @JvmStatic private external fun vaultShareStartNative(credsTsv: String, count: Int): String?
+    @JvmStatic private external fun vaultShareStopNative()
+    @JvmStatic private external fun vaultShareIsActiveNative(): Boolean
+    @JvmStatic private external fun vaultGetPeersTsvNative(): String?
+    @JvmStatic private external fun vaultPullNative(ip: String, port: Int, code: String): String?
 
     fun resolveInput(raw: String): ResolvedNavigation {
         if (nativeLoaded) {
@@ -101,6 +126,48 @@ object NanamiCore {
             val parts = line.split('\t')
             if (parts.size >= 4) LanPeer(parts[0], parts[1], parts[2], parts[3]) else null
         }.toList()
+    }
+
+    fun vaultShareStart(credsTsv: String, count: Int): VaultShareSession? {
+        if (!nativeLoaded) return null
+        val raw = runCatching { vaultShareStartNative(credsTsv, count) }.getOrNull().orEmpty()
+        val parts = raw.split('|')
+        if (parts.size == 2 && parts[0].length == 6) {
+            val port = parts[1].toIntOrNull() ?: return null
+            if (port > 0) return VaultShareSession(parts[0], port)
+        }
+        return null
+    }
+
+    fun vaultShareStop() {
+        if (nativeLoaded) runCatching { vaultShareStopNative() }
+    }
+
+    fun vaultShareIsActive(): Boolean =
+        nativeLoaded && runCatching { vaultShareIsActiveNative() }.getOrDefault(false)
+
+    fun vaultGetPeers(): List<VaultPeer> {
+        if (!nativeLoaded) return emptyList()
+        val raw = runCatching { vaultGetPeersTsvNative() }.getOrNull().orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.lineSequence().mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size >= 5) {
+                val port = parts[3].toIntOrNull() ?: return@mapNotNull null
+                val cnt = parts[4].toIntOrNull() ?: 0
+                VaultPeer(parts[0], parts[1], parts[2], port, cnt)
+            } else null
+        }.toList()
+    }
+
+    fun vaultPull(ip: String, port: Int, code: String): VaultPullOutcome {
+        if (!nativeLoaded) return VaultPullOutcome(false, -3)
+        val raw = runCatching { vaultPullNative(ip, port, code) }.getOrNull().orEmpty()
+        if (raw.startsWith("OK:")) {
+            return VaultPullOutcome(true, 0, raw.removePrefix("OK:"))
+        }
+        val err = raw.removePrefix("ERR:").toIntOrNull() ?: -3
+        return VaultPullOutcome(false, err)
     }
 
     private fun fallbackResolve(raw: String): ResolvedNavigation {

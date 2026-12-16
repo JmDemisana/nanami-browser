@@ -79,6 +79,12 @@ std::vector<SpotlightSuggestion> FetchBingSuggestions(const std::wstring& query,
 std::vector<SavedCredential> LoadSavedCredentials();
 bool SaveAllCredentials(const std::vector<SavedCredential>& creds);
 int ImportCredentialsFromCsv(const std::wstring& csvPath);
+std::wstring SerializeCredentialsToTsv(const std::vector<SavedCredential>& creds);
+int MergeMissingCredentialsFromTsv(const std::wstring& tsv, int* outSkipped = nullptr);
+// Returns true if saved or updated; false if identical entry already existed
+bool UpsertCredential(const SavedCredential& cred, bool* outWasUpdate = nullptr);
+std::wstring ExtractRegistrableDomain(const std::wstring& urlOrHost);
+bool CredentialMatchesPageUrl(const SavedCredential& cred, const std::wstring& pageUrl);
 
 // Official plain-text uBlock / EasyList / EasyPrivacy / Peter Lowe filter lists
 int LoadCachedFiltersIntoCore(const CoreBridge& core);

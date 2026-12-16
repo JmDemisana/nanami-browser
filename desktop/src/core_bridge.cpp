@@ -56,6 +56,12 @@ CoreBridge::CoreBridge() {
         m_syncIsEnabled = reinterpret_cast<FnSyncIsEnabled>(GetProcAddress(mod, "nanami_sync_is_enabled"));
         m_syncAnnounce = reinterpret_cast<FnSyncAnnounce>(GetProcAddress(mod, "nanami_sync_announce"));
         m_syncPeers = reinterpret_cast<FnSyncPeers>(GetProcAddress(mod, "nanami_sync_get_peers_tsv"));
+
+        m_vaultShareStart = reinterpret_cast<FnVaultShareStart>(GetProcAddress(mod, "nanami_vault_share_start"));
+        m_vaultShareStop = reinterpret_cast<FnVaultShareStop>(GetProcAddress(mod, "nanami_vault_share_stop"));
+        m_vaultShareActive = reinterpret_cast<FnVaultShareActive>(GetProcAddress(mod, "nanami_vault_share_is_active"));
+        m_vaultPeers = reinterpret_cast<FnVaultPeers>(GetProcAddress(mod, "nanami_vault_get_peers_tsv"));
+        m_vaultPull = reinterpret_cast<FnVaultPull>(GetProcAddress(mod, "nanami_vault_pull"));
     }
 }
 
@@ -207,4 +213,68 @@ std::vector<LanPeerEntry> CoreBridge::SyncGetPeers() const {
         if (!e.url.empty()) out.push_back(std::move(e));
     }
     return out;
+}
+
+int CoreBridge::VaultShareStart(const std::wstring& credsTsv, int count, std::wstring& outCode) const {
+    outCode.clear();
+    if (!m_vaultShareStart) return -1;
+    std::string utf8 = WideToUtf8(credsTsv);
+    char codeBuf[16]{};
+    int port = m_vaultShareStart(utf8.c_str(), count, codeBuf, sizeof(codeBuf));
+    if (port > 0) {
+        outCode = Utf8ToWide(codeBuf);
+    }
+    return port;
+}
+
+void CoreBridge::VaultShareStop() const {
+    if (m_vaultShareStop) m_vaultShareStop();
+}
+
+bool CoreBridge::VaultShareIsActive() const {
+    if (!m_vaultShareActive) return false;
+    return m_vaultShareActive() != 0;
+}
+
+std::vector<VaultPeerEntry> CoreBridge::VaultGetPeers() const {
+    std::vector<VaultPeerEntry> out;
+    if (!m_vaultPeers) return out;
+    std::vector<char> buf(16384, '\0');
+    if (m_vaultPeers(buf.data(), buf.size()) != 0) return out;
+
+    std::string raw(buf.data());
+    std::istringstream iss(raw);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.empty()) continue;
+        size_t t1 = line.find('\t');
+        if (t1 == std::string::npos) continue;
+        size_t t2 = line.find('\t', t1 + 1);
+        if (t2 == std::string::npos) continue;
+        size_t t3 = line.find('\t', t2 + 1);
+        if (t3 == std::string::npos) continue;
+        size_t t4 = line.find('\t', t3 + 1);
+        if (t4 == std::string::npos) continue;
+
+        VaultPeerEntry e;
+        e.deviceName = Utf8ToWide(std::string_view(line).substr(0, t1));
+        e.platform = Utf8ToWide(std::string_view(line).substr(t1 + 1, t2 - t1 - 1));
+        e.ip = Utf8ToWide(std::string_view(line).substr(t2 + 1, t3 - t2 - 1));
+        e.port = std::atoi(line.substr(t3 + 1, t4 - t3 - 1).c_str());
+        e.count = std::atoi(line.substr(t4 + 1).c_str());
+        if (!e.ip.empty() && e.port > 0) out.push_back(std::move(e));
+    }
+    return out;
+}
+
+int CoreBridge::VaultPull(const std::wstring& ip, int port, const std::wstring& code, std::wstring& outTsv) const {
+    outTsv.clear();
+    if (!m_vaultPull) return -3;
+    std::string ipUtf8 = WideToUtf8(ip);
+    std::string codeUtf8 = WideToUtf8(code);
+    std::vector<char> buf(2 * 1024 * 1024, '\0');
+    int res = m_vaultPull(ipUtf8.c_str(), port, codeUtf8.c_str(), buf.data(), buf.size());
+    if (res < 0) return res;
+    outTsv = Utf8ToWide(std::string_view(buf.data(), static_cast<size_t>(res)));
+    return 0;
 }

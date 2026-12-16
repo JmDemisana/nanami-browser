@@ -14,7 +14,10 @@ namespace {
 
 constexpr wchar_t kPasswordPanelClass[] = L"NanamiPasswordSlideout";
 constexpr int kSearchEditId = 4101;
+constexpr int kCodeEditId = 4102;
 constexpr UINT WM_APP_HELLO_DONE = WM_APP + 51;
+constexpr UINT WM_APP_PULL_DONE = WM_APP + 52;
+constexpr UINT_PTR kSyncPeerTimerId = 812;
 
 constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
 constexpr COLORREF kRowBg = RGB(0x19, 0x1B, 0x22);
@@ -22,10 +25,17 @@ constexpr COLORREF kRowHover = RGB(0x22, 0x25, 0x2F);
 constexpr COLORREF kBorderCol = RGB(0x26, 0x29, 0x34);
 constexpr COLORREF kAccentPill = RGB(0x18, 0x27, 0x42);
 constexpr COLORREF kAccentFg = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kGreenFg = RGB(0x3E, 0xCF, 0x8E);
+constexpr COLORREF kRedFg = RGB(0xFF, 0x6B, 0x6B);
 constexpr COLORREF kSwitchOff = RGB(0x4A, 0x4E, 0x5C);
 constexpr COLORREF kThumbWhite = RGB(0xFA, 0xFB, 0xFF);
 constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
 constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
+
+struct VaultPullResult {
+    int status = -3; // 0=ok, -2=wrong code, -3=network
+    std::wstring tsv;
+};
 
 HFONT CreatePwFluentFont(int px) {
     HFONT f = CreateFontW(
@@ -50,6 +60,13 @@ bool ContainsIgnoreCase(const std::wstring& hay, const std::wstring& needle) {
     for (auto& c : h) c = static_cast<wchar_t>(towlower(c));
     for (auto& c : n) c = static_cast<wchar_t>(towlower(c));
     return h.find(n) != std::wstring::npos;
+}
+
+std::wstring FormatSixDigitCode(const std::wstring& code) {
+    if (code.size() == 6) {
+        return code.substr(0, 3) + L" " + code.substr(3, 3);
+    }
+    return code;
 }
 
 using ConsentResult = ABI::Windows::Security::Credentials::UI::UserConsentVerificationResult;
@@ -96,7 +113,7 @@ private:
 };
 
 // Returns: 1 = Verified (or device has no lock configured), 0 = Canceled / Failed
-int PromptWindowsHelloSync(HWND ownerHwnd) {
+int PromptWindowsHelloSync(HWND ownerHwnd, const wchar_t* promptMsg) {
     HRESULT initHr = RoInitialize(RO_INIT_MULTITHREADED);
     bool uninit = SUCCEEDED(initHr);
 
@@ -107,8 +124,7 @@ int PromptWindowsHelloSync(HWND ownerHwnd) {
         IUserConsentVerifierInterop* interop = nullptr;
         if (SUCCEEDED(RoGetActivationFactory(classId, IID_PPV_ARGS(&interop))) && interop) {
             HSTRING msgStr = nullptr;
-            const wchar_t* msg = L"Verify your identity to view saved passwords in Nanami Browser";
-            if (SUCCEEDED(WindowsCreateString(msg, static_cast<UINT32>(wcslen(msg)), &msgStr))) {
+            if (SUCCEEDED(WindowsCreateString(promptMsg, static_cast<UINT32>(wcslen(promptMsg)), &msgStr))) {
                 ConsentOp* op = nullptr;
                 HRESULT reqHr = interop->RequestVerificationForWindowAsync(ownerHwnd, msgStr, IID_PPV_ARGS(&op));
                 if (SUCCEEDED(reqHr) && op) {
@@ -131,7 +147,6 @@ int PromptWindowsHelloSync(HWND ownerHwnd) {
                     }
                     op->Release();
                 } else {
-                    // Older Windows without UserConsentVerifierInterop
                     verified = 1;
                 }
                 WindowsDeleteString(msgStr);
@@ -151,11 +166,22 @@ int PromptWindowsHelloSync(HWND ownerHwnd) {
 
 } // namespace
 
-PasswordPanel::PasswordPanel(FillCallback onFill, ImportCsvCallback onImportCsv, DismissCallback onDismiss)
-    : m_onFill(std::move(onFill)), m_onImportCsv(std::move(onImportCsv)), m_onDismiss(std::move(onDismiss)) {}
+PasswordPanel::PasswordPanel(
+    const CoreBridge& core,
+    FillCallback onFill,
+    ImportCsvCallback onImportCsv,
+    VaultChangedCallback onVaultChanged,
+    DismissCallback onDismiss
+)
+    : m_core(core),
+      m_onFill(std::move(onFill)),
+      m_onImportCsv(std::move(onImportCsv)),
+      m_onVaultChanged(std::move(onVaultChanged)),
+      m_onDismiss(std::move(onDismiss)) {}
 
 PasswordPanel::~PasswordPanel() {
     if (m_headerFont) DeleteObject(m_headerFont);
+    if (m_codeFont) DeleteObject(m_codeFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
     if (m_searchFont) DeleteObject(m_searchFont);
@@ -180,6 +206,7 @@ void PasswordPanel::RebuildResources() {
     m_resDpi = m_dpi;
 
     if (m_headerFont) DeleteObject(m_headerFont);
+    if (m_codeFont) DeleteObject(m_codeFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
     if (m_searchFont) DeleteObject(m_searchFont);
@@ -194,6 +221,7 @@ void PasswordPanel::RebuildResources() {
     if (m_thumbBrush) DeleteObject(m_thumbBrush);
 
     m_headerFont = CreateFontW(-Scale(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_codeFont = CreateFontW(-Scale(24), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_MODERN, L"Consolas");
     m_titleFont = CreateFontW(-Scale(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_searchFont = CreateFontW(-Scale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
@@ -210,6 +238,9 @@ void PasswordPanel::RebuildResources() {
 
     if (m_searchEdit) {
         SendMessageW(m_searchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_searchFont), TRUE);
+    }
+    if (m_codeEdit) {
+        SendMessageW(m_codeEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_searchFont), TRUE);
     }
 }
 
@@ -232,7 +263,7 @@ bool PasswordPanel::Create(HINSTANCE hInstance, HWND owner) {
         kPasswordPanelClass,
         L"",
         WS_POPUP | WS_CLIPCHILDREN,
-        0, 0, Scale(310), Scale(520),
+        0, 0, Scale(312), Scale(520),
         owner, nullptr, hInstance, this
     );
     if (!m_hwnd) return false;
@@ -246,7 +277,20 @@ bool PasswordPanel::Create(HINSTANCE hInstance, HWND owner) {
         hInstance, nullptr
     );
     if (m_searchEdit) {
-        SetWindowSubclass(m_searchEdit, PasswordPanel::SearchEditProc, 1, reinterpret_cast<DWORD_PTR>(this));
+        SetWindowSubclass(m_searchEdit, PasswordPanel::ChildEditProc, 1, reinterpret_cast<DWORD_PTR>(this));
+    }
+
+    m_codeEdit = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | ES_AUTOHSCROLL | ES_CENTER | ES_NUMBER,
+        0, 0, 100, 22,
+        m_hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCodeEditId)),
+        hInstance, nullptr
+    );
+    if (m_codeEdit) {
+        SendMessageW(m_codeEdit, EM_SETLIMITTEXT, 6, 0);
+        SetWindowSubclass(m_codeEdit, PasswordPanel::ChildEditProc, 2, reinterpret_cast<DWORD_PTR>(this));
     }
 
     RebuildResources();
@@ -265,12 +309,37 @@ void PasswordPanel::Reposition(int railWidthPx) {
     POINT topLeft{ railWidthPx + 1, 0 };
     ClientToScreen(m_owner, &topLeft);
 
-    int panelW = (std::min)(Scale(312), (std::max)(Scale(236), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
+    int panelW = (std::min)(Scale(316), (std::max)(Scale(240), static_cast<int>(client.right - client.left) - railWidthPx - Scale(24)));
     int panelH = (std::max)(Scale(280), static_cast<int>(client.bottom - client.top));
 
     SetWindowPos(m_hwnd, HWND_TOP, topLeft.x, topLeft.y, panelW, panelH, SWP_NOACTIVATE);
     ComputeLayout();
-    LayoutSearchBox();
+    LayoutChildEdits();
+}
+
+void PasswordPanel::Refresh(const std::wstring& currentHost, const std::vector<SavedCredential>& creds) {
+    m_currentHost = currentHost;
+    m_allSortedCreds.clear();
+    std::vector<SavedCredential> matching;
+    std::vector<SavedCredential> others;
+
+    for (const auto& c : creds) {
+        bool match = !currentHost.empty() &&
+            (CredentialMatchesPageUrl(c, currentHost) ||
+             ContainsIgnoreCase(c.url, currentHost) ||
+             ContainsIgnoreCase(c.siteName, currentHost));
+        if (match) matching.push_back(c);
+        else others.push_back(c);
+    }
+
+    m_allSortedCreds.reserve(matching.size() + others.size());
+    for (auto& m : matching) m_allSortedCreds.push_back(std::move(m));
+    for (auto& o : others) m_allSortedCreds.push_back(std::move(o));
+
+    ApplyFilter();
+    if (IsVisible()) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 void PasswordPanel::ApplyFilter() {
@@ -282,58 +351,62 @@ void PasswordPanel::ApplyFilter() {
     while (!q.empty() && iswspace(q.back())) q.pop_back();
 
     for (const auto& c : m_allSortedCreds) {
-        bool matchQuery = q.empty() ||
-            ContainsIgnoreCase(c.siteName, q) ||
-            ContainsIgnoreCase(c.url, q) ||
-            ContainsIgnoreCase(c.username, q);
-        if (!matchQuery) continue;
-
-        bool siteMatch = !m_currentHost.empty() &&
-            (ContainsIgnoreCase(c.url, m_currentHost) || ContainsIgnoreCase(c.siteName, m_currentHost));
-        if (siteMatch) ++m_matchingCount;
+        if (!q.empty()) {
+            bool hit = ContainsIgnoreCase(c.siteName, q) ||
+                       ContainsIgnoreCase(c.url, q) ||
+                       ContainsIgnoreCase(c.username, q);
+            if (!hit) continue;
+        }
+        bool isHostMatch = !m_currentHost.empty() &&
+            (CredentialMatchesPageUrl(c, m_currentHost) ||
+             ContainsIgnoreCase(c.url, m_currentHost) ||
+             ContainsIgnoreCase(c.siteName, m_currentHost));
+        if (isHostMatch) ++m_matchingCount;
         m_filteredCreds.push_back(c);
     }
     m_scrollOffset = 0;
     m_hoveredRow = -1;
 }
 
-void PasswordPanel::Refresh(const std::wstring& currentHost, const std::vector<SavedCredential>& creds) {
-    m_currentHost = currentHost;
-    m_allSortedCreds.clear();
-
-    std::vector<SavedCredential> others;
-    for (const auto& c : creds) {
-        if (!currentHost.empty() && (ContainsIgnoreCase(c.url, currentHost) || ContainsIgnoreCase(c.siteName, currentHost))) {
-            m_allSortedCreds.push_back(c);
+void PasswordPanel::LayoutChildEdits() {
+    if (m_searchEdit) {
+        if (!m_syncMode && m_revealed && IsWindowVisible(m_hwnd)) {
+            int padX = Scale(12);
+            int editH = Scale(20);
+            int editY = m_searchRect.top + ((m_searchRect.bottom - m_searchRect.top) - editH) / 2;
+            MoveWindow(
+                m_searchEdit,
+                m_searchRect.left + padX,
+                editY,
+                (std::max)(Scale(60), static_cast<int>(m_searchRect.right - m_searchRect.left) - padX * 2),
+                editH,
+                TRUE
+            );
+            ShowWindow(m_searchEdit, SW_SHOW);
         } else {
-            others.push_back(c);
+            ShowWindow(m_searchEdit, SW_HIDE);
         }
     }
-    for (auto& o : others) m_allSortedCreds.push_back(std::move(o));
-    ApplyFilter();
 
-    if (IsVisible()) {
-        InvalidateRect(m_hwnd, nullptr, FALSE);
-    }
-}
-
-void PasswordPanel::LayoutSearchBox() {
-    if (!m_searchEdit) return;
-    if (m_revealed && IsVisible()) {
-        int padX = Scale(12);
-        int editH = Scale(20);
-        int editY = m_searchRect.top + ((m_searchRect.bottom - m_searchRect.top) - editH) / 2;
-        MoveWindow(
-            m_searchEdit,
-            m_searchRect.left + padX,
-            editY,
-            (std::max)(Scale(60), static_cast<int>(m_searchRect.right - m_searchRect.left) - padX * 2),
-            editH,
-            TRUE
-        );
-        ShowWindow(m_searchEdit, SW_SHOW);
-    } else {
-        ShowWindow(m_searchEdit, SW_HIDE);
+    if (m_codeEdit) {
+        bool showCode = m_syncMode && IsWindowVisible(m_hwnd) &&
+            m_selectedPeerIdx >= 0 && static_cast<size_t>(m_selectedPeerIdx) < m_vaultPeers.size();
+        if (showCode) {
+            int padX = Scale(10);
+            int editH = Scale(20);
+            int editY = m_codeBoxRect.top + ((m_codeBoxRect.bottom - m_codeBoxRect.top) - editH) / 2;
+            MoveWindow(
+                m_codeEdit,
+                m_codeBoxRect.left + padX,
+                editY,
+                (std::max)(Scale(50), static_cast<int>(m_codeBoxRect.right - m_codeBoxRect.left) - padX * 2),
+                editH,
+                TRUE
+            );
+            ShowWindow(m_codeEdit, SW_SHOW);
+        } else {
+            ShowWindow(m_codeEdit, SW_HIDE);
+        }
     }
 }
 
@@ -346,9 +419,16 @@ void PasswordPanel::ComputeLayout() {
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
+    m_backRect = { pad, Scale(12), pad + closeSz, Scale(12) + closeSz };
+
+    // Vault view layout
     m_revealRect = { pad, Scale(56), w - pad, Scale(100) };
     m_searchRect = { pad, Scale(108), w - pad, Scale(142) };
-    m_importRect = { pad, h - Scale(46), w - pad, h - Scale(12) };
+
+    int btnGap = Scale(8);
+    int halfW = (w - pad * 2 - btnGap) / 2;
+    m_syncBtnRect = { pad, h - Scale(46), pad + halfW, h - Scale(12) };
+    m_importRect = { pad + halfW + btnGap, h - Scale(46), w - pad, h - Scale(12) };
 
     m_itemRects.clear();
     int listTop = m_revealed ? Scale(152) : Scale(112);
@@ -363,6 +443,40 @@ void PasswordPanel::ComputeLayout() {
         int y = listTop + static_cast<int>(i) * (rowH + gap) - m_scrollOffset;
         m_itemRects.push_back({ pad, y, w - pad, y + rowH });
     }
+
+    // Sync view layout
+    bool shareActive = m_core.VaultShareIsActive() && !m_shareCode.empty();
+    int shareCardH = shareActive ? Scale(126) : Scale(96);
+    m_shareCardRect = { pad, Scale(58), w - pad, Scale(58) + shareCardH };
+    m_shareActionRect = {
+        m_shareCardRect.left + Scale(12),
+        m_shareCardRect.bottom - Scale(38),
+        m_shareCardRect.right - Scale(12),
+        m_shareCardRect.bottom - Scale(10)
+    };
+
+    m_peerRects.clear();
+    int peersTop = m_shareCardRect.bottom + Scale(32);
+    int peerH = Scale(50);
+    for (size_t i = 0; i < m_vaultPeers.size(); ++i) {
+        int y = peersTop + static_cast<int>(i) * (peerH + Scale(6));
+        if (y + peerH > h - Scale(104)) break;
+        m_peerRects.push_back({ pad, y, w - pad, y + peerH });
+    }
+
+    int pullBarTop = h - Scale(88);
+    int codeW = Scale(122);
+    m_codeBoxRect = { pad, pullBarTop, pad + codeW, pullBarTop + Scale(34) };
+    m_pullBtnRect = { pad + codeW + Scale(8), pullBarTop, w - pad, pullBarTop + Scale(34) };
+}
+
+void PasswordPanel::UpdateSyncTimer() {
+    if (!m_hwnd) return;
+    if (m_syncMode && IsVisible()) {
+        SetTimer(m_hwnd, kSyncPeerTimerId, 1200, nullptr);
+    } else {
+        KillTimer(m_hwnd, kSyncPeerTimerId);
+    }
 }
 
 void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const std::vector<SavedCredential>& creds) {
@@ -373,7 +487,14 @@ void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const
     }
     m_searchQuery.clear();
     if (m_searchEdit) SetWindowTextW(m_searchEdit, L"");
+    m_codeInput.clear();
+    if (m_codeEdit) SetWindowTextW(m_codeEdit, L"");
     m_authError.clear();
+    m_syncMode = false;
+    m_syncStatus.clear();
+    m_syncStatusError = false;
+    m_syncStatusOk = false;
+    m_selectedPeerIdx = -1;
     Refresh(currentHost, creds);
     m_scrollOffset = 0;
     m_hoveredRow = -1;
@@ -384,7 +505,8 @@ void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const
     Reposition(railWidthPx);
 
     AnimateWindow(m_hwnd, 110, AW_SLIDE | AW_HOR_POSITIVE);
-    LayoutSearchBox();
+    LayoutChildEdits();
+    UpdateSyncTimer();
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -393,11 +515,14 @@ void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const
 void PasswordPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding || m_authenticating) return;
     m_isHiding = true;
+    KillTimer(m_hwnd, kSyncPeerTimerId);
     if (m_searchEdit) ShowWindow(m_searchEdit, SW_HIDE);
+    if (m_codeEdit) ShowWindow(m_codeEdit, SW_HIDE);
     m_lastHideTick = GetTickCount64();
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | AW_HOR_NEGATIVE);
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     m_revealed = false;
+    m_syncMode = false;
     m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
@@ -407,20 +532,217 @@ bool PasswordPanel::IsVisible() const {
     return m_hwnd && IsWindowVisible(m_hwnd);
 }
 
-void PasswordPanel::BeginWindowsHelloUnlock() {
+void PasswordPanel::BeginWindowsHelloUnlock(int pendingAction) {
     if (m_authenticating) return;
     m_authenticating = true;
+    m_pendingHelloAction = pendingAction;
     m_authError.clear();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 
     HWND panelHwnd = m_hwnd;
     HWND ownerHwnd = m_owner;
-    std::thread([panelHwnd, ownerHwnd]() {
-        int ok = PromptWindowsHelloSync(ownerHwnd);
+    const wchar_t* msg = (pendingAction == 2)
+        ? L"Verify your identity to share saved passwords on local Wi-Fi"
+        : L"Verify your identity to view saved passwords in Nanami Browser";
+    std::wstring promptStr(msg);
+    std::thread([panelHwnd, ownerHwnd, promptStr = std::move(promptStr)]() {
+        int ok = PromptWindowsHelloSync(ownerHwnd, promptStr.c_str());
         if (IsWindow(panelHwnd)) {
             PostMessageW(panelHwnd, WM_APP_HELLO_DONE, static_cast<WPARAM>(ok), 0);
         }
     }).detach();
+}
+
+void PasswordPanel::StartSharingNow() {
+    auto creds = LoadSavedCredentials();
+    if (creds.empty()) {
+        m_syncStatus = L"No passwords saved on this PC to share.";
+        m_syncStatusError = true;
+        m_syncStatusOk = false;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    std::wstring tsv = SerializeCredentialsToTsv(creds);
+    std::wstring code;
+    int port = m_core.VaultShareStart(tsv, static_cast<int>(creds.size()), code);
+    if (port > 0 && !code.empty()) {
+        m_shareCode = code;
+        m_shareCount = static_cast<int>(creds.size());
+        m_syncStatus = L"Sharing ready! Open Sync on your other device.";
+        m_syncStatusError = false;
+        m_syncStatusOk = true;
+    } else {
+        m_syncStatus = L"Could not start local Wi-Fi share.";
+        m_syncStatusError = true;
+        m_syncStatusOk = false;
+    }
+    ComputeLayout();
+    LayoutChildEdits();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void PasswordPanel::StopSharingNow() {
+    m_core.VaultShareStop();
+    m_shareCode.clear();
+    m_shareCount = 0;
+    m_syncStatus = L"Sharing stopped.";
+    m_syncStatusError = false;
+    m_syncStatusOk = false;
+    ComputeLayout();
+    LayoutChildEdits();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void PasswordPanel::StartPullFromSelectedPeer() {
+    if (m_pulling) return;
+    if (m_selectedPeerIdx < 0 || static_cast<size_t>(m_selectedPeerIdx) >= m_vaultPeers.size()) return;
+    if (m_codeInput.size() < 6) {
+        m_syncStatus = L"Enter the 6-digit code shown on your other device.";
+        m_syncStatusError = true;
+        m_syncStatusOk = false;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    VaultPeerEntry peer = m_vaultPeers[static_cast<size_t>(m_selectedPeerIdx)];
+    std::wstring code = m_codeInput;
+    m_pulling = true;
+    m_syncStatus = L"Connecting to " + peer.deviceName + L"...";
+    m_syncStatusError = false;
+    m_syncStatusOk = false;
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+
+    HWND panelHwnd = m_hwnd;
+    const CoreBridge* corePtr = &m_core;
+    std::thread([panelHwnd, corePtr, peer, code]() {
+        auto* res = new VaultPullResult();
+        res->status = corePtr->VaultPull(peer.ip, peer.port, code, res->tsv);
+        if (IsWindow(panelHwnd)) {
+            PostMessageW(panelHwnd, WM_APP_PULL_DONE, 0, reinterpret_cast<LPARAM>(res));
+        } else {
+            delete res;
+        }
+    }).detach();
+}
+
+void PasswordPanel::PaintSyncView(HDC hdc, int w, int h) {
+    // Back arrow + title
+    if (m_hoveredSpecial == 5) {
+        FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kRowHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hoveredSpecial == 5 ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE72B", 1, &m_backRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, m_headerFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ m_backRect.right + Scale(8), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Sync Devices", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_hoveredSpecial == 1) {
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kRowHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    // Card 1: Share from this PC
+    bool shareActive = m_core.VaultShareIsActive() && !m_shareCode.empty();
+    FillSmoothRoundRect(hdc, m_shareCardRect, static_cast<float>(Scale(16)), shareActive ? kAccentPill : kRowBg);
+
+    RECT shTitle{ m_shareCardRect.left + Scale(14), m_shareCardRect.top + Scale(10), m_shareCardRect.right - Scale(14), m_shareCardRect.top + Scale(28) };
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, kTextPrimary);
+    DrawTextW(hdc, L"Share from this PC", -1, &shTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (shareActive) {
+        RECT codeRc{ m_shareCardRect.left + Scale(14), m_shareCardRect.top + Scale(30), m_shareCardRect.right - Scale(14), m_shareCardRect.top + Scale(64) };
+        SelectObject(hdc, m_codeFont);
+        SetTextColor(hdc, kAccentFg);
+        std::wstring formatted = FormatSixDigitCode(m_shareCode);
+        DrawTextW(hdc, formatted.c_str(), -1, &codeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        RECT subRc{ m_shareCardRect.left + Scale(14), m_shareCardRect.top + Scale(66), m_shareCardRect.right - Scale(14), m_shareCardRect.top + Scale(84) };
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        std::wstring sub = std::to_wstring(m_shareCount) + L" logins  •  Expires in 3 min";
+        DrawTextW(hdc, sub.c_str(), -1, &subRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    } else {
+        RECT subRc{ m_shareCardRect.left + Scale(14), m_shareCardRect.top + Scale(30), m_shareCardRect.right - Scale(14), m_shareCardRect.top + Scale(52) };
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        const wchar_t* subText = m_authenticating ? L"Verifying Windows Hello..." : L"Send missing passwords to another device";
+        DrawTextW(hdc, subText, -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+
+    COLORREF shBtnCol = shareActive
+        ? (m_hoveredSpecial == 6 ? kRowHover : kRowBg)
+        : (m_hoveredSpecial == 6 ? kRowHover : kAccentPill);
+    FillSmoothRoundRect(hdc, m_shareActionRect, static_cast<float>(Scale(10)), shBtnCol);
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, shareActive ? kRedFg : kAccentFg);
+    RECT shBtnTxt = m_shareActionRect;
+    DrawTextW(hdc, shareActive ? L"Stop sharing" : L"Share on Wi-Fi", -1, &shBtnTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    // Section 2: Add missing from nearby device
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, kTextMuted);
+    RECT secRc{ Scale(18), m_shareCardRect.bottom + Scale(10), w - Scale(14), m_shareCardRect.bottom + Scale(28) };
+    DrawTextW(hdc, L"Add missing from nearby device", -1, &secRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_vaultPeers.empty()) {
+        RECT emptyRc{ Scale(18), m_shareCardRect.bottom + Scale(40), w - Scale(18), m_shareCardRect.bottom + Scale(120) };
+        DrawTextW(
+            hdc,
+            L"Looking for devices on Wi-Fi...\n\nOpen Passwords > Sync on your phone or other PC and tap Share.",
+            -1, &emptyRc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
+        );
+    } else {
+        for (size_t i = 0; i < m_peerRects.size() && i < m_vaultPeers.size(); ++i) {
+            const RECT& r = m_peerRects[i];
+            const auto& p = m_vaultPeers[i];
+            bool selected = (static_cast<int>(i) == m_selectedPeerIdx);
+            bool hov = (static_cast<int>(i) == m_hoveredRow);
+            COLORREF bg = selected ? kAccentPill : (hov ? kRowHover : kRowBg);
+            FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(12)), bg);
+
+            RECT r1{ r.left + Scale(12), r.top + Scale(6), r.right - Scale(12), r.top + Scale(26) };
+            SelectObject(hdc, m_titleFont);
+            SetTextColor(hdc, selected ? kAccentFg : kTextPrimary);
+            DrawTextW(hdc, p.deviceName.c_str(), -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            RECT r2{ r.left + Scale(12), r.top + Scale(26), r.right - Scale(12), r.bottom - Scale(5) };
+            SelectObject(hdc, m_subFont);
+            SetTextColor(hdc, kTextMuted);
+            std::wstring sub = p.platform + L"  •  " + std::to_wstring(p.count) + L" logins";
+            DrawTextW(hdc, sub.c_str(), -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+    }
+
+    // Inline 6-digit code input + Add missing button when a peer is selected
+    if (m_selectedPeerIdx >= 0 && static_cast<size_t>(m_selectedPeerIdx) < m_vaultPeers.size()) {
+        FillSmoothRoundRect(hdc, m_codeBoxRect, static_cast<float>(Scale(10)), kRowBg);
+        if (m_codeInput.empty()) {
+            SelectObject(hdc, m_subFont);
+            SetTextColor(hdc, kTextMuted);
+            RECT ph = m_codeBoxRect;
+            DrawTextW(hdc, L"6-digit code", -1, &ph, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+
+        FillSmoothRoundRect(hdc, m_pullBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 7 ? kRowHover : kAccentPill);
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kAccentFg);
+        RECT pullTxt = m_pullBtnRect;
+        DrawTextW(hdc, m_pulling ? L"Syncing..." : L"Add missing", -1, &pullTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+
+    // Status message line at bottom
+    if (!m_syncStatus.empty()) {
+        RECT stRc{ Scale(14), h - Scale(46), w - Scale(14), h - Scale(10) };
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, m_syncStatusError ? kRedFg : (m_syncStatusOk ? kGreenFg : kTextMuted));
+        DrawTextW(hdc, m_syncStatus.c_str(), -1, &stRc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+    }
 }
 
 void PasswordPanel::Paint(HDC screenDc) {
@@ -440,6 +762,14 @@ void PasswordPanel::Paint(HDC screenDc) {
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
     HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
+
+    if (m_syncMode) {
+        PaintSyncView(hdc, w, h);
+        SelectObject(hdc, oldFont);
+        SelectObject(hdc, oldPen);
+        m_buf.End(screenDc, w, h);
+        return;
+    }
 
     SetTextColor(hdc, kTextPrimary);
     RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
@@ -491,10 +821,10 @@ void PasswordPanel::Paint(HDC screenDc) {
     if (m_allSortedCreds.empty()) {
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, kTextMuted);
-        RECT emptyRc{ Scale(18), listTop + Scale(24), w - Scale(18), listTop + Scale(120) };
+        RECT emptyRc{ Scale(18), listTop + Scale(24), w - Scale(18), listTop + Scale(130) };
         DrawTextW(
             hdc,
-            L"No saved passwords yet.\n\nImport logins from a CSV file below to fill them automatically.",
+            L"No saved passwords yet.\n\nSync missing logins from another device or import a CSV below.",
             -1, &emptyRc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
         );
     } else if (!m_revealed) {
@@ -540,10 +870,15 @@ void PasswordPanel::Paint(HDC screenDc) {
 
     RestoreDC(hdc, saved);
 
-    FillSmoothRoundRect(hdc, m_importRect, static_cast<float>(Scale(14)), m_hoveredSpecial == 2 ? kRowHover : kAccentPill);
-
+    // Footer: [Sync devices] [Import CSV]
+    FillSmoothRoundRect(hdc, m_syncBtnRect, static_cast<float>(Scale(14)), m_hoveredSpecial == 4 ? kRowHover : kAccentPill);
     SelectObject(hdc, m_titleFont);
     SetTextColor(hdc, kAccentFg);
+    RECT syncCopy = m_syncBtnRect;
+    DrawTextW(hdc, L"Sync devices", -1, &syncCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    FillSmoothRoundRect(hdc, m_importRect, static_cast<float>(Scale(14)), m_hoveredSpecial == 2 ? kRowHover : kRowBg);
+    SetTextColor(hdc, kTextPrimary);
     RECT impCopy = m_importRect;
     DrawTextW(hdc, L"Import CSV", -1, &impCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
@@ -552,12 +887,16 @@ void PasswordPanel::Paint(HDC screenDc) {
     m_buf.End(screenDc, w, h);
 }
 
-LRESULT CALLBACK PasswordPanel::SearchEditProc(
-    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR dwRefData
+LRESULT CALLBACK PasswordPanel::ChildEditProc(
+    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData
 ) {
     auto* self = reinterpret_cast<PasswordPanel*>(dwRefData);
     if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && self) {
         self->Hide();
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && wParam == VK_RETURN && uIdSubclass == 2 && self) {
+        self->StartPullFromSelectedPeer();
         return 0;
     }
     if (msg == WM_MOUSEWHEEL && self) {
@@ -585,7 +924,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE && !m_authenticating) {
                 HWND next = reinterpret_cast<HWND>(lParam);
-                if (next != m_searchEdit && next != m_hwnd) {
+                if (next != m_searchEdit && next != m_codeEdit && next != m_hwnd) {
                     Hide();
                 }
             }
@@ -593,26 +932,102 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
         case WM_KILLFOCUS: {
             HWND next = reinterpret_cast<HWND>(wParam);
-            if (!m_authenticating && next != m_searchEdit && next != m_hwnd) {
+            if (!m_authenticating && next != m_searchEdit && next != m_codeEdit && next != m_hwnd) {
                 Hide();
             }
             return 0;
         }
 
+        case WM_TIMER:
+            if (wParam == kSyncPeerTimerId && m_syncMode) {
+                std::wstring prevIp;
+                int prevPort = 0;
+                if (m_selectedPeerIdx >= 0 && static_cast<size_t>(m_selectedPeerIdx) < m_vaultPeers.size()) {
+                    prevIp = m_vaultPeers[static_cast<size_t>(m_selectedPeerIdx)].ip;
+                    prevPort = m_vaultPeers[static_cast<size_t>(m_selectedPeerIdx)].port;
+                }
+                m_vaultPeers = m_core.VaultGetPeers();
+                m_selectedPeerIdx = -1;
+                for (size_t i = 0; i < m_vaultPeers.size(); ++i) {
+                    if (m_vaultPeers[i].ip == prevIp && m_vaultPeers[i].port == prevPort) {
+                        m_selectedPeerIdx = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (m_selectedPeerIdx < 0 && m_vaultPeers.size() == 1) {
+                    m_selectedPeerIdx = 0;
+                }
+                if (!m_core.VaultShareIsActive() && !m_shareCode.empty()) {
+                    m_shareCode.clear();
+                }
+                ComputeLayout();
+                LayoutChildEdits();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            break;
+
         case WM_APP_HELLO_DONE: {
             m_authenticating = false;
             if (wParam != 0) {
-                m_revealed = true;
                 m_authError.clear();
-                ComputeLayout();
-                LayoutSearchBox();
-                SetForegroundWindow(m_hwnd);
-                if (m_searchEdit) SetFocus(m_searchEdit);
+                if (m_pendingHelloAction == 2) {
+                    m_revealed = true;
+                    StartSharingNow();
+                    SetForegroundWindow(m_hwnd);
+                    SetFocus(m_hwnd);
+                } else {
+                    m_revealed = true;
+                    ComputeLayout();
+                    LayoutChildEdits();
+                    SetForegroundWindow(m_hwnd);
+                    if (m_searchEdit) SetFocus(m_searchEdit);
+                }
             } else {
-                m_revealed = false;
-                m_authError = L"Verification canceled.";
+                if (m_pendingHelloAction == 2) {
+                    m_syncStatus = L"Windows Hello verification canceled.";
+                    m_syncStatusError = true;
+                    m_syncStatusOk = false;
+                } else {
+                    m_revealed = false;
+                    m_authError = L"Verification canceled.";
+                }
                 SetForegroundWindow(m_hwnd);
                 SetFocus(m_hwnd);
+            }
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return 0;
+        }
+
+        case WM_APP_PULL_DONE: {
+            m_pulling = false;
+            auto* res = reinterpret_cast<VaultPullResult*>(lParam);
+            if (res) {
+                if (res->status == 0) {
+                    int skipped = 0;
+                    int added = MergeMissingCredentialsFromTsv(res->tsv, &skipped);
+                    Refresh(m_currentHost, LoadSavedCredentials());
+                    if (added > 0) {
+                        m_syncStatus = L"Added " + std::to_wstring(added) + L" missing login(s)" +
+                            (skipped > 0 ? (L" (" + std::to_wstring(skipped) + L" already saved)") : L"");
+                        if (m_onVaultChanged) m_onVaultChanged();
+                    } else {
+                        m_syncStatus = L"All " + std::to_wstring(skipped) + L" login(s) are already saved here.";
+                    }
+                    m_syncStatusError = false;
+                    m_syncStatusOk = true;
+                    m_codeInput.clear();
+                    if (m_codeEdit) SetWindowTextW(m_codeEdit, L"");
+                } else if (res->status == -2) {
+                    m_syncStatus = L"Wrong or expired 6-digit code.";
+                    m_syncStatusError = true;
+                    m_syncStatusOk = false;
+                } else {
+                    m_syncStatus = L"Could not reach device. Ensure both are on the same Wi-Fi.";
+                    m_syncStatusError = true;
+                    m_syncStatusOk = false;
+                }
+                delete res;
             }
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return 0;
@@ -625,7 +1040,15 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 if (len > 0) GetWindowTextW(m_searchEdit, buf.data(), len + 1);
                 m_searchQuery = std::move(buf);
                 ApplyFilter();
-                InvalidateRect(m_hwnd, nullptr, FALSE);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (LOWORD(wParam) == kCodeEditId && HIWORD(wParam) == EN_CHANGE && m_codeEdit) {
+                int len = GetWindowTextLengthW(m_codeEdit);
+                std::wstring buf(static_cast<size_t>(len), L'\0');
+                if (len > 0) GetWindowTextW(m_codeEdit, buf.data(), len + 1);
+                m_codeInput = std::move(buf);
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             break;
@@ -640,16 +1063,26 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                Hide();
+                if (m_syncMode) {
+                    m_syncMode = false;
+                    UpdateSyncTimer();
+                    ComputeLayout();
+                    LayoutChildEdits();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else {
+                    Hide();
+                }
                 return 0;
             }
             break;
 
         case WM_MOUSEWHEEL: {
-            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            m_scrollOffset -= (delta / WHEEL_DELTA) * Scale(44);
-            if (m_scrollOffset < 0) m_scrollOffset = 0;
-            InvalidateRect(hwnd, nullptr, FALSE);
+            if (!m_syncMode) {
+                int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                m_scrollOffset -= (delta / WHEEL_DELTA) * Scale(44);
+                if (m_scrollOffset < 0) m_scrollOffset = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             return 0;
         }
 
@@ -659,23 +1092,40 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
             int newSpec = 0;
             int newRow = -1;
-            if (inRect(m_closeRect)) newSpec = 1;
-            else if (inRect(m_importRect)) newSpec = 2;
-            else if (inRect(m_revealRect)) newSpec = 3;
-            else if (m_revealed) {
-                RECT rc{};
-                GetClientRect(hwnd, &rc);
-                int listTop = Scale(150);
-                int listBottom = (rc.bottom - rc.top) - Scale(58);
-                if (y >= listTop && y <= listBottom) {
-                    for (size_t i = 0; i < m_itemRects.size(); ++i) {
-                        if (inRect(m_itemRects[i])) {
+            if (inRect(m_closeRect)) {
+                newSpec = 1;
+            } else if (m_syncMode) {
+                if (inRect(m_backRect)) newSpec = 5;
+                else if (inRect(m_shareActionRect)) newSpec = 6;
+                else if (m_selectedPeerIdx >= 0 && inRect(m_pullBtnRect)) newSpec = 7;
+                else {
+                    for (size_t i = 0; i < m_peerRects.size(); ++i) {
+                        if (inRect(m_peerRects[i])) {
                             newRow = static_cast<int>(i);
                             break;
                         }
                     }
                 }
+            } else {
+                if (inRect(m_importRect)) newSpec = 2;
+                else if (inRect(m_revealRect)) newSpec = 3;
+                else if (inRect(m_syncBtnRect)) newSpec = 4;
+                else if (m_revealed) {
+                    RECT rc{};
+                    GetClientRect(hwnd, &rc);
+                    int listTop = Scale(150);
+                    int listBottom = (rc.bottom - rc.top) - Scale(58);
+                    if (y >= listTop && y <= listBottom) {
+                        for (size_t i = 0; i < m_itemRects.size(); ++i) {
+                            if (inRect(m_itemRects[i])) {
+                                newRow = static_cast<int>(i);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
+
             if (newSpec != m_hoveredSpecial || newRow != m_hoveredRow) {
                 m_hoveredSpecial = newSpec;
                 m_hoveredRow = newRow;
@@ -700,21 +1150,69 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
             auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+
             if (inRect(m_closeRect)) {
                 Hide();
-            } else if (inRect(m_revealRect)) {
+                return 0;
+            }
+
+            if (m_syncMode) {
+                if (inRect(m_backRect)) {
+                    m_syncMode = false;
+                    UpdateSyncTimer();
+                    ComputeLayout();
+                    LayoutChildEdits();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (inRect(m_shareActionRect)) {
+                    if (m_core.VaultShareIsActive() && !m_shareCode.empty()) {
+                        StopSharingNow();
+                    } else if (m_revealed) {
+                        StartSharingNow();
+                    } else {
+                        BeginWindowsHelloUnlock(2);
+                    }
+                } else if (m_selectedPeerIdx >= 0 && inRect(m_codeBoxRect)) {
+                    if (m_codeEdit) SetFocus(m_codeEdit);
+                } else if (m_selectedPeerIdx >= 0 && inRect(m_pullBtnRect)) {
+                    StartPullFromSelectedPeer();
+                } else {
+                    for (size_t i = 0; i < m_peerRects.size() && i < m_vaultPeers.size(); ++i) {
+                        if (inRect(m_peerRects[i])) {
+                            m_selectedPeerIdx = static_cast<int>(i);
+                            ComputeLayout();
+                            LayoutChildEdits();
+                            if (m_codeEdit) SetFocus(m_codeEdit);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            break;
+                        }
+                    }
+                }
+                return 0;
+            }
+
+            if (inRect(m_revealRect)) {
                 if (m_revealed) {
                     m_revealed = false;
                     m_searchQuery.clear();
                     if (m_searchEdit) SetWindowTextW(m_searchEdit, L"");
-                    LayoutSearchBox();
+                    LayoutChildEdits();
                     m_hoveredRow = -1;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else {
-                    BeginWindowsHelloUnlock();
+                    BeginWindowsHelloUnlock(1);
                 }
             } else if (m_revealed && inRect(m_searchRect)) {
                 if (m_searchEdit) SetFocus(m_searchEdit);
+            } else if (inRect(m_syncBtnRect)) {
+                m_syncMode = true;
+                m_hoveredSpecial = 0;
+                m_hoveredRow = -1;
+                m_vaultPeers = m_core.VaultGetPeers();
+                m_selectedPeerIdx = (m_vaultPeers.size() == 1) ? 0 : -1;
+                ComputeLayout();
+                LayoutChildEdits();
+                UpdateSyncTimer();
+                InvalidateRect(hwnd, nullptr, FALSE);
             } else if (inRect(m_importRect)) {
                 Hide();
                 if (m_onImportCsv) m_onImportCsv();
