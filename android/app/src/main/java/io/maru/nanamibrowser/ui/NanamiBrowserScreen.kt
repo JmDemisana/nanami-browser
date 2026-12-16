@@ -282,18 +282,26 @@ private fun escapeJs(s: String): String =
 private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
     if (wv == null || url.isNullOrBlank()) return
     val host = NanamiCore.formatHost(url).lowercase()
-    if (!host.endsWith("bing.com")) return
+    val isGoogle = host.contains("google.") || host.endsWith("youtube.com") || host.endsWith("youtu.be")
+    val isMs = host.endsWith("bing.com") || host.endsWith("microsoft.com") || host.endsWith("msn.com") ||
+        host.endsWith("live.com") || host.endsWith("outlook.com") || host.endsWith("office.com")
+    if (!isGoogle && !isMs) return
 
     val js = """(() => {
-        if (!document.getElementById('nanami-bing-clean')) {
+        if (!document.getElementById('nanami-no-upsell')) {
             const st = document.createElement('style');
-            st.id = 'nanami-bing-clean';
+            st.id = 'nanami-no-upsell';
             st.textContent = `
+                iframe[name="callout"],
+                ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer,
                 #b_upsell, .b_upsell, .b_appUpsell, #b_app_upsell, #b_mobileUpsell, .b_mobUpsell,
                 #bnp_container, .bnp_rich_div, #b_notificationContainer_bop, #b_openInApp, .b_openInApp,
                 #bingAppInterstitial, .b_bingAppPromo, .rms_app_banner, .b_appBanner, .b_msg_popup,
+                #b_edge_promo, .b_edgePromo, .edge-promo, #m_edge_promo,
                 [id*="AppUpsell" i], [class*="AppUpsell" i], [data-tag*="AppUpsell" i],
-                [id*="bingApp" i], [class*="bingApp" i], [class*="app_upsell" i], [id*="app_upsell" i] {
+                [id*="bingApp" i], [class*="bingApp" i], [class*="app_upsell" i], [id*="app_upsell" i],
+                [id*="edgePromo" i], [class*="edgePromo" i], [data-testid*="edge-promo" i],
+                [data-promo-id*="chrome" i], [class*="chrome-promo" i], [id*="chrome-promo" i] {
                     display: none !important;
                     visibility: hidden !important;
                     pointer-events: none !important;
@@ -301,20 +309,35 @@ private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
             `;
             (document.head || document.documentElement).appendChild(st);
         }
-        const dismissBingUpsell = () => {
-            const candidates = document.querySelectorAll('div, section, aside, dialog, [role="dialog"], [role="alertdialog"]');
+        const nagRe = ${if (isGoogle) {
+            "/(watch youtube videos with chrome|google chrome is a fast|switch to chrome|use chrome|try chrome|get chrome|better in chrome|download chrome|open in chrome)/i"
+        } else {
+            "/(switch to microsoft edge|use microsoft edge|try microsoft edge|get microsoft edge|browse with edge|browse in edge|recommended by microsoft|try edge|use edge|bing app|continue in bing|open in app|get the bing app|get the app)/i"
+        }};
+        const dismissUpsells = () => {
+            const candidates = document.querySelectorAll('ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer, iframe[name="callout"], div, section, aside, dialog, [role="dialog"], [role="alertdialog"], [role="banner"]');
             for (const el of candidates) {
-                if (!el || el.offsetParent === null) continue;
+                if (!el) continue;
+                const tag = el.tagName;
+                if (tag === 'IFRAME' && el.getAttribute('name') === 'callout') {
+                    el.style.setProperty('display', 'none', 'important');
+                    continue;
+                }
+                if (tag === 'YTD-MEALBAR-PROMO-RENDERER' || tag === 'YT-MEALBAR-PROMO-RENDERER' || tag === 'YTM-MEALBAR-PROMO-RENDERER') {
+                    if (/chrome/i.test(el.innerText || '')) el.style.setProperty('display', 'none', 'important');
+                    continue;
+                }
+                if (el.offsetParent === null) continue;
                 const style = window.getComputedStyle(el);
                 const pos = style.position;
-                if (pos !== 'fixed' && pos !== 'sticky' && el.getAttribute('role') !== 'dialog' && el.getAttribute('role') !== 'alertdialog') continue;
-                const txt = (el.innerText || '').toLowerCase();
-                if (txt.length > 600) continue;
-                if (txt.includes('bing app') || txt.includes('continue in bing') || txt.includes('open in app') || txt.includes('get the app')) {
+                if (pos !== 'fixed' && pos !== 'sticky' && el.getAttribute('role') !== 'dialog' && el.getAttribute('role') !== 'alertdialog' && el.getAttribute('role') !== 'banner') continue;
+                const txt = (el.innerText || '').trim();
+                if (!txt || txt.length > 650) continue;
+                if (nagRe.test(txt)) {
                     const btns = el.querySelectorAll('a, button, [role="button"]');
                     for (const b of btns) {
                         const bt = (b.innerText || b.getAttribute('aria-label') || '').toLowerCase().trim();
-                        if (bt.includes('browser') || bt.includes('stay on web') || bt.includes('continue on web') || bt.includes('not now') || bt.includes('no thanks') || bt === 'close') {
+                        if (bt.includes('browser') || bt.includes('stay on web') || bt.includes('continue on web') || bt === 'dismiss' || bt === 'not now' || bt === 'no thanks' || bt === 'close') {
                             try { b.click(); } catch (_) {}
                             break;
                         }
@@ -325,10 +348,10 @@ private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
                 }
             }
         };
-        dismissBingUpsell();
-        if (!window.__nanamiBingObs) {
-            window.__nanamiBingObs = new MutationObserver(() => dismissBingUpsell());
-            window.__nanamiBingObs.observe(document.documentElement || document.body, { childList: true, subtree: true });
+        dismissUpsells();
+        if (!window.__nanamiUpsellObs) {
+            window.__nanamiUpsellObs = new MutationObserver(() => dismissUpsells());
+            window.__nanamiUpsellObs.observe(document.documentElement || document.body, { childList: true, subtree: true });
         }
     })();"""
     wv.evaluateJavascript(js, null)

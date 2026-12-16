@@ -1189,6 +1189,96 @@ private:
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(pipInitScript, nullptr);
 
+        // 2a-bis. Hide "Use Chrome / Watch with Chrome" across Google products and "Use Edge / Bing app" across Microsoft products
+        const wchar_t* antiUpsellScript = LR"JS((() => {
+            if (window.__nanamiAntiUpsell) return;
+            window.__nanamiAntiUpsell = true;
+            const host = (location.hostname || '').toLowerCase();
+            const isGoogle = /(^|\.)(google\.|youtube\.com|youtu\.be|googleusercontent\.com)/.test(host);
+            const isMs = /(^|\.)(bing\.com|microsoft\.com|msn\.com|live\.com|outlook\.com|office\.com|sharepoint\.com)/.test(host);
+            if (!isGoogle && !isMs) return;
+
+            const injectCss = () => {
+                if (document.getElementById('nanami-no-upsell')) return;
+                const st = document.createElement('style');
+                st.id = 'nanami-no-upsell';
+                st.textContent = `
+                    iframe[name="callout"],
+                    ytd-mealbar-promo-renderer,
+                    yt-mealbar-promo-renderer,
+                    ytm-mealbar-promo-renderer,
+                    #b_upsell, .b_upsell, .b_appUpsell, #b_app_upsell, #b_mobileUpsell, .b_mobUpsell,
+                    #bnp_container, .bnp_rich_div, #b_notificationContainer_bop, #b_openInApp, .b_openInApp,
+                    #bingAppInterstitial, .b_bingAppPromo, .rms_app_banner, .b_appBanner, .b_msg_popup,
+                    #b_edge_promo, .b_edgePromo, .edge-promo, #m_edge_promo,
+                    [id*="AppUpsell" i], [class*="AppUpsell" i], [data-tag*="AppUpsell" i],
+                    [id*="edgePromo" i], [class*="edgePromo" i], [data-testid*="edge-promo" i],
+                    [data-promo-id*="chrome" i], [class*="chrome-promo" i], [id*="chrome-promo" i] {
+                        display: none !important;
+                        visibility: hidden !important;
+                        pointer-events: none !important;
+                    }
+                `;
+                (document.head || document.documentElement).appendChild(st);
+            };
+
+            const nagRe = isGoogle
+                ? /(watch youtube videos with chrome|google chrome is a fast|switch to chrome|use chrome|try chrome|get chrome|better in chrome|download chrome|open in chrome)/i
+                : /(switch to microsoft edge|use microsoft edge|try microsoft edge|get microsoft edge|browse with edge|browse in edge|recommended by microsoft|try edge|use edge|bing app|continue in bing|open in app|get the bing app)/i;
+
+            const sweep = () => {
+                injectCss();
+                const nodes = document.querySelectorAll('ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer, iframe[name="callout"], [role="dialog"], [role="alertdialog"], [role="banner"], aside, section, div');
+                for (const el of nodes) {
+                    if (!el || el.dataset.nanamiChecked === '1') continue;
+                    const tag = el.tagName;
+                    if (tag === 'IFRAME' && el.getAttribute('name') === 'callout') {
+                        el.style.setProperty('display', 'none', 'important');
+                        continue;
+                    }
+                    if (tag === 'YTD-MEALBAR-PROMO-RENDERER' || tag === 'YT-MEALBAR-PROMO-RENDERER' || tag === 'YTM-MEALBAR-PROMO-RENDERER') {
+                        const t = (el.innerText || '');
+                        if (nagRe.test(t) || /chrome/i.test(t)) {
+                            el.style.setProperty('display', 'none', 'important');
+                        }
+                        continue;
+                    }
+                    if (el.offsetParent === null) continue;
+                    const st = window.getComputedStyle(el);
+                    const isFloating = (st.position === 'fixed' || st.position === 'sticky' || el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'alertdialog' || el.getAttribute('role') === 'banner');
+                    if (!isFloating) continue;
+                    const txt = (el.innerText || '').trim();
+                    if (!txt || txt.length > 650) continue;
+                    if (!nagRe.test(txt)) continue;
+
+                    const btns = el.querySelectorAll('button, a, [role="button"]');
+                    for (const b of btns) {
+                        const bt = (b.innerText || b.getAttribute('aria-label') || '').toLowerCase().trim();
+                        if (bt === 'dismiss' || bt === 'no thanks' || bt === 'not now' || bt === 'close' || bt.includes('continue in browser') || bt.includes('stay on web')) {
+                            try { b.click(); } catch (_) {}
+                            break;
+                        }
+                    }
+                    el.style.setProperty('display', 'none', 'important');
+                    if (document.documentElement) document.documentElement.style.overflow = '';
+                    if (document.body) document.body.style.overflow = '';
+                }
+            };
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', sweep, { once: true });
+            } else {
+                sweep();
+            }
+            const obs = new MutationObserver(() => sweep());
+            const startObs = () => {
+                if (document.documentElement) obs.observe(document.documentElement, { childList: true, subtree: true });
+            };
+            startObs();
+            document.addEventListener('DOMContentLoaded', startObs, { once: true });
+        })();)JS";
+        m_webview->AddScriptToExecuteOnDocumentCreated(antiUpsellScript, nullptr);
+
         // 2b. Minimal dark custom right-click context menu
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview11))) && m_webview11) {
             auto* ctxMenu = MakeCallback<
