@@ -1,6 +1,7 @@
 #include "core_bridge.h"
 
 #include <windows.h>
+#include <sstream>
 #include <vector>
 
 std::string WideToUtf8(std::wstring_view w) {
@@ -42,6 +43,19 @@ CoreBridge::CoreBridge() {
         m_resolve = reinterpret_cast<FnResolve>(GetProcAddress(mod, "nanami_resolve_input"));
         m_formatHost = reinterpret_cast<FnFormatHost>(GetProcAddress(mod, "nanami_format_host"));
         m_version = reinterpret_cast<FnVersion>(GetProcAddress(mod, "nanami_core_version"));
+
+        m_adblockLoad = reinterpret_cast<FnAdblockLoad>(GetProcAddress(mod, "nanami_adblock_load_text"));
+        m_adblockBlock = reinterpret_cast<FnAdblockBlock>(GetProcAddress(mod, "nanami_adblock_should_block"));
+        m_adblockSetPaused = reinterpret_cast<FnAdblockSetPaused>(GetProcAddress(mod, "nanami_adblock_set_site_paused"));
+        m_adblockIsPaused = reinterpret_cast<FnAdblockIsPaused>(GetProcAddress(mod, "nanami_adblock_is_site_paused"));
+        m_adblockCss = reinterpret_cast<FnAdblockCss>(GetProcAddress(mod, "nanami_adblock_get_cosmetic_css"));
+        m_adblockCount = reinterpret_cast<FnAdblockCount>(GetProcAddress(mod, "nanami_adblock_rule_count"));
+
+        m_syncStart = reinterpret_cast<FnSyncStart>(GetProcAddress(mod, "nanami_sync_start"));
+        m_syncSetEnabled = reinterpret_cast<FnSyncSetEnabled>(GetProcAddress(mod, "nanami_sync_set_enabled"));
+        m_syncIsEnabled = reinterpret_cast<FnSyncIsEnabled>(GetProcAddress(mod, "nanami_sync_is_enabled"));
+        m_syncAnnounce = reinterpret_cast<FnSyncAnnounce>(GetProcAddress(mod, "nanami_sync_announce"));
+        m_syncPeers = reinterpret_cast<FnSyncPeers>(GetProcAddress(mod, "nanami_sync_get_peers_tsv"));
     }
 }
 
@@ -67,7 +81,6 @@ ResolvedNav CoreBridge::ResolveInput(std::wstring_view raw) const {
         }
     }
 
-    // Lightweight fallback if DLL is missing
     std::wstring trimmed(raw);
     while (!trimmed.empty() && iswspace(trimmed.front())) trimmed.erase(trimmed.begin());
     while (!trimmed.empty() && iswspace(trimmed.back())) trimmed.pop_back();
@@ -102,4 +115,96 @@ std::wstring CoreBridge::Version() const {
         }
     }
     return L"0.1.0";
+}
+
+int CoreBridge::AdblockLoadText(std::string_view utf8Text, bool clearExisting) const {
+    if (!m_adblockLoad) return 0;
+    std::string owned(utf8Text);
+    return m_adblockLoad(owned.c_str(), clearExisting ? 1 : 0);
+}
+
+bool CoreBridge::AdblockShouldBlock(std::wstring_view requestUrl, std::wstring_view pageUrl, int resourceType) const {
+    if (!m_adblockBlock) return false;
+    std::string req = WideToUtf8(requestUrl);
+    std::string page = WideToUtf8(pageUrl);
+    return m_adblockBlock(req.c_str(), page.c_str(), resourceType) != 0;
+}
+
+void CoreBridge::AdblockSetSitePaused(std::wstring_view host, bool paused) const {
+    if (!m_adblockSetPaused) return;
+    std::string h = WideToUtf8(host);
+    m_adblockSetPaused(h.c_str(), paused ? 1 : 0);
+}
+
+bool CoreBridge::AdblockIsSitePaused(std::wstring_view host) const {
+    if (!m_adblockIsPaused) return false;
+    std::string h = WideToUtf8(host);
+    return m_adblockIsPaused(h.c_str()) != 0;
+}
+
+std::wstring CoreBridge::AdblockGetCosmeticCss(std::wstring_view pageUrl) const {
+    if (!m_adblockCss) return {};
+    std::string page = WideToUtf8(pageUrl);
+    std::vector<char> buf(32768, '\0');
+    int written = m_adblockCss(page.c_str(), buf.data(), buf.size());
+    if (written <= 0) return {};
+    return Utf8ToWide(std::string_view(buf.data(), static_cast<size_t>(written)));
+}
+
+int CoreBridge::AdblockRuleCount() const {
+    if (!m_adblockCount) return 0;
+    return m_adblockCount();
+}
+
+void CoreBridge::SyncStart(std::wstring_view deviceName, std::wstring_view platform) const {
+    if (!m_syncStart) return;
+    std::string name = WideToUtf8(deviceName);
+    std::string plat = WideToUtf8(platform);
+    m_syncStart(name.c_str(), plat.c_str());
+}
+
+void CoreBridge::SyncSetEnabled(bool enabled) const {
+    if (!m_syncSetEnabled) return;
+    m_syncSetEnabled(enabled ? 1 : 0);
+}
+
+bool CoreBridge::SyncIsEnabled() const {
+    if (!m_syncIsEnabled) return false;
+    return m_syncIsEnabled() != 0;
+}
+
+void CoreBridge::SyncAnnounce(std::wstring_view url, std::wstring_view title) const {
+    if (!m_syncAnnounce) return;
+    std::string u = WideToUtf8(url);
+    std::string t = WideToUtf8(title);
+    m_syncAnnounce(u.c_str(), t.c_str());
+}
+
+std::vector<LanPeerEntry> CoreBridge::SyncGetPeers() const {
+    std::vector<LanPeerEntry> out;
+    if (!m_syncPeers) return out;
+
+    std::vector<char> buf(16384, '\0');
+    if (m_syncPeers(buf.data(), buf.size()) != 0) return out;
+
+    std::string raw(buf.data());
+    std::istringstream iss(raw);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.empty()) continue;
+        size_t t1 = line.find('\t');
+        if (t1 == std::string::npos) continue;
+        size_t t2 = line.find('\t', t1 + 1);
+        if (t2 == std::string::npos) continue;
+        size_t t3 = line.find('\t', t2 + 1);
+        if (t3 == std::string::npos) continue;
+
+        LanPeerEntry e;
+        e.deviceName = Utf8ToWide(std::string_view(line).substr(0, t1));
+        e.platform = Utf8ToWide(std::string_view(line).substr(t1 + 1, t2 - t1 - 1));
+        e.title = Utf8ToWide(std::string_view(line).substr(t2 + 1, t3 - t2 - 1));
+        e.url = Utf8ToWide(std::string_view(line).substr(t3 + 1));
+        if (!e.url.empty()) out.push_back(std::move(e));
+    }
+    return out;
 }

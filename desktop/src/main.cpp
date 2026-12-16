@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <wincodec.h>
 
 #include <WebView2.h>
@@ -11,12 +12,18 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "browser_store.h"
 #include "core_bridge.h"
 #include "default_browser.h"
+#include "history_panel.h"
+#include "password_panel.h"
+#include "prompt_card.h"
 #include "resource.h"
 #include "settings_panel.h"
+#include "shield_panel.h"
 #include "spotlight.h"
 #include "start_page.h"
 
@@ -25,6 +32,7 @@ namespace {
 constexpr wchar_t kMainClassName[] = L"NanamiBrowserMainWindow";
 constexpr UINT WM_APP_OPEN_SPOTLIGHT = WM_APP + 1;
 constexpr UINT WM_APP_SPAWN_WINDOW = WM_APP + 2;
+constexpr UINT WM_APP_FILTERS_READY = WM_APP + 3;
 
 constexpr COLORREF kRailBg = RGB(0x14, 0x15, 0x19);
 constexpr COLORREF kRailDivider = RGB(0x23, 0x25, 0x2D);
@@ -40,7 +48,6 @@ constexpr COLORREF kIconSubtle = RGB(0x88, 0x8F, 0xA3);
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
-// Zero-WRL COM callback helper for WebView2 handlers
 template <typename TInterface, typename TArg1, typename TArg2, typename Fn>
 class WebViewCallback final : public TInterface {
 public:
@@ -104,7 +111,10 @@ enum class RailAction {
     Back = 2,
     Forward = 3,
     Reload = 4,
-    Settings = 5
+    Passwords = 5,
+    Shield = 6,
+    HistoryDevices = 7,
+    Settings = 8
 };
 
 struct RailItem {
@@ -140,14 +150,55 @@ void SpawnNewBrowserWindow(const std::wstring& url) {
 }
 
 std::wstring GetProfileDataFolder() {
-    PWSTR localAppData = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData))) {
-        std::wstring path(localAppData);
-        CoTaskMemFree(localAppData);
-        path += L"\\NanamiBrowser\\Profile";
-        return path;
+    return GetAppDataRoot() + L"\\Profile";
+}
+
+std::wstring GetComputerDisplayName() {
+    wchar_t buf[128]{};
+    DWORD len = 128;
+    if (GetComputerNameW(buf, &len) && len > 0) {
+        return std::wstring(buf, len);
     }
-    return L"NanamiBrowserProfile";
+    return L"Windows PC";
+}
+
+int MapWebResourceContext(COREWEBVIEW2_WEB_RESOURCE_CONTEXT ctx) {
+    switch (ctx) {
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT: return 1;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT: return 2;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE: return 3;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET: return 4;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST:
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH: return 5;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA: return 7;
+        default: return 0;
+    }
+}
+
+std::wstring PermissionKindLabel(COREWEBVIEW2_PERMISSION_KIND kind) {
+    switch (kind) {
+        case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE: return L"use your microphone";
+        case COREWEBVIEW2_PERMISSION_KIND_CAMERA: return L"use your camera";
+        case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION: return L"know your location";
+        case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS: return L"show notifications";
+        case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ: return L"read your clipboard";
+        default: return L"access a device permission";
+    }
+}
+
+std::wstring EscapeJsString(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size() + 32);
+    for (wchar_t ch : s) {
+        switch (ch) {
+            case L'\\': out += L"\\\\"; break;
+            case L'\'': out += L"\\'"; break;
+            case L'\n': out += L"\\n"; break;
+            case L'\r': break;
+            default: out.push_back(ch); break;
+        }
+    }
+    return out;
 }
 
 HICON CreateHIconFromWicFrame(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame, UINT size) {
@@ -171,7 +222,7 @@ HICON CreateHIconFromWicFrame(IWICImagingFactory* factory, IWICBitmapFrameDecode
         BITMAPV5HEADER bi{};
         bi.bV5Size = sizeof(bi);
         bi.bV5Width = static_cast<LONG>(size);
-        bi.bV5Height = -static_cast<LONG>(size); // top-down
+        bi.bV5Height = -static_cast<LONG>(size);
         bi.bV5Planes = 1;
         bi.bV5BitCount = 32;
         bi.bV5Compression = BI_BITFIELDS;
@@ -183,19 +234,13 @@ HICON CreateHIconFromWicFrame(IWICImagingFactory* factory, IWICBitmapFrameDecode
         void* bits = nullptr;
         HDC screenDc = GetDC(nullptr);
         HBITMAP hbmColor = CreateDIBSection(
-            screenDc,
-            reinterpret_cast<BITMAPINFO*>(&bi),
-            DIB_RGB_COLORS,
-            &bits,
-            nullptr,
-            0
+            screenDc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0
         );
         ReleaseDC(nullptr, screenDc);
 
         if (hbmColor && bits) {
             UINT stride = size * 4;
-            UINT bufSize = stride * size;
-            if (SUCCEEDED(converter->CopyPixels(nullptr, stride, bufSize, static_cast<BYTE*>(bits)))) {
+            if (SUCCEEDED(converter->CopyPixels(nullptr, stride, stride * size, static_cast<BYTE*>(bits)))) {
                 HBITMAP hbmMask = CreateBitmap(static_cast<int>(size), static_cast<int>(size), 1, 1, nullptr);
                 if (hbmMask) {
                     ICONINFO ii{};
@@ -226,7 +271,9 @@ public:
         if (m_defaultBigIcon) DestroyIcon(m_defaultBigIcon);
         if (m_defaultSmallIcon) DestroyIcon(m_defaultSmallIcon);
         if (m_wicFactory) m_wicFactory->Release();
+        if (m_webview18) m_webview18->Release();
         if (m_webview15) m_webview15->Release();
+        if (m_webview2) m_webview2->Release();
         if (m_webview) m_webview->Release();
         if (m_controller) {
             m_controller->Close();
@@ -236,6 +283,13 @@ public:
     }
 
     bool Create() {
+        m_uaPresetIndex = LoadUserAgentPresetIndex();
+        m_lanSyncEnabled = LoadLanSyncEnabled();
+        LoadPausedDomainsIntoCore(m_core);
+
+        m_core.SyncSetEnabled(m_lanSyncEnabled);
+        m_core.SyncStart(GetComputerDisplayName(), L"Windows");
+
         m_defaultBigIcon = static_cast<HICON>(LoadImageW(
             m_hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR
         ));
@@ -279,9 +333,7 @@ public:
             [this](const std::wstring& rawInput, bool openInNewWindow) {
                 HandleSpotlightSubmit(rawInput, openInNewWindow);
             },
-            [this]() {
-                FocusWebView();
-            }
+            [this]() { FocusWebView(); }
         );
         m_spotlight->Create(m_hInstance, m_hwnd);
 
@@ -289,18 +341,69 @@ public:
             [this](SettingsItemId item) {
                 if (item == SettingsItemId::SetDefaultBrowser) {
                     OpenDefaultAppsSettings(m_hwnd);
+                } else if (item == SettingsItemId::CycleUserAgent) {
+                    CycleUserAgentPreset();
                 } else if (item == SettingsItemId::NewWindow) {
                     SpawnNewBrowserWindow(L"");
                 }
             },
-            [this]() {
-                FocusWebView();
-            }
+            [this]() { FocusWebView(); }
         );
         m_settings->Create(m_hInstance, m_hwnd);
 
+        m_shield = std::make_unique<ShieldPanel>(
+            [this]() { ToggleShieldForCurrentSite(); },
+            [this]() { StartFilterListUpdate(); },
+            [this]() { FocusWebView(); }
+        );
+        m_shield->Create(m_hInstance, m_hwnd);
+
+        m_history = std::make_unique<HistoryPanel>(
+            [this](const std::wstring& url, bool newWin) {
+                if (newWin) SpawnNewBrowserWindow(url);
+                else NavigateTo(url);
+            },
+            []() { ClearHistoryEntries(); },
+            [this](bool enabled) {
+                m_lanSyncEnabled = enabled;
+                SaveLanSyncEnabled(enabled);
+                m_core.SyncSetEnabled(enabled);
+                if (enabled && !m_isStartPage && !m_currentUrl.empty()) {
+                    m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
+                }
+            },
+            [this]() { FocusWebView(); }
+        );
+        m_history->Create(m_hInstance, m_hwnd);
+
+        m_passwords = std::make_unique<PasswordPanel>(
+            [this](const SavedCredential& cred, bool copyOnly) {
+                HandleCredentialAction(cred, copyOnly);
+            },
+            [this]() { PromptImportPasswordsCsv(); },
+            [this]() { FocusWebView(); }
+        );
+        m_passwords->Create(m_hInstance, m_hwnd);
+
+        m_prompt = std::make_unique<PromptCard>();
+        m_prompt->Create(m_hInstance, m_hwnd);
+
         ShowWindow(m_hwnd, SW_SHOW);
         UpdateWindow(m_hwnd);
+
+        // Load cached official filter lists in the background (and auto-fetch once if empty)
+        HWND targetHwnd = m_hwnd;
+        const CoreBridge* corePtr = &m_core;
+        std::thread([targetHwnd, corePtr]() {
+            if (HasCachedFilterFiles()) {
+                LoadCachedFiltersIntoCore(*corePtr);
+            } else {
+                DownloadAndReloadOfficialFilters(*corePtr);
+            }
+            if (IsWindow(targetHwnd)) {
+                PostMessageW(targetHwnd, WM_APP_FILTERS_READY, 0, 0);
+            }
+        }).detach();
 
         InitWebView2();
         return true;
@@ -309,6 +412,84 @@ public:
 private:
     int Scale(int px) const { return MulDiv(px, static_cast<int>(m_dpi), 96); }
     int RailWidth() const { return m_hideRail ? 0 : Scale(42); }
+
+    void HideAllOverlays() {
+        if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Hide();
+        if (m_settings && m_settings->IsVisible()) m_settings->Hide();
+        if (m_shield && m_shield->IsVisible()) m_shield->Hide();
+        if (m_history && m_history->IsVisible()) m_history->Hide();
+        if (m_passwords && m_passwords->IsVisible()) m_passwords->Hide();
+    }
+
+    void CopyTextToClipboard(const std::wstring& text) {
+        if (!OpenClipboard(m_hwnd)) return;
+        EmptyClipboard();
+        size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (hMem) {
+            void* ptr = GlobalLock(hMem);
+            if (ptr) {
+                memcpy(ptr, text.c_str(), bytes);
+                GlobalUnlock(hMem);
+                SetClipboardData(CF_UNICODETEXT, hMem);
+            }
+        }
+        CloseClipboard();
+    }
+
+    void HandleCredentialAction(const SavedCredential& cred, bool copyOnly) {
+        if (copyOnly || !m_webview || m_isStartPage) {
+            CopyTextToClipboard(cred.password);
+            if (m_prompt) {
+                m_prompt->Show(
+                    RailWidth(),
+                    L"Password copied",
+                    L"Copied password for " + cred.siteName + L" to clipboard.",
+                    L"OK",
+                    L"",
+                    [this](bool) { FocusWebView(); }
+                );
+            }
+            return;
+        }
+
+        std::wstring script = L"(() => {"
+            L"const u = '" + EscapeJsString(cred.username) + L"';"
+            L"const p = '" + EscapeJsString(cred.password) + L"';"
+            L"const setVal = (el, val) => { if (!el) return; const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); if (d && d.set) d.set.call(el, val); else el.value = val; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); };"
+            L"const pw = document.querySelector('input[type=\"password\"]');"
+            L"const user = document.querySelector('input[type=\"email\"], input[autocomplete=\"username\"], input[name*=\"user\" i], input[name*=\"email\" i], input[type=\"text\"]');"
+            L"setVal(user, u); setVal(pw, p);"
+            L"})();";
+        m_webview->ExecuteScript(script.c_str(), nullptr);
+        FocusWebView();
+    }
+
+    void PromptImportPasswordsCsv() {
+        wchar_t fileBuf[MAX_PATH]{};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = m_hwnd;
+        ofn.lpstrFilter = L"CSV Files (*.csv)\0*.csv\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = fileBuf;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        ofn.lpstrTitle = L"Import Passwords CSV (Samsung Internet / Chrome / Edge)";
+
+        if (GetOpenFileNameW(&ofn)) {
+            int imported = ImportCredentialsFromCsv(fileBuf);
+            if (m_prompt) {
+                m_prompt->Show(
+                    RailWidth(),
+                    L"Passwords imported",
+                    L"Saved " + std::to_wstring(imported) + L" login(s) to your Windows DPAPI encrypted vault.",
+                    L"OK",
+                    L"",
+                    [this](bool) { FocusWebView(); }
+                );
+            }
+        }
+    }
 
     void FreePaintResources() {
         if (m_railBufferBmp) { DeleteObject(m_railBufferBmp); m_railBufferBmp = nullptr; }
@@ -369,19 +550,99 @@ private:
 
     void UpdateTooltip(RailAction action) {
         if (!m_tooltip) return;
-        const wchar_t* tip = L"";
-        for (const auto& item : m_railItems) {
-            if (item.action == action) {
-                tip = item.tooltip;
-                break;
+        std::wstring tip;
+        if (action == RailAction::Shield) {
+            std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+            if (!host.empty() && m_core.AdblockIsSitePaused(host)) {
+                tip = L"Ad Blocking: Paused on " + host;
+            } else {
+                tip = L"Ad Blocking (" + std::to_wstring(m_blockedOnPage) + L" blocked)";
+            }
+        } else {
+            for (const auto& item : m_railItems) {
+                if (item.action == action) {
+                    tip = item.tooltip;
+                    break;
+                }
             }
         }
         TOOLINFOW ti{};
         ti.cbSize = sizeof(ti);
         ti.hwnd = m_hwnd;
         ti.uId = 1;
-        ti.lpszText = const_cast<LPWSTR>(tip);
+        ti.lpszText = const_cast<LPWSTR>(tip.c_str());
         SendMessageW(m_tooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+    }
+
+    void ApplyUserAgentToWebView() {
+        if (!m_webview) return;
+        ICoreWebView2Settings* settings = nullptr;
+        if (SUCCEEDED(m_webview->get_Settings(&settings)) && settings) {
+            ICoreWebView2Settings2* settings2 = nullptr;
+            if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings2))) && settings2) {
+                const auto& preset = GetUserAgentPreset(m_uaPresetIndex);
+                settings2->put_UserAgent(preset.uaString);
+                settings2->Release();
+            }
+            settings->Release();
+        }
+    }
+
+    void CycleUserAgentPreset() {
+        m_uaPresetIndex = (m_uaPresetIndex + 1) % GetUserAgentPresetCount();
+        SaveUserAgentPresetIndex(m_uaPresetIndex);
+        ApplyUserAgentToWebView();
+        if (m_settings) {
+            m_settings->UpdateActiveBrowser(GetUserAgentPreset(m_uaPresetIndex).name);
+        }
+        if (!m_isStartPage && m_webview) {
+            m_webview->Reload();
+        }
+    }
+
+    void ToggleShieldForCurrentSite() {
+        if (m_isStartPage || m_currentUrl.empty()) return;
+        std::wstring host = m_core.FormatHost(m_currentUrl);
+        if (host.empty()) return;
+        bool nowPaused = !m_core.AdblockIsSitePaused(host);
+        m_core.AdblockSetSitePaused(host, nowPaused);
+        SavePausedDomainToggle(host, nowPaused);
+        if (m_shield) {
+            m_shield->UpdateState(host, nowPaused, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+        }
+        InvalidateRailOnly();
+        if (m_webview) m_webview->Reload();
+    }
+
+    void StartFilterListUpdate() {
+        if (m_updatingFilters) return;
+        m_updatingFilters = true;
+        std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+        if (m_shield) {
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_blockedOnPage, m_core.AdblockRuleCount(), true);
+        }
+
+        HWND targetHwnd = m_hwnd;
+        const CoreBridge* corePtr = &m_core;
+        std::thread([targetHwnd, corePtr]() {
+            DownloadAndReloadOfficialFilters(*corePtr);
+            if (IsWindow(targetHwnd)) {
+                PostMessageW(targetHwnd, WM_APP_FILTERS_READY, 0, 0);
+            }
+        }).detach();
+    }
+
+    void InjectCosmeticCss() {
+        if (!m_webview || m_isStartPage || m_currentUrl.empty()) return;
+        std::wstring css = m_core.AdblockGetCosmeticCss(m_currentUrl);
+        if (css.empty()) return;
+
+        std::wstring script = L"(() => {"
+            L"let s = document.getElementById('nanami-shield-css');"
+            L"if (!s) { s = document.createElement('style'); s.id = 'nanami-shield-css'; (document.head || document.documentElement).appendChild(s); }"
+            L"s.textContent = '" + EscapeJsString(css) + L"';"
+            L"})();";
+        m_webview->ExecuteScript(script.c_str(), nullptr);
     }
 
     void InitWebView2() {
@@ -451,10 +712,12 @@ private:
             settings->put_AreDevToolsEnabled(TRUE);
             settings->put_IsStatusBarEnabled(TRUE);
             settings->put_IsZoomControlEnabled(TRUE);
+            // Intercept JS alerts / confirms / beforeunload leave-page prompts in our lower-left card
+            settings->put_AreDefaultScriptDialogsEnabled(FALSE);
             settings->Release();
         }
+        ApplyUserAgentToWebView();
 
-        // Solid black default background matching blank homepage (zero white flash)
         ICoreWebView2Controller2* ctrl2 = nullptr;
         if (SUCCEEDED(m_controller->QueryInterface(IID_PPV_ARGS(&ctrl2))) && ctrl2) {
             COREWEBVIEW2_COLOR bg{ 255, 0x00, 0x00, 0x00 };
@@ -464,13 +727,225 @@ private:
 
         EventRegistrationToken token{};
 
-        // NOTE: Never call ResizeWebView() on navigation events to avoid WebView2 GPU resize stutter!
+        // 1. Native Rust Ad & Tracker Blocking on every subresource
+        m_webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        auto* resReq = MakeCallback<
+            ICoreWebView2WebResourceRequestedEventHandler,
+            ICoreWebView2*,
+            ICoreWebView2WebResourceRequestedEventArgs*
+        >([this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT ctx{};
+            args->get_ResourceContext(&ctx);
+            int rt = MapWebResourceContext(ctx);
+            if (rt == 1) return S_OK; // Never block top-level user navigations
+
+            ICoreWebView2WebResourceRequest* req = nullptr;
+            if (SUCCEEDED(args->get_Request(&req)) && req) {
+                LPWSTR uri = nullptr;
+                if (SUCCEEDED(req->get_Uri(&uri)) && uri) {
+                    if (m_core.AdblockShouldBlock(uri, m_currentUrl, rt)) {
+                        ICoreWebView2WebResourceResponse* emptyResp = nullptr;
+                        if (m_env && SUCCEEDED(m_env->CreateWebResourceResponse(
+                                nullptr, 200, L"OK", L"Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", &emptyResp)) && emptyResp) {
+                            args->put_Response(emptyResp);
+                            emptyResp->Release();
+                        }
+                        ++m_blockedOnPage;
+                        if (m_shield && m_shield->IsVisible()) {
+                            std::wstring host = m_core.FormatHost(m_currentUrl);
+                            m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                        }
+                    }
+                    CoTaskMemFree(uri);
+                }
+                req->Release();
+            }
+            return S_OK;
+        });
+        m_webview->add_WebResourceRequested(resReq, &token);
+        resReq->Release();
+
+        // 2. Cosmetic CSS hiding on DOMContentLoaded
+        if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview2))) && m_webview2) {
+            auto* domLoaded = MakeCallback<
+                ICoreWebView2DOMContentLoadedEventHandler,
+                ICoreWebView2*,
+                ICoreWebView2DOMContentLoadedEventArgs*
+            >([this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs*) -> HRESULT {
+                InjectCosmeticCss();
+                return S_OK;
+            });
+            m_webview2->add_DOMContentLoaded(domLoaded, &token);
+            domLoaded->Release();
+        }
+
+        // 3. Lower-Left Prompt Card for External App URI launches (discord://, steam://, mailto:, etc.)
+        if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview18))) && m_webview18) {
+            auto* extUri = MakeCallback<
+                ICoreWebView2LaunchingExternalUriSchemeEventHandler,
+                ICoreWebView2*,
+                ICoreWebView2LaunchingExternalUriSchemeEventArgs*
+            >([this](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) -> HRESULT {
+                LPWSTR uriPtr = nullptr;
+                if (SUCCEEDED(args->get_Uri(&uriPtr)) && uriPtr) {
+                    std::wstring extTarget(uriPtr);
+                    CoTaskMemFree(uriPtr);
+                    if (!extTarget.empty()) {
+                        args->put_Cancel(TRUE);
+                        std::wstring scheme = extTarget.substr(0, extTarget.find(L':'));
+                        std::wstring title = L"Open external app?";
+                        std::wstring body = L"This site wants to open \"" + scheme + L"\": " + extTarget;
+                        if (m_prompt) {
+                            m_prompt->Show(
+                                RailWidth(),
+                                title,
+                                body,
+                                L"Open App",
+                                L"Cancel",
+                                [this, extTarget](bool accepted) {
+                                    if (accepted) {
+                                        ShellExecuteW(m_hwnd, L"open", extTarget.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                    }
+                                    FocusWebView();
+                                }
+                            );
+                        }
+                    }
+                }
+                return S_OK;
+            });
+            m_webview18->add_LaunchingExternalUriScheme(extUri, &token);
+            extUri->Release();
+        }
+
+        // 4. Lower-Left Prompt Card for Leave Site (unfinished upload / beforeunload), Confirm, Alert
+        auto* scriptDlg = MakeCallback<
+            ICoreWebView2ScriptDialogOpeningEventHandler,
+            ICoreWebView2*,
+            ICoreWebView2ScriptDialogOpeningEventArgs*
+        >([this](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs* args) -> HRESULT {
+            COREWEBVIEW2_SCRIPT_DIALOG_KIND kind{};
+            args->get_Kind(&kind);
+            LPWSTR msgPtr = nullptr;
+            std::wstring msg;
+            if (SUCCEEDED(args->get_Message(&msgPtr)) && msgPtr) {
+                msg = msgPtr;
+                CoTaskMemFree(msgPtr);
+            }
+
+            ICoreWebView2Deferral* deferral = nullptr;
+            if (FAILED(args->GetDeferral(&deferral)) || !deferral) {
+                return S_OK;
+            }
+            args->AddRef();
+
+            std::wstring title = L"Page prompt";
+            std::wstring body = msg;
+            std::wstring pri = L"OK";
+            std::wstring sec = L"Cancel";
+
+            if (kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD) {
+                title = L"Leave this page?";
+                body = msg.empty() ? L"Changes or uploads you made may not be saved." : msg;
+                pri = L"Leave";
+                sec = L"Stay";
+            } else if (kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT) {
+                title = L"Site message";
+                pri = L"OK";
+                sec = L"";
+            } else if (kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM) {
+                title = L"Confirm action";
+                pri = L"OK";
+                sec = L"Cancel";
+            }
+
+            if (m_prompt) {
+                m_prompt->Show(
+                    RailWidth(),
+                    title,
+                    body,
+                    pri,
+                    sec,
+                    [this, args, deferral](bool accepted) {
+                        if (accepted) args->Accept();
+                        deferral->Complete();
+                        deferral->Release();
+                        args->Release();
+                        FocusWebView();
+                    }
+                );
+            } else {
+                deferral->Complete();
+                deferral->Release();
+                args->Release();
+            }
+            return S_OK;
+        });
+        m_webview->add_ScriptDialogOpening(scriptDlg, &token);
+        scriptDlg->Release();
+
+        // 5. Lower-Left Prompt Card for Site Permissions (Camera, Mic, Notifications, Location, Clipboard)
+        auto* permReq = MakeCallback<
+            ICoreWebView2PermissionRequestedEventHandler,
+            ICoreWebView2*,
+            ICoreWebView2PermissionRequestedEventArgs*
+        >([this](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
+            COREWEBVIEW2_PERMISSION_KIND kind{};
+            args->get_PermissionKind(&kind);
+            LPWSTR uriPtr = nullptr;
+            std::wstring host = L"This site";
+            if (SUCCEEDED(args->get_Uri(&uriPtr)) && uriPtr) {
+                host = m_core.FormatHost(uriPtr);
+                CoTaskMemFree(uriPtr);
+            }
+
+            ICoreWebView2Deferral* deferral = nullptr;
+            if (FAILED(args->GetDeferral(&deferral)) || !deferral) {
+                return S_OK;
+            }
+            args->AddRef();
+
+            if (m_prompt) {
+                m_prompt->Show(
+                    RailWidth(),
+                    L"Site permission",
+                    host + L" wants to " + PermissionKindLabel(kind) + L".",
+                    L"Allow",
+                    L"Block",
+                    [this, args, deferral](bool accepted) {
+                        args->put_State(accepted ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        deferral->Complete();
+                        deferral->Release();
+                        args->Release();
+                        FocusWebView();
+                    }
+                );
+            } else {
+                deferral->Complete();
+                deferral->Release();
+                args->Release();
+            }
+            return S_OK;
+        });
+        m_webview->add_PermissionRequested(permReq, &token);
+        permReq->Release();
+
         auto* navStart = MakeCallback<
             ICoreWebView2NavigationStartingEventHandler,
             ICoreWebView2*,
             ICoreWebView2NavigationStartingEventArgs*
-        >([this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) -> HRESULT {
+        >([this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
             m_isLoading = true;
+            m_blockedOnPage = 0;
+            LPWSTR uri = nullptr;
+            if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
+                std::wstring u(uri);
+                CoTaskMemFree(uri);
+                if (u != L"about:blank" && u.rfind(L"data:", 0) != 0) {
+                    m_currentUrl = u;
+                    m_isStartPage = false;
+                }
+            }
             InvalidateRailOnly();
             return S_OK;
         });
@@ -485,6 +960,11 @@ private:
             m_isLoading = false;
             SyncNavigationState();
             RefreshWindowFavicon();
+            InjectCosmeticCss();
+            if (!m_isStartPage && !m_currentUrl.empty()) {
+                RecordHistoryVisit(m_currentTitle, m_currentUrl);
+                m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
+            }
             InvalidateRailOnly();
             return S_OK;
         });
@@ -521,12 +1001,15 @@ private:
             IUnknown*
         >([this](ICoreWebView2*, IUnknown*) -> HRESULT {
             UpdateWindowTitle();
+            if (!m_isStartPage && !m_currentUrl.empty()) {
+                RecordHistoryVisit(m_currentTitle, m_currentUrl);
+                m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
+            }
             return S_OK;
         });
         m_webview->add_DocumentTitleChanged(titleChanged, &token);
         titleChanged->Release();
 
-        // Dynamically sync Windows taskbar & titlebar icon with the current site's favicon
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview15))) && m_webview15) {
             auto* favChanged = MakeCallback<
                 ICoreWebView2FaviconChangedEventHandler,
@@ -574,13 +1057,17 @@ private:
             args->get_VirtualKey(&vk);
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
-            if (ctrl && (vk == 'L' || vk == 'K')) {
+            if (ctrl && !alt && !shift && (vk == 'L' || vk == 'K' || vk == VK_SPACE)) {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_APP_OPEN_SPOTLIGHT, 0, 0);
             } else if (ctrl && vk == 'N') {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_APP_SPAWN_WINDOW, 0, 0);
+            } else if (ctrl && vk == 'H') {
+                args->put_Handled(TRUE);
+                TriggerRailAction(RailAction::HistoryDevices);
             } else if (ctrl && vk == 'W') {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
@@ -669,6 +1156,8 @@ private:
 
     void NavigateToStartPage() {
         m_currentUrl.clear();
+        m_currentTitle.clear();
+        m_blockedOnPage = 0;
         m_isStartPage = true;
         RestoreDefaultWindowIcon();
         if (m_webview) {
@@ -681,6 +1170,7 @@ private:
     void NavigateTo(const std::wstring& url) {
         if (!m_webview || url.empty()) return;
         m_isStartPage = false;
+        m_blockedOnPage = 0;
         m_webview->Navigate(url.c_str());
     }
 
@@ -734,6 +1224,7 @@ private:
     void UpdateWindowTitle() {
         if (!m_webview) return;
         if (m_isStartPage) {
+            m_currentTitle.clear();
             SetWindowTextW(m_hwnd, L"Nanami Browser");
             return;
         }
@@ -742,10 +1233,12 @@ private:
             std::wstring t(title);
             CoTaskMemFree(title);
             if (!t.empty()) {
+                m_currentTitle = t;
                 SetWindowTextW(m_hwnd, (t + L" - Nanami Browser").c_str());
                 return;
             }
         }
+        m_currentTitle = m_core.FormatHost(m_currentUrl);
         SetWindowTextW(m_hwnd, L"Nanami Browser");
     }
 
@@ -775,6 +1268,7 @@ private:
     }
 
     void OpenSpotlight() {
+        HideAllOverlays();
         if (m_spotlight) {
             m_spotlight->Show(m_isStartPage ? L"" : m_currentUrl);
         }
@@ -825,7 +1319,6 @@ private:
         int btnSize = railW - padX * 2;
         int y = Scale(8);
 
-        // Top Nami globe icon
         m_railItems.push_back({
             RailAction::Brand,
             L"",
@@ -835,22 +1328,47 @@ private:
         y += btnSize + Scale(10);
 
         int gap = Scale(4);
-        auto pushItem = [&](RailAction action, const wchar_t* glyph, const wchar_t* tip) {
+        auto pushTop = [&](RailAction action, const wchar_t* glyph, const wchar_t* tip) {
             m_railItems.push_back({ action, glyph, tip, { padX, y, padX + btnSize, y + btnSize } });
             y += btnSize + gap;
         };
 
-        pushItem(RailAction::Address, L"\uE774", L"Address (Ctrl+L)");
-        pushItem(RailAction::Back, L"\uE72B", L"Back (Alt+Left)");
-        pushItem(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
-        pushItem(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
+        pushTop(RailAction::Address, L"\uE774", L"Address (Ctrl+L or Ctrl+Space)");
+        pushTop(RailAction::Back, L"\uE72B", L"Back (Alt+Left)");
+        pushTop(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
+        pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
 
-        int bottomY = (std::max)(y + Scale(8), height - btnSize - Scale(8));
+        // Bottom 4 icons: Passwords -> Ad Blocking -> History & Devices -> Settings
+        int bottomCount = 4;
+        int bottomTotalH = bottomCount * btnSize + (bottomCount - 1) * gap;
+        int bottomStart = (std::max)(y + Scale(8), height - bottomTotalH - Scale(8));
+
+        m_railItems.push_back({
+            RailAction::Passwords,
+            L"\uE8D7",
+            L"Password Manager",
+            { padX, bottomStart, padX + btnSize, bottomStart + btnSize }
+        });
+        int shieldY = bottomStart + btnSize + gap;
+        m_railItems.push_back({
+            RailAction::Shield,
+            L"\uEA18",
+            L"Ad Blocking",
+            { padX, shieldY, padX + btnSize, shieldY + btnSize }
+        });
+        int histY = shieldY + btnSize + gap;
+        m_railItems.push_back({
+            RailAction::HistoryDevices,
+            L"\uE81C",
+            L"History & Devices (Ctrl+H)",
+            { padX, histY, padX + btnSize, histY + btnSize }
+        });
+        int setY = histY + btnSize + gap;
         m_railItems.push_back({
             RailAction::Settings,
             L"\uE713",
             L"Settings",
-            { padX, bottomY, padX + btnSize, bottomY + btnSize }
+            { padX, setY, padX + btnSize, setY + btnSize }
         });
     }
 
@@ -866,10 +1384,10 @@ private:
     void TriggerRailAction(RailAction action) {
         switch (action) {
             case RailAction::Brand:
+                HideAllOverlays();
                 NavigateToStartPage();
                 break;
             case RailAction::Address:
-                if (m_settings && m_settings->IsVisible()) m_settings->Hide();
                 OpenSpotlight();
                 break;
             case RailAction::Back:
@@ -881,10 +1399,41 @@ private:
             case RailAction::Reload:
                 ReloadOrStop();
                 break;
-            case RailAction::Settings:
-                if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Hide();
-                if (m_settings) m_settings->Show(RailWidth());
+            case RailAction::Passwords: {
+                bool wasVisible = m_passwords && m_passwords->IsVisible();
+                HideAllOverlays();
+                if (!wasVisible && m_passwords) {
+                    std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+                    m_passwords->Show(RailWidth(), host, LoadSavedCredentials());
+                }
                 break;
+            }
+            case RailAction::Shield: {
+                bool wasVisible = m_shield && m_shield->IsVisible();
+                HideAllOverlays();
+                if (!wasVisible && m_shield) {
+                    std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+                    bool paused = !host.empty() && m_core.AdblockIsSitePaused(host);
+                    m_shield->Show(RailWidth(), host, paused, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                }
+                break;
+            }
+            case RailAction::HistoryDevices: {
+                bool wasVisible = m_history && m_history->IsVisible();
+                HideAllOverlays();
+                if (!wasVisible && m_history) {
+                    m_history->Show(RailWidth(), LoadHistoryEntries(60), m_core.SyncGetPeers(), m_lanSyncEnabled);
+                }
+                break;
+            }
+            case RailAction::Settings: {
+                bool wasVisible = m_settings && m_settings->IsVisible();
+                HideAllOverlays();
+                if (!wasVisible && m_settings) {
+                    m_settings->Show(RailWidth(), GetUserAgentPreset(m_uaPresetIndex).name);
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -926,6 +1475,9 @@ private:
             HGDIOBJ oldPen = SelectObject(mem, GetStockObject(NULL_PEN));
             HGDIOBJ oldFont = SelectObject(mem, m_iconFont);
 
+            std::wstring currentHost = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+            bool shieldPaused = !currentHost.empty() && m_core.AdblockIsSitePaused(currentHost);
+
             int corner = Scale(7);
             for (const auto& item : m_railItems) {
                 bool hovered = (item.action == m_hoveredAction);
@@ -964,7 +1516,9 @@ private:
                     fg = kIconMuted;
                 } else if (isAddress || (item.action == RailAction::Reload && m_isLoading)) {
                     fg = kAccentFg;
-                } else if (item.action == RailAction::Settings && !hovered) {
+                } else if (item.action == RailAction::Shield) {
+                    fg = shieldPaused ? kIconMuted : kAccentFg;
+                } else if ((item.action == RailAction::Settings || item.action == RailAction::HistoryDevices || item.action == RailAction::Passwords) && !hovered) {
                     fg = kIconSubtle;
                 }
 
@@ -979,7 +1533,6 @@ private:
             BitBlt(hdc, 0, 0, stripW, h, mem, 0, 0, SRCCOPY);
         }
 
-        // Only fill WebView area before WebView2 finishes attaching
         if (!m_controller) {
             RECT webRc{ railW > 0 ? railW + 1 : 0, 0, w, h };
             FillRect(hdc, &webRc, m_blackBrush);
@@ -996,9 +1549,7 @@ private:
             self = reinterpret_cast<BrowserWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
 
-        if (self) {
-            return self->HandleMessage(hwnd, msg, wParam, lParam);
-        }
+        if (self) return self->HandleMessage(hwnd, msg, wParam, lParam);
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
@@ -1008,12 +1559,20 @@ private:
                 ResizeWebView();
                 if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Reposition();
                 if (m_settings && m_settings->IsVisible()) m_settings->Reposition(RailWidth());
+                if (m_shield && m_shield->IsVisible()) m_shield->Reposition(RailWidth());
+                if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
+                if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
+                if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 InvalidateRailOnly();
                 return 0;
 
             case WM_MOVE:
                 if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Reposition();
                 if (m_settings && m_settings->IsVisible()) m_settings->Reposition(RailWidth());
+                if (m_shield && m_shield->IsVisible()) m_shield->Reposition(RailWidth());
+                if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
+                if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
+                if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 return 0;
 
             case WM_DPICHANGED: {
@@ -1070,12 +1629,17 @@ private:
             case WM_KEYDOWN: {
                 bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-                if (ctrl && (wParam == 'L' || wParam == 'K')) {
+                bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (ctrl && !alt && !shift && (wParam == 'L' || wParam == 'K' || wParam == VK_SPACE)) {
                     OpenSpotlight();
                     return 0;
                 }
                 if (ctrl && wParam == 'N') {
                     SpawnNewBrowserWindow(L"");
+                    return 0;
+                }
+                if (ctrl && wParam == 'H') {
+                    TriggerRailAction(RailAction::HistoryDevices);
                     return 0;
                 }
                 if (ctrl && wParam == 'W') {
@@ -1109,6 +1673,15 @@ private:
                 SpawnNewBrowserWindow(L"");
                 return 0;
 
+            case WM_APP_FILTERS_READY: {
+                m_updatingFilters = false;
+                if (m_shield && m_shield->IsVisible()) {
+                    std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+                    m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_blockedOnPage, m_core.AdblockRuleCount(), false);
+                }
+                return 0;
+            }
+
             case WM_ERASEBKGND:
                 return 1;
 
@@ -1121,6 +1694,7 @@ private:
             }
 
             case WM_DESTROY:
+                if (m_prompt) m_prompt->DismissCancel();
                 PostQuitMessage(0);
                 return 0;
         }
@@ -1133,7 +1707,6 @@ private:
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
 
-    // Cached pure-GDI resources (zero per-frame heap allocations)
     HDC m_railBufferDc = nullptr;
     HBITMAP m_railBufferBmp = nullptr;
     int m_bufW = 0;
@@ -1145,6 +1718,7 @@ private:
     HICON m_dynamicBigIcon = nullptr;
     HICON m_dynamicSmallIcon = nullptr;
     IWICImagingFactory* m_wicFactory = nullptr;
+
     HBRUSH m_railBgBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
     HBRUSH m_hoverBrush = nullptr;
@@ -1155,14 +1729,25 @@ private:
     CoreBridge m_core;
     std::unique_ptr<SpotlightWindow> m_spotlight;
     std::unique_ptr<SettingsPanel> m_settings;
+    std::unique_ptr<ShieldPanel> m_shield;
+    std::unique_ptr<HistoryPanel> m_history;
+    std::unique_ptr<PasswordPanel> m_passwords;
+    std::unique_ptr<PromptCard> m_prompt;
 
     ICoreWebView2Environment* m_env = nullptr;
     ICoreWebView2Controller* m_controller = nullptr;
     ICoreWebView2* m_webview = nullptr;
+    ICoreWebView2_2* m_webview2 = nullptr;
     ICoreWebView2_15* m_webview15 = nullptr;
+    ICoreWebView2_18* m_webview18 = nullptr;
 
     std::wstring m_initialUrl;
     std::wstring m_currentUrl;
+    std::wstring m_currentTitle;
+    int m_uaPresetIndex = 0;
+    int m_blockedOnPage = 0;
+    bool m_lanSyncEnabled = true;
+    bool m_updatingFilters = false;
     bool m_isStartPage = true;
     bool m_isLoading = false;
     bool m_canGoBack = false;

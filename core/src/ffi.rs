@@ -1,6 +1,7 @@
 use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
 
+use crate::adblock::{global_engine, ResourceType};
 use crate::{format_display_host, resolve_input, CORE_VERSION};
 
 fn write_c_string(src: &str, dst: *mut c_char, cap: usize) -> c_int {
@@ -73,4 +74,171 @@ pub unsafe extern "C" fn nanami_format_host(
 #[no_mangle]
 pub unsafe extern "C" fn nanami_core_version(out_ver: *mut c_char, ver_cap: usize) -> c_int {
     write_c_string(CORE_VERSION, out_ver, ver_cap)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_adblock_load_text(
+    text: *const c_char,
+    clear_existing: c_int,
+) -> c_int {
+    let raw = if text.is_null() {
+        ""
+    } else {
+        match CStr::from_ptr(text).to_str() {
+            Ok(s) => s,
+            Err(_) => return -2,
+        }
+    };
+    if let Ok(mut engine) = global_engine().write() {
+        if clear_existing != 0 {
+            engine.clear_rules();
+        }
+        if !raw.is_empty() {
+            engine.load_filter_list(raw);
+        }
+        return engine.rule_count() as c_int;
+    }
+    -1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_adblock_should_block(
+    request_url: *const c_char,
+    page_url: *const c_char,
+    resource_type: c_int,
+) -> c_int {
+    if request_url.is_null() {
+        return 0;
+    }
+    let Ok(req) = CStr::from_ptr(request_url).to_str() else {
+        return 0;
+    };
+    let page = if page_url.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(page_url).to_str().unwrap_or("")
+    };
+    if let Ok(engine) = global_engine().read() {
+        return if engine.should_block(req, page, ResourceType::from_i32(resource_type)) {
+            1
+        } else {
+            0
+        };
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_adblock_set_site_paused(
+    host: *const c_char,
+    paused: c_int,
+) -> c_int {
+    if host.is_null() {
+        return -1;
+    }
+    let Ok(h) = CStr::from_ptr(host).to_str() else {
+        return -2;
+    };
+    if let Ok(mut engine) = global_engine().write() {
+        engine.set_site_paused(h, paused != 0);
+        return 0;
+    }
+    -1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_adblock_is_site_paused(host: *const c_char) -> c_int {
+    if host.is_null() {
+        return 0;
+    }
+    let Ok(h) = CStr::from_ptr(host).to_str() else {
+        return 0;
+    };
+    if let Ok(engine) = global_engine().read() {
+        return if engine.is_site_paused(h) { 1 } else { 0 };
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_adblock_get_cosmetic_css(
+    page_url: *const c_char,
+    out_css: *mut c_char,
+    css_cap: usize,
+) -> c_int {
+    if out_css.is_null() || css_cap == 0 {
+        return -1;
+    }
+    let page = if page_url.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(page_url).to_str().unwrap_or("")
+    };
+    if let Ok(engine) = global_engine().read() {
+        let css = engine.cosmetic_css_for_page(page);
+        if write_c_string(&css, out_css, css_cap) == 0 {
+            return css.len().min(css_cap - 1) as c_int;
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_adblock_rule_count() -> c_int {
+    if let Ok(engine) = global_engine().read() {
+        return engine.rule_count() as c_int;
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_sync_start(
+    device_name: *const c_char,
+    platform: *const c_char,
+) {
+    let name = if device_name.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(device_name).to_str().unwrap_or("")
+    };
+    let plat = if platform.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(platform).to_str().unwrap_or("")
+    };
+    crate::sync::start_lan_sync(name, plat);
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_sync_set_enabled(enabled: c_int) {
+    crate::sync::set_enabled(enabled != 0);
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_sync_is_enabled() -> c_int {
+    if crate::sync::is_enabled() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_sync_announce(url: *const c_char, title: *const c_char) {
+    let u = if url.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(url).to_str().unwrap_or("")
+    };
+    let t = if title.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(title).to_str().unwrap_or("")
+    };
+    crate::sync::announce_page(u, t);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_sync_get_peers_tsv(out_buf: *mut c_char, cap: usize) -> c_int {
+    if out_buf.is_null() || cap == 0 {
+        return -1;
+    }
+    let tsv = crate::sync::format_peers_tsv();
+    write_c_string(&tsv, out_buf, cap)
 }

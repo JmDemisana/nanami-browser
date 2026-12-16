@@ -1,7 +1,8 @@
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::{jobjectArray, jstring};
+use jni::sys::{jboolean, jint, jobjectArray, jstring};
 use jni::JNIEnv;
 
+use crate::adblock::{global_engine, ResourceType};
 use crate::{format_display_host, resolve_input, CORE_VERSION};
 
 #[no_mangle]
@@ -53,6 +54,135 @@ pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_coreVersionNat
     _class: JClass,
 ) -> jstring {
     env.new_string(CORE_VERSION)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_adblockShouldBlockNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_url: JString,
+    page_url: JString,
+    resource_type: jint,
+) -> jboolean {
+    let req: String = env.get_string(&request_url).map(|s| s.into()).unwrap_or_default();
+    let page: String = env.get_string(&page_url).map(|s| s.into()).unwrap_or_default();
+    if let Ok(engine) = global_engine().read() {
+        return if engine.should_block(&req, &page, ResourceType::from_i32(resource_type)) {
+            1
+        } else {
+            0
+        };
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_adblockSetSitePausedNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    host: JString,
+    paused: jboolean,
+) {
+    let h: String = env.get_string(&host).map(|s| s.into()).unwrap_or_default();
+    if let Ok(mut engine) = global_engine().write() {
+        engine.set_site_paused(&h, paused != 0);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_adblockIsSitePausedNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    host: JString,
+) -> jboolean {
+    let h: String = env.get_string(&host).map(|s| s.into()).unwrap_or_default();
+    if let Ok(engine) = global_engine().read() {
+        return if engine.is_site_paused(&h) { 1 } else { 0 };
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_adblockLoadTextNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+    clear_existing: jboolean,
+) -> jint {
+    let raw: String = env.get_string(&text).map(|s| s.into()).unwrap_or_default();
+    if let Ok(mut engine) = global_engine().write() {
+        if clear_existing != 0 {
+            engine.clear_rules();
+        }
+        if !raw.is_empty() {
+            engine.load_filter_list(&raw);
+        }
+        return engine.rule_count() as jint;
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_adblockRuleCountNative(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    if let Ok(engine) = global_engine().read() {
+        return engine.rule_count() as jint;
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_syncStartNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_name: JString,
+    platform: JString,
+) {
+    let name: String = env.get_string(&device_name).map(|s| s.into()).unwrap_or_default();
+    let plat: String = env.get_string(&platform).map(|s| s.into()).unwrap_or_default();
+    crate::sync::start_lan_sync(&name, &plat);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_syncSetEnabledNative(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    crate::sync::set_enabled(enabled != 0);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_syncIsEnabledNative(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    if crate::sync::is_enabled() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_syncAnnounceNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    url: JString,
+    title: JString,
+) {
+    let u: String = env.get_string(&url).map(|s| s.into()).unwrap_or_default();
+    let t: String = env.get_string(&title).map(|s| s.into()).unwrap_or_default();
+    crate::sync::announce_page(&u, &t);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_syncGetPeersTsvNative(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let tsv = crate::sync::format_peers_tsv();
+    env.new_string(tsv)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }

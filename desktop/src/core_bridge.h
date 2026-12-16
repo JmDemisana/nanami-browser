@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 enum class NavKind : int {
     Url = 0,
@@ -14,6 +15,13 @@ struct ResolvedNav {
     std::wstring url;
     std::wstring label;
     NavKind kind = NavKind::Search;
+};
+
+struct LanPeerEntry {
+    std::wstring deviceName;
+    std::wstring platform;
+    std::wstring title;
+    std::wstring url;
 };
 
 class CoreBridge {
@@ -29,15 +37,56 @@ public:
     std::wstring FormatHost(std::wstring_view url) const;
     std::wstring Version() const;
 
+    // Native Nanami Shield (uBlock-syntax ad & tracker blocker)
+    int AdblockLoadText(std::string_view utf8Text, bool clearExisting) const;
+    bool AdblockShouldBlock(std::wstring_view requestUrl, std::wstring_view pageUrl, int resourceType) const;
+    void AdblockSetSitePaused(std::wstring_view host, bool paused) const;
+    bool AdblockIsSitePaused(std::wstring_view host) const;
+    std::wstring AdblockGetCosmeticCss(std::wstring_view pageUrl) const;
+    int AdblockRuleCount() const;
+
+    // Local Wi-Fi LAN Device Sync
+    void SyncStart(std::wstring_view deviceName, std::wstring_view platform) const;
+    void SyncSetEnabled(bool enabled) const;
+    bool SyncIsEnabled() const;
+    void SyncAnnounce(std::wstring_view url, std::wstring_view title) const;
+    std::vector<LanPeerEntry> SyncGetPeers() const;
+
 private:
     using FnResolve = int (*)(const char*, char*, size_t, char*, size_t, int*);
     using FnFormatHost = int (*)(const char*, char*, size_t);
     using FnVersion = int (*)(char*, size_t);
 
+    using FnAdblockLoad = int (*)(const char*, int);
+    using FnAdblockBlock = int (*)(const char*, const char*, int);
+    using FnAdblockSetPaused = int (*)(const char*, int);
+    using FnAdblockIsPaused = int (*)(const char*);
+    using FnAdblockCss = int (*)(const char*, char*, size_t);
+    using FnAdblockCount = int (*)();
+
+    using FnSyncStart = void (*)(const char*, const char*);
+    using FnSyncSetEnabled = void (*)(int);
+    using FnSyncIsEnabled = int (*)();
+    using FnSyncAnnounce = void (*)(const char*, const char*);
+    using FnSyncPeers = int (*)(char*, size_t);
+
     void* m_module = nullptr;
     FnResolve m_resolve = nullptr;
     FnFormatHost m_formatHost = nullptr;
     FnVersion m_version = nullptr;
+
+    FnAdblockLoad m_adblockLoad = nullptr;
+    FnAdblockBlock m_adblockBlock = nullptr;
+    FnAdblockSetPaused m_adblockSetPaused = nullptr;
+    FnAdblockIsPaused m_adblockIsPaused = nullptr;
+    FnAdblockCss m_adblockCss = nullptr;
+    FnAdblockCount m_adblockCount = nullptr;
+
+    FnSyncStart m_syncStart = nullptr;
+    FnSyncSetEnabled m_syncSetEnabled = nullptr;
+    FnSyncIsEnabled m_syncIsEnabled = nullptr;
+    FnSyncAnnounce m_syncAnnounce = nullptr;
+    FnSyncPeers m_syncPeers = nullptr;
 };
 
 std::string WideToUtf8(std::wstring_view w);

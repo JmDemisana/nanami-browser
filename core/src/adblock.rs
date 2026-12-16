@@ -1,0 +1,678 @@
+//! Pure Rust, zero-dependency ad & tracker filter engine for Nanami Browser.
+//!
+//! Supports official uBlock Origin / EasyList / EasyPrivacy / Peter Lowe
+//! plain-text filter syntax:
+//! - Domain anchor rules: `||ads.example.com^`
+//! - Hosts-file lines: `0.0.0.0 ads.example.com` / `127.0.0.1 tracker.net`
+//! - Path prefix rules: `||example.com/ads/banner`
+//! - Exception rules: `@@||allowed.example.com^`
+//! - Options: `$third-party`, `$script`, `$image`, `$stylesheet`, `$xmlhttprequest`,
+//!   `$subdocument`, `$media`, `$domain=a.com|~b.com`
+//! - Cosmetic hiding rules: `example.com##.ad-box` and generic `##.adsbygoogle`
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{OnceLock, RwLock};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ResourceType {
+    Other = 0,
+    Document = 1,
+    Script = 2,
+    Image = 3,
+    Stylesheet = 4,
+    Xhr = 5,
+    Subdocument = 6,
+    Media = 7,
+}
+
+impl ResourceType {
+    pub fn from_i32(v: i32) -> Self {
+        match v {
+            1 => Self::Document,
+            2 => Self::Script,
+            3 => Self::Image,
+            4 => Self::Stylesheet,
+            5 => Self::Xhr,
+            6 => Self::Subdocument,
+            7 => Self::Media,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FilterRule {
+    domain: String,
+    path_substr: String,
+    third_party_only: bool,
+    type_mask: u8, // 0 = all types
+    include_domains: Vec<String>,
+    exclude_domains: Vec<String>,
+}
+
+const MASK_SCRIPT: u8 = 1 << 0;
+const MASK_IMAGE: u8 = 1 << 1;
+const MASK_STYLE: u8 = 1 << 2;
+const MASK_XHR: u8 = 1 << 3;
+const MASK_SUBDOC: u8 = 1 << 4;
+const MASK_MEDIA: u8 = 1 << 5;
+
+fn type_bit(rt: ResourceType) -> u8 {
+    match rt {
+        ResourceType::Script => MASK_SCRIPT,
+        ResourceType::Image => MASK_IMAGE,
+        ResourceType::Stylesheet => MASK_STYLE,
+        ResourceType::Xhr => MASK_XHR,
+        ResourceType::Subdocument => MASK_SUBDOC,
+        ResourceType::Media => MASK_MEDIA,
+        _ => 0,
+    }
+}
+
+pub struct AdblockEngine {
+    /// O(1) exact domain + subdomain blocklist (e.g. `||doubleclick.net^`)
+    blocked_hosts: HashSet<String>,
+    /// O(1) exception domains (`@@||example.com^`)
+    exception_hosts: HashSet<String>,
+    /// Domain-anchored rules with path or option constraints, keyed by anchor domain
+    domain_rules: HashMap<String, Vec<FilterRule>>,
+    /// Generic URL substring rules (kept small & fast)
+    url_substr_rules: Vec<FilterRule>,
+    /// Domain-specific cosmetic selectors (`youtube.com##.ytd-ad-slot-renderer`)
+    cosmetic_domain: HashMap<String, Vec<String>>,
+    /// Generic cosmetic selectors (`##.adsbygoogle`)
+    cosmetic_generic: Vec<String>,
+    /// Domains paused by the user via the Shield power button
+    paused_hosts: HashSet<String>,
+    /// Total parsed rules count
+    total_rules: usize,
+}
+
+impl AdblockEngine {
+    pub fn new() -> Self {
+        let mut engine = Self {
+            blocked_hosts: HashSet::with_capacity(4096),
+            exception_hosts: HashSet::with_capacity(256),
+            domain_rules: HashMap::with_capacity(512),
+            url_substr_rules: Vec::new(),
+            cosmetic_domain: HashMap::with_capacity(128),
+            cosmetic_generic: Vec::new(),
+            paused_hosts: HashSet::new(),
+            total_rules: 0,
+        };
+        engine.load_filter_list(BUILTIN_STARTER_FILTERS);
+        engine
+    }
+
+    pub fn clear_rules(&mut self) {
+        self.blocked_hosts.clear();
+        self.exception_hosts.clear();
+        self.domain_rules.clear();
+        self.url_substr_rules.clear();
+        self.cosmetic_domain.clear();
+        self.cosmetic_generic.clear();
+        self.total_rules = 0;
+        self.load_filter_list(BUILTIN_STARTER_FILTERS);
+    }
+
+    pub fn rule_count(&self) -> usize {
+        self.total_rules
+    }
+
+    pub fn set_site_paused(&mut self, host: &str, paused: bool) {
+        let norm = normalize_host(host);
+        if norm.is_empty() {
+            return;
+        }
+        if paused {
+            self.paused_hosts.insert(norm);
+        } else {
+            self.paused_hosts.remove(&norm);
+        }
+    }
+
+    pub fn is_site_paused(&self, host: &str) -> bool {
+        let norm = normalize_host(host);
+        if norm.is_empty() {
+            return false;
+        }
+        check_host_hierarchy(&norm, &self.paused_hosts)
+    }
+
+    pub fn load_filter_list(&mut self, content: &str) {
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty()
+                || line.starts_with('!')
+                || line.starts_with('[')
+                || line.starts_with('#') && !line.starts_with("##")
+            {
+                continue;
+            }
+
+            // Cosmetic rules (`domain##selector` or `##selector`)
+            if let Some((dom_part, sel_part)) = line.split_once("##") {
+                // Skip extended procedural selectors (`:has-text`, `+js`, `:xpath`)
+                if sel_part.is_empty()
+                    || sel_part.contains("+js(")
+                    || sel_part.contains(":has-text(")
+                    || sel_part.contains(":xpath(")
+                    || sel_part.contains(":upward(")
+                    || sel_part.contains(":style(")
+                    || sel_part.contains(":remove(")
+                {
+                    continue;
+                }
+                if dom_part.is_empty() {
+                    if self.cosmetic_generic.len() < 300 {
+                        self.cosmetic_generic.push(sel_part.to_string());
+                        self.total_rules += 1;
+                    }
+                } else if !dom_part.contains('~') {
+                    for d in dom_part.split(',') {
+                        let d_norm = normalize_host(d);
+                        if !d_norm.is_empty() {
+                            let list = self.cosmetic_domain.entry(d_norm).or_default();
+                            if list.len() < 120 {
+                                list.push(sel_part.to_string());
+                                self.total_rules += 1;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // Ignore cosmetic exception lines (`#@#`) and scriptlets (`##+js`)
+            if line.contains("#@#") || line.contains("#?#") {
+                continue;
+            }
+
+            // Hosts-file format (`0.0.0.0 ads.example.com` or `127.0.0.1 tracker.net`)
+            if line.starts_with("0.0.0.0 ") || line.starts_with("127.0.0.1 ") {
+                if let Some(host_tok) = line.split_whitespace().nth(1) {
+                    let h = normalize_host(host_tok);
+                    if !h.is_empty() && h != "localhost" && h.contains('.') {
+                        if self.blocked_hosts.insert(h) {
+                            self.total_rules += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // Exception rules (`@@||domain^`)
+            if let Some(rest) = line.strip_prefix("@@") {
+                let (pattern, _opts) = split_options(rest);
+                if let Some(dom) = extract_pure_domain_anchor(pattern) {
+                    if self.exception_hosts.insert(dom) {
+                        self.total_rules += 1;
+                    }
+                }
+                continue;
+            }
+
+            // Standard network filter rules
+            let (pattern, opts_str) = split_options(line);
+            if pattern.is_empty() || pattern.starts_with('/') && pattern.ends_with('/') {
+                // Skip raw regex filters for speed
+                continue;
+            }
+
+            let parsed_opts = parse_options(opts_str);
+            if parsed_opts.skip {
+                continue;
+            }
+
+            // Fast path: pure `||domain.com^` with no options -> O(1) HashSet!
+            if parsed_opts.is_plain() {
+                if let Some(dom) = extract_pure_domain_anchor(pattern) {
+                    if self.blocked_hosts.insert(dom) {
+                        self.total_rules += 1;
+                    }
+                    continue;
+                }
+            }
+
+            // Domain-anchored rule with path or options (`||example.com/ads*` or `||example.com^$third-party`)
+            if let Some(after_anchor) = pattern.strip_prefix("||") {
+                let (dom_raw, path_raw) = split_anchor_domain_and_path(after_anchor);
+                let dom = normalize_host(dom_raw);
+                if !dom.is_empty() && dom.contains('.') && !dom.contains('*') {
+                    let clean_path = path_raw.trim_matches(['^', '*']).to_ascii_lowercase();
+                    let rule = FilterRule {
+                        domain: dom.clone(),
+                        path_substr: clean_path,
+                        third_party_only: parsed_opts.third_party_only,
+                        type_mask: parsed_opts.type_mask,
+                        include_domains: parsed_opts.include_domains,
+                        exclude_domains: parsed_opts.exclude_domains,
+                    };
+                    self.domain_rules.entry(dom).or_default().push(rule);
+                    self.total_rules += 1;
+                    continue;
+                }
+            }
+
+            // Compact path-pattern rules (keep bounded so matching stays microseconds)
+            if self.url_substr_rules.len() < 400 {
+                let clean = pattern.trim_matches(['|', '^', '*']).to_ascii_lowercase();
+                if clean.len() >= 10 && !clean.contains('*') && !clean.contains('^') {
+                    self.url_substr_rules.push(FilterRule {
+                        domain: String::new(),
+                        path_substr: clean,
+                        third_party_only: parsed_opts.third_party_only,
+                        type_mask: parsed_opts.type_mask,
+                        include_domains: parsed_opts.include_domains,
+                        exclude_domains: parsed_opts.exclude_domains,
+                    });
+                    self.total_rules += 1;
+                }
+            }
+        }
+    }
+
+    pub fn should_block(&self, request_url: &str, page_url: &str, resource_type: ResourceType) -> bool {
+        // Never block top-level user navigations
+        if resource_type == ResourceType::Document {
+            return false;
+        }
+        let req_host = extract_host_lower(request_url);
+        if req_host.is_empty() {
+            return false;
+        }
+        let page_host = extract_host_lower(page_url);
+
+        // Respect per-site power switch
+        if !page_host.is_empty() && check_host_hierarchy(&page_host, &self.paused_hosts) {
+            return false;
+        }
+
+        // Respect allowlist exceptions
+        if check_host_hierarchy(&req_host, &self.exception_hosts) {
+            return false;
+        }
+
+        // 1. O(1) pure domain / subdomain lookup
+        if check_host_hierarchy(&req_host, &self.blocked_hosts) {
+            return true;
+        }
+
+        let is_third_party = !page_host.is_empty() && !same_site(&req_host, &page_host);
+        let rt_bit = type_bit(resource_type);
+        let req_lower = request_url.to_ascii_lowercase();
+
+        // 2. Domain-anchored constrained rules
+        let mut cursor = req_host.as_str();
+        loop {
+            if let Some(rules) = self.domain_rules.get(cursor) {
+                for rule in rules {
+                    if rule_matches(rule, &req_lower, &page_host, is_third_party, rt_bit) {
+                        return true;
+                    }
+                }
+            }
+            if let Some(dot) = cursor.find('.') {
+                cursor = &cursor[dot + 1..];
+            } else {
+                break;
+            }
+        }
+
+        // 3. Small URL substring ruleset
+        for rule in &self.url_substr_rules {
+            if rule_matches(rule, &req_lower, &page_host, is_third_party, rt_bit) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub fn cosmetic_css_for_page(&self, page_url: &str) -> String {
+        let page_host = extract_host_lower(page_url);
+        if !page_host.is_empty() && check_host_hierarchy(&page_host, &self.paused_hosts) {
+            return String::new();
+        }
+
+        let mut selectors: Vec<&str> = Vec::new();
+        for s in &self.cosmetic_generic {
+            selectors.push(s.as_str());
+        }
+
+        if !page_host.is_empty() {
+            let mut cursor = page_host.as_str();
+            loop {
+                if let Some(list) = self.cosmetic_domain.get(cursor) {
+                    for s in list {
+                        selectors.push(s.as_str());
+                    }
+                }
+                if let Some(dot) = cursor.find('.') {
+                    cursor = &cursor[dot + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if selectors.is_empty() {
+            return String::new();
+        }
+        format!("{}{{display:none!important;}}", selectors.join(","))
+    }
+}
+
+struct ParsedOptions {
+    third_party_only: bool,
+    type_mask: u8,
+    include_domains: Vec<String>,
+    exclude_domains: Vec<String>,
+    skip: bool,
+}
+
+impl ParsedOptions {
+    fn is_plain(&self) -> bool {
+        !self.third_party_only
+            && self.type_mask == 0
+            && self.include_domains.is_empty()
+            && self.exclude_domains.is_empty()
+    }
+}
+
+fn split_options(line: &str) -> (&str, &str) {
+    if let Some(idx) = line.rfind('$') {
+        (&line[..idx], &line[idx + 1..])
+    } else {
+        (line, "")
+    }
+}
+
+fn parse_options(opts: &str) -> ParsedOptions {
+    let mut out = ParsedOptions {
+        third_party_only: false,
+        type_mask: 0,
+        include_domains: Vec::new(),
+        exclude_domains: Vec::new(),
+        skip: false,
+    };
+    if opts.is_empty() {
+        return out;
+    }
+    for tok in opts.split(',') {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        match t {
+            "third-party" | "3p" => out.third_party_only = true,
+            "~third-party" | "1p" | "first-party" => out.skip = true,
+            "script" => out.type_mask |= MASK_SCRIPT,
+            "image" => out.type_mask |= MASK_IMAGE,
+            "stylesheet" | "css" => out.type_mask |= MASK_STYLE,
+            "xmlhttprequest" | "xhr" => out.type_mask |= MASK_XHR,
+            "subdocument" | "frame" => out.type_mask |= MASK_SUBDOC,
+            "media" => out.type_mask |= MASK_MEDIA,
+            "important" | "all" | "popup" => {}
+            "csp" | "redirect" | "redirect-rule" | "removeparam" | "badfilter" | "generichide" | "elemhide" => {
+                out.skip = true;
+            }
+            _ if t.starts_with("domain=") => {
+                let list = &t[7..];
+                for d in list.split('|') {
+                    if let Some(ex) = d.strip_prefix('~') {
+                        let norm = normalize_host(ex);
+                        if !norm.is_empty() {
+                            out.exclude_domains.push(norm);
+                        }
+                    } else {
+                        let norm = normalize_host(d);
+                        if !norm.is_empty() {
+                            out.include_domains.push(norm);
+                        }
+                    }
+                }
+            }
+            _ if t.starts_with("redirect=") || t.starts_with("csp=") || t.starts_with("removeparam=") => {
+                out.skip = true;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn extract_pure_domain_anchor(pattern: &str) -> Option<String> {
+    let rest = pattern.strip_prefix("||")?;
+    let trimmed = rest.strip_suffix('^').unwrap_or(rest);
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('*')
+        || trimmed.contains('^')
+        || !trimmed.contains('.')
+    {
+        return None;
+    }
+    let norm = normalize_host(trimmed);
+    if norm.is_empty() {
+        None
+    } else {
+        Some(norm)
+    }
+}
+
+fn split_anchor_domain_and_path(after_anchor: &str) -> (&str, &str) {
+    for (i, ch) in after_anchor.char_indices() {
+        if ch == '/' || ch == '^' || ch == '?' {
+            return (&after_anchor[..i], &after_anchor[i..]);
+        }
+    }
+    (after_anchor, "")
+}
+
+fn rule_matches(
+    rule: &FilterRule,
+    req_lower: &str,
+    page_host: &str,
+    is_third_party: bool,
+    rt_bit: u8,
+) -> bool {
+    if rule.third_party_only && !is_third_party {
+        return false;
+    }
+    if rule.type_mask != 0 && rt_bit != 0 && (rule.type_mask & rt_bit) == 0 {
+        return false;
+    }
+    if !rule.exclude_domains.is_empty() && !page_host.is_empty() {
+        if rule.exclude_domains.iter().any(|d| host_matches(page_host, d)) {
+            return false;
+        }
+    }
+    if !rule.include_domains.is_empty() {
+        if page_host.is_empty() || !rule.include_domains.iter().any(|d| host_matches(page_host, d)) {
+            return false;
+        }
+    }
+    if !rule.path_substr.is_empty() && !req_lower.contains(&rule.path_substr) {
+        return false;
+    }
+    true
+}
+
+fn normalize_host(s: &str) -> String {
+    let h = s.trim().to_ascii_lowercase();
+    let h = h.strip_prefix("www.").unwrap_or(&h);
+    h.trim_matches('.').to_string()
+}
+
+pub fn extract_host_lower(url: &str) -> String {
+    let s = url.trim();
+    let after = if let Some(idx) = s.find("://") {
+        &s[idx + 3..]
+    } else {
+        s
+    };
+    let auth = after.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = auth.rsplit('@').next().unwrap_or(auth);
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    normalize_host(host)
+}
+
+fn check_host_hierarchy(host: &str, set: &HashSet<String>) -> bool {
+    let mut cursor = host;
+    loop {
+        if set.contains(cursor) {
+            return true;
+        }
+        if let Some(dot) = cursor.find('.') {
+            cursor = &cursor[dot + 1..];
+        } else {
+            return false;
+        }
+    }
+}
+
+fn host_matches(host: &str, rule_domain: &str) -> bool {
+    host == rule_domain || (host.len() > rule_domain.len() && host.ends_with(rule_domain) && host.as_bytes()[host.len() - rule_domain.len() - 1] == b'.')
+}
+
+fn same_site(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let root_a = registrable_approx(a);
+    let root_b = registrable_approx(b);
+    !root_a.is_empty() && root_a == root_b
+}
+
+fn registrable_approx(host: &str) -> &str {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() <= 2 {
+        return host;
+    }
+    let last = parts[parts.len() - 1];
+    let second = parts[parts.len() - 2];
+    // Handle common two-part ccTLDs like .co.uk, .com.ph
+    if last.len() == 2 && matches!(second, "co" | "com" | "org" | "net" | "gov" | "edu") && parts.len() >= 3 {
+        let idx = host.len() - (parts[parts.len() - 3].len() + second.len() + last.len() + 2);
+        &host[idx..]
+    } else {
+        let idx = host.len() - (second.len() + last.len() + 1);
+        &host[idx..]
+    }
+}
+
+static GLOBAL_ENGINE: OnceLock<RwLock<AdblockEngine>> = OnceLock::new();
+
+pub fn global_engine() -> &'static RwLock<AdblockEngine> {
+    GLOBAL_ENGINE.get_or_init(|| RwLock::new(AdblockEngine::new()))
+}
+
+/// Built-in core uBlock/tracker starter list so blocking works immediately offline on first launch.
+const BUILTIN_STARTER_FILTERS: &str = r#"
+! Nanami Shield Built-in Core Filters
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||googletagservices.com^
+||googletagmanager.com^
+||google-analytics.com^
+||pagead2.googlesyndication.com^
+||adservice.google.com^
+||adnxs.com^
+||adsrvr.org^
+||amazon-adsystem.com^
+||taboola.com^
+||outbrain.com^
+||criteo.com^
+||criteo.net^
+||pubmatic.com^
+||rubiconproject.com^
+||openx.net^
+||casalemedia.com^
+||smartadserver.com^
+||scorecardresearch.com^
+||quantserve.com^
+||hotjar.com^
+||clarity.ms^
+||mixpanel.com^
+||segment.io^
+||amplitude.com^
+||fullstory.com^
+||popads.net^
+||popcash.net^
+||propellerads.com^
+||mgid.com^
+||revcontent.com^
+||zedo.com^
+||advertising.com^
+||bidswitch.net^
+||sharethrough.com^
+||triplelift.com^
+||yieldmo.com^
+||33across.com^
+||spotxchange.com^
+||moatads.com^
+||doubleverify.com^
+||adsafeprotected.com^
+||bat.bing.com^
+||analytics.tiktok.com^
+||ads-twitter.com^
+||ads.reddit.com^
+||events.redditmedia.com^
+||connect.facebook.net/signals^
+||youtube.com/api/stats/ads^
+||youtube.com/pagead/^
+||youtube.com/ptracking^
+##.adsbygoogle
+##ins.adsbygoogle
+##[id^="google_ads_iframe"]
+##.sponsored-content
+youtube.com##ytd-ad-slot-renderer
+youtube.com##ytd-promoted-sparkles-web-renderer
+youtube.com##ytd-display-ad-renderer
+youtube.com##.ytp-ad-overlay-container
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_known_ad_domains_and_respects_pause() {
+        let mut engine = AdblockEngine::new();
+        assert!(engine.should_block(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "https://example.com/",
+            ResourceType::Script
+        ));
+        assert!(!engine.should_block(
+            "https://example.com/app.js",
+            "https://example.com/",
+            ResourceType::Script
+        ));
+
+        engine.set_site_paused("example.com", true);
+        assert!(engine.is_site_paused("www.example.com"));
+        assert!(!engine.should_block(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "https://example.com/",
+            ResourceType::Script
+        ));
+    }
+
+    #[test]
+    fn parses_custom_ubo_and_hosts_rules() {
+        let mut engine = AdblockEngine::new();
+        engine.load_filter_list(
+            "0.0.0.0 eviltracker.test\n||promo.site.org/banner$third-party\n@@||allowed.eviltracker.test^\nnews.test##.sticky-ad\n",
+        );
+        assert!(engine.should_block("https://sub.eviltracker.test/x.js", "https://news.test/", ResourceType::Script));
+        assert!(!engine.should_block("https://allowed.eviltracker.test/x.js", "https://news.test/", ResourceType::Script));
+        assert!(engine.should_block("https://promo.site.org/banner.png", "https://news.test/", ResourceType::Image));
+        assert!(!engine.should_block("https://promo.site.org/banner.png", "https://site.org/", ResourceType::Image));
+        let css = engine.cosmetic_css_for_page("https://news.test/article");
+        assert!(css.contains(".sticky-ad"));
+    }
+}

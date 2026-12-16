@@ -2,13 +2,15 @@
 
 #include <windows.h>
 #include <functional>
+#include <string>
 #include <vector>
 
 enum class SettingsItemId {
     None = -1,
     Close = 0,
     SetDefaultBrowser = 1,
-    NewWindow = 2
+    CycleUserAgent = 2,
+    NewWindow = 3
 };
 
 class SettingsPanel {
@@ -20,7 +22,8 @@ public:
     ~SettingsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(int railWidthPx);
+    void Show(int railWidthPx, const std::wstring& activeBrowserName);
+    void UpdateActiveBrowser(const std::wstring& activeBrowserName);
     void Hide();
     bool IsVisible() const;
     void Reposition(int railWidthPx);
@@ -29,8 +32,8 @@ private:
     struct RowItem {
         SettingsItemId id;
         const wchar_t* glyph;
-        const wchar_t* title;
-        const wchar_t* subtitle;
+        std::wstring title;
+        std::wstring subtitle;
         RECT rect{};
     };
 
@@ -54,6 +57,7 @@ private:
     bool m_isHiding = false;
     bool m_trackingMouse = false;
     SettingsItemId m_hovered = SettingsItemId::None;
+    std::wstring m_activeBrowserName = L"Nanami Browser";
 
     HFONT m_headerFont = nullptr;
     HFONT m_titleFont = nullptr;

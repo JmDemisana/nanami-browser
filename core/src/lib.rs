@@ -1,3 +1,4 @@
+pub mod adblock;
 pub mod ffi;
 #[cfg(target_os = "android")]
 pub mod jni_bridge;

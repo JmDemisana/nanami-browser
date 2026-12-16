@@ -51,14 +51,19 @@ jobs:
             /Fo:desktop\build\ ^
             /Fe:desktop\build\NanamiBrowser.exe ^
             desktop\src\main.cpp ^
+            desktop\src\browser_store.cpp ^
             desktop\src\core_bridge.cpp ^
             desktop\src\default_browser.cpp ^
+            desktop\src\history_panel.cpp ^
+            desktop\src\password_panel.cpp ^
+            desktop\src\prompt_card.cpp ^
             desktop\src\settings_panel.cpp ^
+            desktop\src\shield_panel.cpp ^
             desktop\src\spotlight.cpp ^
             desktop\build\app.res ^
             /link /SUBSYSTEM:WINDOWS ^
             desktop\packages\webview2\build\native\x64\WebView2LoaderStatic.lib ^
-            user32.lib gdi32.lib dwmapi.lib comctl32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib advapi32.lib version.lib uuid.lib windowscodecs.lib
+            user32.lib gdi32.lib dwmapi.lib comctl32.lib comdlg32.lib crypt32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib advapi32.lib version.lib uuid.lib windowscodecs.lib winhttp.lib
 
       - name: Package portable Windows zip
         shell: pwsh

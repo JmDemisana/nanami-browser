@@ -38,6 +38,21 @@ int nanami_core_version(
     size_t ver_cap
 );
 
+// --- Native Nanami Shield (uBlock-syntax filter engine, zero third-party deps) ---
+int nanami_adblock_load_text(const char* text, int clear_existing);
+int nanami_adblock_should_block(const char* request_url, const char* page_url, int resource_type);
+int nanami_adblock_set_site_paused(const char* host, int paused);
+int nanami_adblock_is_site_paused(const char* host);
+int nanami_adblock_get_cosmetic_css(const char* page_url, char* out_css, size_t css_cap);
+int nanami_adblock_rule_count(void);
+
+// --- Local Wi-Fi LAN Device Sync (UDP broadcast, zero cloud) ---
+void nanami_sync_start(const char* device_name, const char* platform);
+void nanami_sync_set_enabled(int enabled);
+int nanami_sync_is_enabled(void);
+void nanami_sync_announce(const char* url, const char* title);
+int nanami_sync_get_peers_tsv(char* out_buf, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif
