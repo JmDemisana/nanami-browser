@@ -25,9 +25,12 @@ internal fun isBetterBingUrl(url: String?): Boolean {
  */
 internal const val ANDROID_BETTER_BING_VEIL_JS = """
 (() => {
+  const isIframe = (() => { try { return window.self !== window.top; } catch { return true; } })();
+  if (isIframe) return;
   const host = (location.hostname || '').toLowerCase();
   const path = (location.pathname || '').toLowerCase();
   if (!/(^|\.)bing\.com$/.test(host)) return;
+  try { if (new URLSearchParams(location.search).get('view') === 'detailV2') return; } catch {}
   if (!(path === '/search' || path.startsWith('/search/') || path.startsWith('/images/search') || path.startsWith('/images/vnext/search') || (path.startsWith('/images/') && location.search.includes('q=')) || path.startsWith('/videos/search') || (path === '/videos' && location.search.includes('q=')))) return;
   if (document.getElementById('nanami-bing-bar') || document.getElementById('nanami-bing-veil')) return;
   const hostNode = document.body || document.documentElement;
@@ -52,6 +55,33 @@ internal const val ANDROID_BETTER_BING_JS = """
   const isImages = path.startsWith('/images/search') || path.startsWith('/images/vnext/search') || (path.startsWith('/images/') && location.search.includes('q='));
   const isVideos = path.startsWith('/videos/search') || (path === '/videos' && location.search.includes('q='));
   if (!isWeb && !isImages && !isVideos) return;
+  const isIframe = (() => { try { return window.self !== window.top; } catch { return true; } })();
+  if (isIframe) {
+    window.__nanamiBetterBingMobile = true;
+    const stripIframeSuggestions = () => {
+      const rootEl = document.documentElement;
+      if (!rootEl) return;
+      if (!document.getElementById('nanami-bing-iframe-style')) {
+        const st = document.createElement('style');
+        st.id = 'nanami-bing-iframe-style';
+        st.textContent = '.ins_exp.rsq,#rsq,.rsqi,.irsc,[role="group"][aria-label="Related searches"],li:has(>.irsc),.b_rs,.richrswrapper,.rsExplr,.b_pasf,.pasf_cnt,.rslist_head,.rslist,#nanami-bing-bar,#nanami-bing-veil{display:none!important;}';
+        (document.head || rootEl).appendChild(st);
+      }
+      document.querySelectorAll('.irsc').forEach((el) => {
+        const li = el.closest('li');
+        if (li) li.style.setProperty('display', 'none', 'important');
+      });
+    };
+    stripIframeSuggestions();
+    if (document.body) {
+      let ifTimer = 0;
+      new MutationObserver(() => {
+        if (ifTimer) return;
+        ifTimer = setTimeout(() => { ifTimer = 0; stripIframeSuggestions(); }, 180);
+      }).observe(document.body, { childList: true, subtree: true });
+    }
+    return;
+  }
   const root = document.documentElement;
   if (!root || !document.body) return;
   const hasSearchBody = () => !!(document.getElementById('b_content') || document.getElementById('vm_c') || document.getElementById('mmComponent_images_2') || document.querySelector('#b_results, .dgControl'));
@@ -59,9 +89,18 @@ internal const val ANDROID_BETTER_BING_JS = """
     document.querySelector('.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget, iframe[src*="challenges.cloudflare.com"], iframe[src*="/turing/"]') ||
     (!hasSearchBody() && /please solve the challenge|one last step|complete the verification/i.test((document.body && document.body.innerText) || ''))
   );
+  const unlockNativeHeaderOnChallenge = () => {
+    document.querySelectorAll('#b_header, #mHeader, .b_header, #b_hbg, header[role="banner"]:not(#nanami-bing-bar)').forEach((hdr) => {
+      try { hdr.inert = false; hdr.removeAttribute('aria-hidden'); } catch {}
+    });
+    document.querySelectorAll('#sb_form_q, #miniheader_searchbox, #b_header input, #b_header textarea, #mHeader input, #mHeader textarea').forEach((ni) => {
+      try { ni.disabled = false; ni.readOnly = false; ni.removeAttribute('tabindex'); ni.removeAttribute('aria-hidden'); } catch {}
+    });
+  };
   const teardownForChallenge = () => {
     root.classList.add('nb-has-challenge');
     root.classList.remove('nb-ready');
+    unlockNativeHeaderOnChallenge();
     try { document.getElementById('nanami-bing-bar')?.remove(); } catch {}
     try { document.getElementById('nanami-better-bing-style')?.remove(); } catch {}
     try { document.getElementById('nanami-bing-veil')?.remove(); } catch {}
@@ -321,7 +360,7 @@ html.nb-ready:not(.nb-has-challenge) header[role="banner"]:not(#nanami-bing-bar)
   font-weight: 600 !important;
   background: var(--nb-accent-soft) !important;
 }
-.b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .nb-hide-rs, #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
+.b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .rslist_head, .rslist, [class*="rslist"], .nb-hide-rs, .copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .sc_items, .copans_sc .b_slideexp, #rfPane, #rfPaneIn, #rfPaneGroup, #rfCarousel, div.touchQuery[aria-label="Suggested searches"], [aria-label="Suggested searches"], .mm_rel, .mm_rel_container, .vrp_rs_acf, .vrp_ts_acf, span.relatedGroup, div.relatedGroup, a.suggestion-item, .carousel:has(a.suggestion-item), .carousel-controls:has(a.suggestion-item), .b_slideexp:has(a.suggestion-item), .b_vidAns .carousel:has(.suggestion-title), .b_vidAns .touchQuery, .b_vidAns .b_pillbar, .b_vidAns [class*="rfCar"], .b_vidAns .mm_rel, .b_vidAns .mm_rel_container, .ins_exp.rsq, #rsq, .rsqi, .irsc, [role="group"][aria-label="Related searches"], li:has(> .irsc), #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
 html.nb-img-viewer-open #nanami-bing-bar { display: none !important; }
 #b_context, #b_context > li, #b_context > li.b_ans { position: static !important; top: auto !important; }
 .nb-no-pseudo-bg::before, .nb-no-pseudo-bg::after { background: transparent !important; background-image: none !important; }
@@ -423,10 +462,51 @@ html.nb-mode-videos .mc_vtvc_meta {
     root.classList.toggle('nanami-bing-dark', !!isDark);
   };
 
+  const getUrlQuery = () => {
+    try { return (new URLSearchParams(location.search).get('q') || '').trim(); } catch { return ''; }
+  };
   const getQuery = () => {
-    const ni = document.getElementById('sb_form_q');
-    if (ni && ni.value && ni.value.trim()) return ni.value;
-    try { return new URLSearchParams(location.search).get('q') || ''; } catch { return ''; }
+    const urlQ = getUrlQuery();
+    if (urlQ) return urlQ;
+    const ni = document.getElementById('sb_form_q') || document.querySelector('#b_header input[name="q"], #mHeader input[name="q"]');
+    if (ni && ni.value && ni.value.trim()) return ni.value.trim();
+    return '';
+  };
+
+  const lockNativeSearchInput = () => {
+    if (isChallengePage()) { unlockNativeHeaderOnChallenge(); return; }
+    document.querySelectorAll('#b_header, #mHeader, .b_header, #b_hbg, header[role="banner"]:not(#nanami-bing-bar)').forEach((hdr) => {
+      if (hdr.id === 'nanami-bing-bar') return;
+      if (hdr.querySelector('.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget')) return;
+      try {
+        if (!hdr.inert) hdr.inert = true;
+        hdr.setAttribute('aria-hidden', 'true');
+      } catch {}
+    });
+    const urlQ = getUrlQuery();
+    document.querySelectorAll('#sb_form_q, #miniheader_searchbox, #b_header input, #b_header textarea, #mHeader input, #mHeader textarea').forEach((ni) => {
+      if (ni.dataset && ni.dataset.nbAllowSubmit === '1') return;
+      try {
+        ni.disabled = true;
+        ni.readOnly = true;
+        ni.tabIndex = -1;
+        ni.setAttribute('aria-hidden', 'true');
+        if (urlQ && ni.value !== urlQ) ni.value = urlQ;
+        if (document.activeElement === ni) ni.blur();
+      } catch {}
+    });
+    if (!window.__nbInputLockBound) {
+      window.__nbInputLockBound = true;
+      document.addEventListener('focusin', (e) => {
+        if (isChallengePage()) return;
+        const t = e.target;
+        if (!t || t.nodeType !== 1) return;
+        if (t.dataset && t.dataset.nbAllowSubmit === '1') return;
+        if (t.matches('#sb_form_q, #miniheader_searchbox') || t.closest('#b_header, #mHeader, .b_header, #b_hbg, header[role="banner"]:not(#nanami-bing-bar)')) {
+          try { t.blur(); } catch {}
+        }
+      }, true);
+    }
   };
 
   const submitBing = (raw) => {
@@ -435,7 +515,15 @@ html.nb-mode-videos .mc_vtvc_meta {
     const f = document.getElementById('sb_form');
     const ni = document.getElementById('sb_form_q');
     if (f && ni) {
-      try { ni.value = q; ni.dispatchEvent(new Event('input', { bubbles: true })); f.submit(); return; } catch {}
+      try {
+        ni.dataset.nbAllowSubmit = '1';
+        ni.disabled = false;
+        ni.readOnly = false;
+        ni.value = q;
+        ni.dispatchEvent(new Event('input', { bubbles: true }));
+        f.submit();
+        return;
+      } catch {}
     }
     const base = isImages ? '/images/search' : (isVideos ? '/videos/search' : '/search');
     location.href = 'https://www.bing.com' + base + '?q=' + encodeURIComponent(q) + '&form=QBLH';
@@ -465,10 +553,26 @@ html.nb-mode-videos .mc_vtvc_meta {
     if (!root.classList.contains('nanami-bing-dark')) return;
     [root, document.body, ...document.querySelectorAll('#b_topw, #b_topw > *, #b_pole, #b_pole > *, #b_results > li, #b_results > li > div, #b_context > li')].forEach(rewriteVarsOnEl);
   };
+  const isOverlayElVisible = (el) => {
+    if (!el) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 50 && r.height > 50;
+  };
   const syncImageViewerState = () => {
     if (!isImages) return;
-    const params = new URLSearchParams(location.search);
-    const hasOverlay = params.get('view') === 'detailV2' || !!document.querySelector('#OverlayIFrame, .overlay_container[style*="block"], .img_viewer_open, [aria-modal="true"]');
+    let detailView = false;
+    try { detailView = new URLSearchParams(location.search).get('view') === 'detailV2'; } catch {}
+    const ov = document.getElementById('OverlayIFrame');
+    if (ov && !ov.dataset.nbWatched) {
+      ov.dataset.nbWatched = '1';
+      try {
+        new MutationObserver(() => syncImageViewerState()).observe(ov, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+      } catch {}
+    }
+    const dlg = document.querySelector('.overlay_container, .ins_overlay, .b_img_viewer, [aria-modal="true"]');
+    const hasOverlay = detailView || isOverlayElVisible(ov) || isOverlayElVisible(dlg) || root.classList.contains('img_viewer_open');
     root.classList.toggle('nb-img-viewer-open', hasOverlay);
   };
   const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[5-9]|[2-7]\d)\s*,|rgba\(\s*(1[5-9]|[2-7]\d)\s*,|#1[5-9a-f]|#[234][0-9a-f]/i.test(s);
@@ -502,23 +606,27 @@ html.nb-mode-videos .mc_vtvc_meta {
   };
   const scrubHaze = () => {
     syncImageViewerState();
+    lockNativeSearchInput();
+    document.querySelectorAll('.copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .sc_items, #rfPane, #rfPaneIn, #rfPaneGroup, #rfCarousel, .mm_rel, .mm_rel_container, .vrp_rs_acf, .vrp_ts_acf, span.relatedGroup, div.relatedGroup, a.suggestion-item, [aria-label="Suggested searches"], .rslist_head, .rslist, [class*="rslist"], .ins_exp.rsq, #rsq, .rsqi, .irsc, .carousel:has(a.suggestion-item), .carousel-controls:has(a.suggestion-item), .b_slideexp:has(a.suggestion-item)').forEach((el) => el.classList.add('nb-hide-rs'));
+    document.querySelectorAll('.irsc').forEach((el) => {
+      const li = el.closest('li');
+      if (li) li.classList.add('nb-hide-rs');
+    });
     document.querySelectorAll('#b_results > li, #b_context > li').forEach((li) => {
       if (li.querySelector('.b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt')) li.classList.add('nb-hide-rs');
       const h = li.querySelector('h2, h3, .b_title, .br-title');
       if (h && /^(?:related searches|people also search for)\b/i.test((h.textContent || '').trim())) li.classList.add('nb-hide-rs');
-    });
-    document.querySelectorAll('#b_results > li.b_algo').forEach((li) => {
-      li.querySelectorAll('h2, h3, h4, div, span').forEach((el) => {
+      li.querySelectorAll('h2, h3, h4, div, span, p').forEach((el) => {
         if (el.closest('.nb-hide-rs')) return;
-        const txt = (el.textContent || '').trim();
-        if (!/^(?:people also search for|related searches)$/i.test(txt)) return;
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!/^(?:people also search for|related searches)(?:\s*[×x])?$/i.test(txt)) return;
         let box = el;
         while (box.parentElement && box.parentElement !== li) {
           const p = box.parentElement;
-          if (p.querySelector('.b_tpcn') || p.querySelector('h2 a[href]')) break;
+          if (p.querySelector('.b_tpcn, h2 a[href], .mc_vtvc')) break;
           box = p;
         }
-        if (box !== li && !box.querySelector('.b_tpcn') && !box.querySelector('h2 a[href]')) box.classList.add('nb-hide-rs');
+        if (box !== li && !box.querySelector('.b_tpcn, h2 a[href], .mc_vtvc')) box.classList.add('nb-hide-rs');
         else el.classList.add('nb-hide-rs');
       });
     });
