@@ -468,9 +468,14 @@ html.nb-mode-images .iuscp, html.nb-mode-videos .mc_vtvc {
   }
   syncMeta();
   scrubHaze();
+  let userTouched = false;
+  window.addEventListener('touchstart', () => { userTouched = true; }, { passive: true, once: true });
+  const resetTop = () => { if (!userTouched && window.scrollY > 0 && window.scrollY < 320) window.scrollTo(0, 0); };
+  window.scrollTo(0, 0);
   const veil = document.getElementById('nanami-bing-veil');
   if (veil) { veil.style.opacity = '0'; setTimeout(() => { try { veil.remove(); } catch {} }, 180); }
-  setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); }, 350);
+  setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); resetTop(); }, 180);
+  setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); resetTop(); }, 500);
   setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); }, 1100);
 })();
 """
