@@ -2439,7 +2439,7 @@ fun NanamiBrowserScreen(
                     animationSpec = tween(160),
                     label = "pageProgress"
                 )
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = isLoading && !isStartPage,
                     enter = fadeIn(tween(110)),
                     exit = fadeOut(tween(220)),
