@@ -209,9 +209,6 @@ private fun composeUserAgent(deviceIdx: Int, browserIdx: Int): String {
     }
 }
 
-private const val GOOGLE_AUTH_MOBILE_UA =
-    "Mozilla/5.0 (Android 15; Mobile; rv:138.0) Gecko/138.0 Firefox/138.0"
-
 private fun isGoogleAuthUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
     val host = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -1683,9 +1680,9 @@ fun NanamiBrowserScreen(
     }
 
     fun effectiveUserAgentForUrl(url: String?): String {
-        if (isGoogleAuthUrl(url)) return GOOGLE_AUTH_MOBILE_UA
         val effDevice = if (desktopSiteMode) 1 else devicePresetIdx
-        return composeUserAgent(effDevice, browserPresetIdx)
+        val effBrowser = if (isGoogleAuthUrl(url)) 1 else browserPresetIdx
+        return composeUserAgent(effDevice, effBrowser)
     }
 
     fun applyEffectiveUserAgent(reloadPage: Boolean) {
