@@ -29,6 +29,7 @@
 #include "downloads_panel.h"
 #include "error_page.h"
 #include "history_panel.h"
+#include "nav_history_popup.h"
 #include "password_panel.h"
 #include "prompt_card.h"
 #include "resource.h"
@@ -51,6 +52,7 @@ constexpr UINT WM_APP_AGENT_CMD = WM_APP + 5;
 constexpr UINT WM_APP_UPDATE_READY = WM_APP + 6;
 constexpr UINT WM_APP_HIRES_ICON = WM_APP + 7;
 constexpr UINT WM_APP_DOWNLOADS_CHANGED = WM_APP + 8;
+constexpr UINT_PTR kNavLongPressTimerId = 4101;
 
 struct TranslateBatchResult {
     int batchId = 0;
@@ -701,6 +703,13 @@ public:
         m_contextMenu = std::make_unique<ContextMenuPopup>();
         m_contextMenu->Create(m_hInstance, m_hwnd);
 
+        m_navHistoryPopup = std::make_unique<NavHistoryPopup>(
+            [this](int targetIdx, int steps) { JumpSessionHistory(targetIdx, steps); },
+            [this]() { FocusWebView(); }
+        );
+        m_navHistoryPopup->Create(m_hInstance, m_hwnd);
+        m_navHistoryPopup->SetRightSide(m_sidebarOnRight);
+
         m_agentBridge = std::make_unique<AgentBridge>([this](AgentBridgeCommand* cmd) {
             if (IsWindow(m_hwnd)) {
                 PostMessageW(m_hwnd, WM_APP_AGENT_CMD, 0, reinterpret_cast<LPARAM>(cmd));
@@ -747,6 +756,7 @@ private:
         if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
         if (m_translate && m_translate->IsVisible()) m_translate->Hide();
         if (m_contextMenu && m_contextMenu->IsVisible()) m_contextMenu->Hide();
+        if (m_navHistoryPopup && m_navHistoryPopup->IsVisible()) m_navHistoryPopup->Hide();
     }
 
     std::wstring ReadClipboardText() {
@@ -1164,6 +1174,7 @@ private:
         if (m_downloads) m_downloads->SetRightSide(m_sidebarOnRight);
         if (m_translate) m_translate->SetRightSide(m_sidebarOnRight);
         if (m_prompt) m_prompt->SetRightSide(m_sidebarOnRight);
+        if (m_navHistoryPopup) m_navHistoryPopup->SetRightSide(m_sidebarOnRight);
     }
 
     void ToggleSidebarSide() {
@@ -2754,8 +2765,83 @@ html:not(.nanami-has-kg) #rhs {
             if (s != L"about:blank" && s.rfind(L"data:", 0) != 0) {
                 m_currentUrl = s;
                 m_isStartPage = false;
+                RecordSessionNav(s, m_currentTitle);
             }
         }
+    }
+
+    void RecordSessionNav(const std::wstring& url, const std::wstring& title) {
+        if (url.empty() || (url.rfind(L"http://", 0) != 0 && url.rfind(L"https://", 0) != 0)) return;
+        std::wstring cleanTitle = title.empty() ? m_core.FormatHost(url) : title;
+        if (m_pendingJumpIndex >= 0 && m_pendingJumpIndex < static_cast<int>(m_sessionHistory.size())) {
+            m_sessionIndex = m_pendingJumpIndex;
+            m_pendingJumpIndex = -1;
+            m_sessionHistory[m_sessionIndex].url = url;
+            if (!cleanTitle.empty()) m_sessionHistory[m_sessionIndex].title = cleanTitle;
+            return;
+        }
+        if (m_sessionIndex >= 0 && m_sessionIndex < static_cast<int>(m_sessionHistory.size()) &&
+            m_sessionHistory[m_sessionIndex].url == url) {
+            if (!cleanTitle.empty()) m_sessionHistory[m_sessionIndex].title = cleanTitle;
+            return;
+        }
+        if (m_sessionIndex > 0 && m_sessionHistory[m_sessionIndex - 1].url == url) {
+            m_sessionIndex -= 1;
+            if (!cleanTitle.empty()) m_sessionHistory[m_sessionIndex].title = cleanTitle;
+            return;
+        }
+        if (m_sessionIndex + 1 < static_cast<int>(m_sessionHistory.size()) &&
+            m_sessionHistory[m_sessionIndex + 1].url == url) {
+            m_sessionIndex += 1;
+            if (!cleanTitle.empty()) m_sessionHistory[m_sessionIndex].title = cleanTitle;
+            return;
+        }
+        if (m_sessionIndex >= 0 && m_sessionIndex + 1 < static_cast<int>(m_sessionHistory.size())) {
+            m_sessionHistory.resize(static_cast<size_t>(m_sessionIndex + 1));
+        }
+        m_sessionHistory.push_back(SessionNavEntry{ url, cleanTitle });
+        if (m_sessionHistory.size() > 60) {
+            m_sessionHistory.erase(m_sessionHistory.begin());
+        }
+        m_sessionIndex = static_cast<int>(m_sessionHistory.size()) - 1;
+    }
+
+    void ShowNavHistoryPopup(bool forward, int anchorY) {
+        if (!m_navHistoryPopup || m_sessionIndex < 0 || m_sessionHistory.empty()) return;
+        std::vector<NavHistoryChoice> choices;
+        if (!forward) {
+            for (int i = m_sessionIndex - 1; i >= 0; --i) {
+                const auto& e = m_sessionHistory[static_cast<size_t>(i)];
+                NavHistoryChoice c;
+                c.targetIndex = i;
+                c.steps = i - m_sessionIndex;
+                c.title = e.title.empty() ? m_core.FormatHost(e.url) : e.title;
+                c.subtitle = m_core.FormatHost(e.url);
+                choices.push_back(std::move(c));
+            }
+        } else {
+            for (int i = m_sessionIndex + 1; i < static_cast<int>(m_sessionHistory.size()); ++i) {
+                const auto& e = m_sessionHistory[static_cast<size_t>(i)];
+                NavHistoryChoice c;
+                c.targetIndex = i;
+                c.steps = i - m_sessionIndex;
+                c.title = e.title.empty() ? m_core.FormatHost(e.url) : e.title;
+                c.subtitle = m_core.FormatHost(e.url);
+                choices.push_back(std::move(c));
+            }
+        }
+        if (choices.empty()) return;
+        HideAllOverlays();
+        m_navHistoryPopup->Show(RailWidth(), anchorY, forward ? L"Forward history" : L"Back history", std::move(choices));
+    }
+
+    void JumpSessionHistory(int targetIndex, int steps) {
+        if (!m_webview || steps == 0) return;
+        if (targetIndex < 0 || targetIndex >= static_cast<int>(m_sessionHistory.size())) return;
+        m_pendingJumpIndex = targetIndex;
+        std::wstring js = L"window.history.go(" + std::to_wstring(steps) + L");";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+        FocusWebView();
     }
 
     void UpdateWindowTitle() {
@@ -2771,6 +2857,10 @@ html:not(.nanami-has-kg) #rhs {
             CoTaskMemFree(title);
             if (!t.empty()) {
                 m_currentTitle = t;
+                if (m_sessionIndex >= 0 && m_sessionIndex < static_cast<int>(m_sessionHistory.size()) &&
+                    m_sessionHistory[static_cast<size_t>(m_sessionIndex)].url == m_currentUrl) {
+                    m_sessionHistory[static_cast<size_t>(m_sessionIndex)].title = t;
+                }
                 SetWindowTextW(m_hwnd, t.c_str());
                 return;
             }
@@ -2986,8 +3076,8 @@ html:not(.nanami-has-kg) #rhs {
         };
 
         pushTop(RailAction::Address, L"\uE774", L"Address (Ctrl+L or Ctrl+Space)");
-        pushTop(RailAction::Back, L"\uE72B", L"Back (Alt+Left)");
-        pushTop(RailAction::Forward, L"\uE72A", L"Forward (Alt+Right)");
+        pushTop(RailAction::Back, L"\uE72B", L"Back (Right-click or hold for history)");
+        pushTop(RailAction::Forward, L"\uE72A", L"Forward (Right-click or hold for history)");
         pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
 
         // Bottom 7 tool icons: Downloads -> Translate -> Scripts & Styles -> Passwords -> Ad Blocking -> History & Devices -> Settings
@@ -3358,16 +3448,62 @@ html:not(.nanami-has-kg) #rhs {
                 }
                 return 0;
 
-            case WM_LBUTTONDOWN:
+            case WM_LBUTTONDOWN: {
                 HideAllOverlays();
+                int x = static_cast<short>(LOWORD(lParam));
+                int y = static_cast<short>(HIWORD(lParam));
+                RailAction hit = HitTestRail(x, y);
+                m_longPressFired = false;
+                m_longPressAction = RailAction::None;
+                if ((hit == RailAction::Back && m_canGoBack) || (hit == RailAction::Forward && m_canGoForward)) {
+                    m_longPressAction = hit;
+                    m_longPressY = y;
+                    SetTimer(hwnd, kNavLongPressTimerId, 400, nullptr);
+                }
                 return 0;
+            }
+
+            case WM_TIMER: {
+                if (wParam == kNavLongPressTimerId) {
+                    KillTimer(hwnd, kNavLongPressTimerId);
+                    if (m_longPressAction == RailAction::Back || m_longPressAction == RailAction::Forward) {
+                        bool forward = (m_longPressAction == RailAction::Forward);
+                        m_longPressFired = true;
+                        m_longPressAction = RailAction::None;
+                        ShowNavHistoryPopup(forward, m_longPressY);
+                    }
+                    return 0;
+                }
+                break;
+            }
 
             case WM_LBUTTONUP: {
+                KillTimer(hwnd, kNavLongPressTimerId);
+                m_longPressAction = RailAction::None;
+                if (m_longPressFired) {
+                    m_longPressFired = false;
+                    return 0;
+                }
                 int x = static_cast<short>(LOWORD(lParam));
                 int y = static_cast<short>(HIWORD(lParam));
                 RailAction hit = HitTestRail(x, y);
                 if (hit != RailAction::None) {
                     TriggerRailAction(hit);
+                }
+                return 0;
+            }
+
+            case WM_RBUTTONUP: {
+                int x = static_cast<short>(LOWORD(lParam));
+                int y = static_cast<short>(HIWORD(lParam));
+                RailAction hit = HitTestRail(x, y);
+                if (hit == RailAction::Back && m_canGoBack) {
+                    ShowNavHistoryPopup(false, y);
+                    return 0;
+                }
+                if (hit == RailAction::Forward && m_canGoForward) {
+                    ShowNavHistoryPopup(true, y);
+                    return 0;
                 }
                 return 0;
             }
@@ -3623,6 +3759,18 @@ html:not(.nanami-has-kg) #rhs {
     std::unique_ptr<TranslatePanel> m_translate;
     std::unique_ptr<PromptCard> m_prompt;
     std::unique_ptr<ContextMenuPopup> m_contextMenu;
+    std::unique_ptr<NavHistoryPopup> m_navHistoryPopup;
+
+    struct SessionNavEntry {
+        std::wstring url;
+        std::wstring title;
+    };
+    std::vector<SessionNavEntry> m_sessionHistory;
+    int m_sessionIndex = -1;
+    int m_pendingJumpIndex = -1;
+    RailAction m_longPressAction = RailAction::None;
+    int m_longPressY = 0;
+    bool m_longPressFired = false;
     std::unique_ptr<AgentBridge> m_agentBridge;
     std::vector<UserScriptEntry> m_cachedScripts;
 

@@ -89,6 +89,7 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -1134,6 +1135,12 @@ private data class ConfirmActionState(
     val onConfirm: () -> Unit
 )
 
+private data class NavHistoryJumpEntry(
+    val title: String,
+    val host: String,
+    val steps: Int
+)
+
 private data class SearchEngineItem(
     val id: String,
     val name: String,
@@ -1593,6 +1600,46 @@ fun NanamiBrowserScreen(
     var pendingSaveCred by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingSaveIsUpdate by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<ConfirmActionState?>(null) }
+    var bingUiUpdating by remember { mutableStateOf(false) }
+    var navJumpTitle by remember { mutableStateOf<String?>(null) }
+    var navJumpEntries by remember { mutableStateOf<List<NavHistoryJumpEntry>>(emptyList()) }
+
+    LaunchedEffect(bingUiUpdating) {
+        if (bingUiUpdating) {
+            delay(2000)
+            bingUiUpdating = false
+        }
+    }
+
+    fun openNavHistoryJump(forward: Boolean) {
+        val list = webViewRef?.copyBackForwardList() ?: return
+        val cur = list.currentIndex
+        val items = mutableListOf<NavHistoryJumpEntry>()
+        if (!forward) {
+            for (i in (cur - 1) downTo 0) {
+                val item = list.getItemAtIndex(i) ?: continue
+                val u = item.url.orEmpty()
+                if (u.isBlank() || u == "about:blank" || u.startsWith("data:")) continue
+                val host = NanamiCore.formatHost(u).ifBlank { u }
+                val title = item.title?.takeIf { it.isNotBlank() } ?: host
+                items.add(NavHistoryJumpEntry(title = title, host = host, steps = i - cur))
+            }
+        } else {
+            for (i in (cur + 1) until list.size) {
+                val item = list.getItemAtIndex(i) ?: continue
+                val u = item.url.orEmpty()
+                if (u.isBlank() || u == "about:blank" || u.startsWith("data:")) continue
+                val host = NanamiCore.formatHost(u).ifBlank { u }
+                val title = item.title?.takeIf { it.isNotBlank() } ?: host
+                items.add(NavHistoryJumpEntry(title = title, host = host, steps = i - cur))
+            }
+        }
+        if (items.isEmpty()) return
+        mobileRailOpen = false
+        activeDrawer = ActiveDrawer.None
+        navJumpTitle = if (forward) "Forward history" else "Back history"
+        navJumpEntries = items
+    }
     val pageAutofillCreds = remember { mutableStateListOf<SavedPasswordItem>() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -1907,6 +1954,8 @@ fun NanamiBrowserScreen(
                     },
                     onBack = { webViewRef?.goBack() },
                     onForward = { webViewRef?.goForward() },
+                    onBackLongPress = { openNavHistoryJump(false) },
+                    onForwardLongPress = { openNavHistoryJump(true) },
                     onReloadOrStop = {
                         if (isLoading) webViewRef?.stopLoading()
                         else if (isShowingErrorPage && lastFailedUrl.isNotBlank()) navigate(lastFailedUrl)
@@ -2095,12 +2144,20 @@ fun NanamiBrowserScreen(
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
                                     if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                        if (isBetterBingUrl(url)) {
+                                            bingUiUpdating = true
+                                            view?.evaluateJavascript(ANDROID_BETTER_BING_VEIL_JS, null)
+                                        } else {
+                                            bingUiUpdating = false
+                                        }
                                         view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
                                         if (isYouTubeUrlMobile(url)) {
                                             val ytOn = youtubeAdblockEnabled && !NanamiCore.adblockIsSitePaused("youtube.com")
                                             view?.evaluateJavascript("window.__nanamiYtAdblockEnabled = $ytOn;", null)
                                             view?.evaluateJavascript(ANDROID_YT_ADBLOCK_JS, null)
                                         }
+                                    } else {
+                                        bingUiUpdating = false
                                     }
                                 }
 
@@ -2138,6 +2195,7 @@ fun NanamiBrowserScreen(
                                     val codeLabel = desc.ifBlank { "ERROR_$codeInt" }
 
                                     isLoading = false
+                                    bingUiUpdating = false
                                     isShowingErrorPage = true
                                     lastFailedUrl = failed
                                     currentUrl = failed
@@ -2203,6 +2261,10 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!isShowingErrorPage) {
                                         view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
+                                        if (isBetterBingUrl(url)) {
+                                            view?.evaluateJavascript(ANDROID_BETTER_BING_VEIL_JS, null)
+                                            view?.evaluateJavascript(ANDROID_BETTER_BING_JS, null)
+                                        }
                                         if (!isYouTubeUrlMobile(url) || youtubeAdblockEnabled) {
                                             injectCosmeticCssAndroid(view, url)
                                         }
@@ -2240,6 +2302,13 @@ fun NanamiBrowserScreen(
                                         }
                                         if (!isYouTubeUrlMobile(url) || youtubeAdblockEnabled) {
                                             injectCosmeticCssAndroid(view, url)
+                                        }
+                                        if (isBetterBingUrl(url)) {
+                                            view?.evaluateJavascript(ANDROID_BETTER_BING_JS) {
+                                                mainHandler.postDelayed({ bingUiUpdating = false }, 140)
+                                            }
+                                        } else {
+                                            bingUiUpdating = false
                                         }
                                         injectBingAppUpsellBlocker(view, url)
                                         injectScriptsIntoWebView(view, url, userScripts)
@@ -2347,6 +2416,8 @@ fun NanamiBrowserScreen(
                     },
                     onBack = { webViewRef?.goBack() },
                     onForward = { webViewRef?.goForward() },
+                    onBackLongPress = { openNavHistoryJump(false) },
+                    onForwardLongPress = { openNavHistoryJump(true) },
                     onReloadOrStop = {
                         if (isLoading) webViewRef?.stopLoading()
                         else if (isShowingErrorPage && lastFailedUrl.isNotBlank()) navigate(lastFailedUrl)
@@ -2395,6 +2466,8 @@ fun NanamiBrowserScreen(
                         mobileRailOpen = false
                         webViewRef?.goForward()
                     },
+                    onBackLongPress = { openNavHistoryJump(false) },
+                    onForwardLongPress = { openNavHistoryJump(true) },
                     onReloadOrStop = {
                         mobileRailOpen = false
                         if (isLoading) webViewRef?.stopLoading()
@@ -3789,6 +3862,135 @@ fun NanamiBrowserScreen(
             )
         }
 
+        // Smooth "Working on it..." overlay while BetterBing UI finishes applying on mobile
+        AnimatedVisibility(
+            visible = bingUiUpdating && !isStartPage && !isShowingErrorPage,
+            enter = fadeIn(tween(80)),
+            exit = fadeOut(tween(180))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0D0E12)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = OneUiBlue,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = "Working on it...",
+                        color = TextMuted,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Samsung One UI Multi-Page Back / Forward History Jump Panel (triggered by long-pressing Back/Forward)
+        navJumpTitle?.let { headerTitle ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        navJumpTitle = null
+                    }
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 400.dp)
+                        .heightIn(max = 460.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(PanelBg)
+                        .border(1.dp, CardBorder, RoundedCornerShape(22.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = headerTitle,
+                            color = TextPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CardBg)
+                                .clickable { navJumpTitle = null },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(navJumpEntries) { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(CardBg)
+                                    .clickable {
+                                        navJumpTitle = null
+                                        webViewRef?.goBackOrForward(entry.steps)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.title,
+                                        color = TextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = entry.host,
+                                        color = TextMuted,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MasterOnBg)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (entry.steps < 0) "${entry.steps}" else "+${entry.steps}",
+                                        color = OneUiBlue,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Samsung One UI Confirmation Dialog (protects destructive delete/clear actions from accidental taps)
         pendingConfirm?.let { confirm ->
             Box(
@@ -3884,6 +4086,8 @@ private fun MobileGridMenuOverlay(
     onOpenSpotlight: () -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
+    onBackLongPress: () -> Unit = {},
+    onForwardLongPress: () -> Unit = {},
     onReloadOrStop: () -> Unit,
     onToggleDesktopSite: () -> Unit,
     onOpenInApp: () -> Unit,
@@ -3965,10 +4169,10 @@ private fun MobileGridMenuOverlay(
                 }
             }
 
-            // Compact Navigation Strip: Back | Forward | Reload | Desktop
+            // Compact Navigation Strip: Back | Forward | Reload | Desktop (long-press Back/Fwd for multi-page history)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowBack, "Back", enabled = canGoBack, accent = false, modifier = Modifier.weight(1f), onClick = onBack)
-                MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowForward, "Fwd", enabled = canGoForward, accent = false, modifier = Modifier.weight(1f), onClick = onForward)
+                MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowBack, "Back", enabled = canGoBack, accent = false, modifier = Modifier.weight(1f), onLongClick = onBackLongPress, onClick = onBack)
+                MobileCompactPill(Icons.AutoMirrored.Rounded.ArrowForward, "Fwd", enabled = canGoForward, accent = false, modifier = Modifier.weight(1f), onLongClick = onForwardLongPress, onClick = onForward)
                 MobileCompactPill(
                     if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
                     if (isLoading) "Stop" else "Reload",
@@ -4017,6 +4221,7 @@ private fun MobileGridMenuOverlay(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MobileCompactPill(
     icon: ImageVector,
@@ -4024,6 +4229,7 @@ private fun MobileCompactPill(
     enabled: Boolean,
     accent: Boolean,
     modifier: Modifier,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val bg = when {
@@ -4041,7 +4247,11 @@ private fun MobileCompactPill(
             .height(38.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
-            .clickable(enabled = enabled, onClick = onClick)
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
@@ -4509,6 +4719,8 @@ private fun NanamiNavigationRail(
     onOpenSpotlight: () -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
+    onBackLongPress: () -> Unit = {},
+    onForwardLongPress: () -> Unit = {},
     onReloadOrStop: () -> Unit,
     onToggleDrawer: (ActiveDrawer) -> Unit
 ) {
@@ -4532,9 +4744,9 @@ private fun NanamiNavigationRail(
 
         RailIconButton(Icons.Rounded.Public, "Address", accent = true, enabled = true, onClick = onOpenSpotlight)
         Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", accent = false, enabled = canGoBack, onClick = onBack)
+        RailIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", accent = false, enabled = canGoBack, onLongClick = onBackLongPress, onClick = onBack)
         Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", accent = false, enabled = canGoForward, onClick = onForward)
+        RailIconButton(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", accent = false, enabled = canGoForward, onLongClick = onForwardLongPress, onClick = onForward)
         Spacer(Modifier.height(4.dp))
         RailIconButton(
             if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
@@ -4588,8 +4800,16 @@ private fun SettingsActionRow(icon: ImageVector, title: String, subtitle: String
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RailIconButton(icon: ImageVector, description: String, accent: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun RailIconButton(
+    icon: ImageVector,
+    description: String,
+    accent: Boolean,
+    enabled: Boolean,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
     val bg = if (accent) AccentPill else Color.Transparent
     val tint = when {
         !enabled -> TextMuted.copy(alpha = 0.35f)
@@ -4597,7 +4817,11 @@ private fun RailIconButton(icon: ImageVector, description: String, accent: Boole
         else -> Color(0xFFE2E5EE)
     }
     Box(
-        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(bg).clickable(enabled = enabled, onClick = onClick),
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, description, tint = tint, modifier = Modifier.size(18.dp))
