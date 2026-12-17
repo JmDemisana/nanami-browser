@@ -1669,19 +1669,82 @@ private:
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(antiUpsellScript, nullptr);
 
-        // 2a-ter. Adapt Bing & Google search pages to narrow/half-screen viewports (no horizontal scroll!)
+        // 2a-ter. Adapt Bing & Google search pages to viewport width (balanced centered layout on fullscreen + zero horizontal scroll on narrow/half-screen)
         const wchar_t* responsiveSearchScript = LR"JS((() => {
             if (window.__nanamiResponsiveSearch) return;
             const host = (location.hostname || '').toLowerCase();
             const path = (location.pathname || '').toLowerCase();
-            const isBingSearch = /(^|\.)bing\.com$/.test(host) && (path === '/' || path.startsWith('/search'));
-            const isGoogleSearch = /(^|\.)google\.[a-z.]+$/.test(host) && (path === '/' || path.startsWith('/search'));
+            const isBingSearch = /(^|\.)bing\.com$/.test(host) && path.startsWith('/search');
+            const isGoogleSearch = /(^|\.)google\.[a-z.]+$/.test(host) && path.startsWith('/search');
             if (!isBingSearch && !isGoogleSearch) return;
             window.__nanamiResponsiveSearch = true;
 
             const css = isBingSearch ? `
+html, body { max-width: 100vw !important; overflow-x: clip !important; }
+#b_content {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  align-items: flex-start !important;
+  column-gap: 28px !important;
+  row-gap: 16px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: min(1120px, calc(100vw - 48px)) !important;
+  margin: 0 auto !important;
+  padding: 12px 24px 28px !important;
+  box-sizing: border-box !important;
+}
+html.nanami-has-kg #b_content {
+  max-width: min(1380px, calc(100vw - 48px)) !important;
+}
+#b_pole, #b_tween {
+  flex: 1 0 100% !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  box-sizing: border-box !important;
+}
+#b_results {
+  flex: 1 1 560px !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  float: none !important;
+}
+#b_results > li, #b_results .b_algo, #b_results .b_ans, #b_results .b_caption, #b_results .b_caption p,
+#b_results .gs_cit, #b_results .b_tpcn, #b_results .b_title, #b_results .b_paractl,
+#b_results .b_deep, #b_results .b_deepdesk, #b_results .b_vlist2col, #b_pole > div {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+}
+html:not(.nanami-has-kg) #b_context {
+  display: none !important;
+}
+html.nanami-has-kg #b_context {
+  flex: 0 0 360px !important;
+  width: 360px !important;
+  min-width: 0 !important;
+  max-width: 360px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  float: none !important;
+}
+.b_pag {
+  width: 100% !important;
+  max-width: 100% !important;
+  margin-left: 0 !important;
+  padding-left: 0 !important;
+}
 @media (max-width: 1080px) {
-  html, body { max-width: 100vw !important; overflow-x: clip !important; }
   #b_header, #b_content, #b_footer, .b_footer {
     width: 100% !important; min-width: 0 !important; max-width: 100vw !important; box-sizing: border-box !important;
   }
@@ -1694,24 +1757,94 @@ private:
     margin-left: 0 !important; padding-left: 0 !important; max-width: 100% !important; overflow-x: auto !important; scrollbar-width: none !important;
   }
   #b_content {
-    display: flex !important; flex-direction: column !important;
-    padding-left: 14px !important; padding-right: 14px !important; margin-left: 0 !important;
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    padding: 10px 14px 24px !important;
+    max-width: 100vw !important;
   }
-  #b_results, #b_context, #b_tween, .b_pag {
-    width: 100% !important; min-width: 0 !important; max-width: 100% !important;
-    float: none !important; margin-left: 0 !important; margin-right: 0 !important;
-    padding-left: 0 !important; padding-right: 0 !important; box-sizing: border-box !important;
+  #b_results {
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
   }
-  #b_results > li, #b_context > li, .b_algo, .b_ans {
-    width: 100% !important; min-width: 0 !important; max-width: 100% !important;
-    box-sizing: border-box !important; overflow-wrap: anywhere !important;
+  html.nanami-has-kg #b_context {
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
   }
+  #b_context > li, #b_context * { max-width: 100% !important; box-sizing: border-box !important; }
+  #b_results > li, #b_context > li, .b_algo, .b_ans { overflow-wrap: anywhere !important; }
   #b_results img, #b_context img, #b_results video { max-width: 100% !important; height: auto !important; }
 }
 ` : `
+html, body { max-width: 100vw !important; overflow-x: clip !important; }
+#cnt, #main, #botstuff, #footcnt, .s6JM6d {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100vw !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  box-sizing: border-box !important;
+}
+#rcnt {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  align-items: flex-start !important;
+  column-gap: 32px !important;
+  row-gap: 16px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: min(1120px, calc(100vw - 48px)) !important;
+  margin: 0 auto !important;
+  padding: 0 24px 28px !important;
+  box-sizing: border-box !important;
+}
+html.nanami-has-kg #rcnt {
+  max-width: min(1380px, calc(100vw - 48px)) !important;
+}
+#center_col {
+  flex: 1 1 560px !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding: 0 !important;
+  float: none !important;
+}
+#res, #search, #rso, .MjjYud, .g, .N54PNb, .VwiC3b, .IsZvec, .s6JM6d > div {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+}
+html:not(.nanami-has-kg) #rhs {
+  display: none !important;
+}
+html.nanami-has-kg #rhs {
+  flex: 0 0 380px !important;
+  width: 380px !important;
+  min-width: 0 !important;
+  max-width: 380px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  float: none !important;
+  position: static !important;
+}
+#appbar, .appbar {
+  max-width: min(1080px, calc(100vw - 48px)) !important;
+  margin: 0 auto !important;
+  padding-left: 24px !important;
+  padding-right: 24px !important;
+  box-sizing: border-box !important;
+}
+html.nanami-has-kg #appbar, html.nanami-has-kg .appbar {
+  max-width: min(1360px, calc(100vw - 48px)) !important;
+}
+#result-stats, .appbar > div { margin-left: 0 !important; padding-left: 0 !important; }
 @media (max-width: 1080px) {
-  html, body { max-width: 100vw !important; overflow-x: clip !important; }
-  body.srp, #searchform, .tsf, .A8SBwf, .RNNXgb, #top_nav, #hdtb, #appbar, .appbar, #cnt, #rcnt, #main, #botstuff, #footcnt, .s6JM6d {
+  body.srp, #searchform, .tsf, .A8SBwf, .RNNXgb, #top_nav, #hdtb, #appbar, .appbar {
     width: 100% !important; min-width: 0 !important; max-width: 100vw !important;
     margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important;
   }
@@ -1723,28 +1856,52 @@ private:
     max-width: 100vw !important; overflow-x: auto !important; scrollbar-width: none !important;
   }
   #rcnt {
-    display: flex !important; flex-direction: column !important;
-    padding-left: 14px !important; padding-right: 14px !important;
+    flex-direction: column !important;
+    max-width: 100vw !important;
+    padding: 0 14px 24px !important;
   }
-  #center_col, #rhs, #res, #search, #rso, .MjjYud, .g, .appbar > div, #result-stats {
-    width: 100% !important; min-width: 0 !important; max-width: 100% !important;
-    margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important;
-    float: none !important; position: static !important; box-sizing: border-box !important;
+  html.nanami-has-kg #rhs {
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin-top: 12px !important;
   }
-  #rhs { margin-top: 16px !important; }
   #center_col *, #rhs * { max-width: 100% !important; box-sizing: border-box !important; }
   #rso a, #rso span, #rso div { overflow-wrap: anywhere !important; }
 }
 `;
+            const updateKg = () => {
+                const side = document.getElementById(isBingSearch ? 'b_context' : 'rhs');
+                let hasKg = false;
+                if (side) {
+                    const txt = (side.innerText || '').trim();
+                    const meaningfulChildren = side.querySelectorAll('li, .b_entityTP, .kp-wholepage, [data-attrid], .osrp-blk, .b_ans').length;
+                    hasKg = txt.length > 35 && meaningfulChildren > 0;
+                }
+                document.documentElement.classList.toggle('nanami-has-kg', hasKg);
+            };
             const apply = () => {
-                if (document.getElementById('nanami-responsive-search')) return;
-                const st = document.createElement('style');
-                st.id = 'nanami-responsive-search';
-                st.textContent = css;
-                (document.head || document.documentElement).appendChild(st);
+                if (!document.getElementById('nanami-responsive-search')) {
+                    const st = document.createElement('style');
+                    st.id = 'nanami-responsive-search';
+                    st.textContent = css;
+                    (document.head || document.documentElement).appendChild(st);
+                }
+                updateKg();
             };
             if (document.head || document.documentElement) apply();
-            document.addEventListener('DOMContentLoaded', apply, { once: true });
+            document.addEventListener('DOMContentLoaded', () => {
+                apply();
+                setTimeout(updateKg, 450);
+                setTimeout(updateKg, 1400);
+                if (document.body) {
+                    let t = null;
+                    new MutationObserver(() => {
+                        if (t) return;
+                        t = setTimeout(() => { t = null; updateKg(); }, 250);
+                    }).observe(document.body, { childList: true, subtree: true });
+                }
+            }, { once: true });
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(responsiveSearchScript, nullptr);
 

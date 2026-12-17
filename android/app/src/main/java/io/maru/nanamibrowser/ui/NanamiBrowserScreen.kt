@@ -1239,36 +1239,63 @@ private const val ANDROID_BG_MEDIA_JS = """
 
 private const val ANDROID_RESPONSIVE_SEARCH_JS = """
 (() => {
-  if (document.getElementById('nanami-responsive-search')) return;
   const host = (location.hostname || '').toLowerCase();
   const path = (location.pathname || '').toLowerCase();
-  const isBing = /(^|\.)bing\.com$/.test(host) && (path === '/' || path.startsWith('/search'));
-  const isGoogle = /(^|\.)google\.[a-z.]+$/.test(host) && (path === '/' || path.startsWith('/search'));
+  const isBing = /(^|\.)bing\.com$/.test(host) && path.startsWith('/search');
+  const isGoogle = /(^|\.)google\.[a-z.]+$/.test(host) && path.startsWith('/search');
   if (!isBing && !isGoogle) return;
-  const st = document.createElement('style');
-  st.id = 'nanami-responsive-search';
-  st.textContent = isBing ? `
+  const updateKg = () => {
+    const side = document.getElementById(isBing ? 'b_context' : 'rhs');
+    let hasKg = false;
+    if (side) {
+      const txt = (side.innerText || '').trim();
+      const cnt = side.querySelectorAll('li, .b_entityTP, .kp-wholepage, [data-attrid], .osrp-blk, .b_ans').length;
+      hasKg = txt.length > 35 && cnt > 0;
+    }
+    document.documentElement.classList.toggle('nanami-has-kg', hasKg);
+  };
+  if (!document.getElementById('nanami-responsive-search')) {
+    const st = document.createElement('style');
+    st.id = 'nanami-responsive-search';
+    st.textContent = isBing ? `
+html, body { max-width: 100vw !important; overflow-x: clip !important; }
+#b_content { display: flex !important; flex-direction: row !important; flex-wrap: wrap !important; align-items: flex-start !important; column-gap: 24px !important; row-gap: 14px !important; width: 100% !important; min-width: 0 !important; max-width: min(1120px, calc(100vw - 32px)) !important; margin: 0 auto !important; padding: 10px 16px 24px !important; box-sizing: border-box !important; }
+html.nanami-has-kg #b_content { max-width: min(1380px, calc(100vw - 32px)) !important; }
+#b_pole, #b_tween { flex: 1 0 100% !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important; margin-left: 0 !important; padding-left: 0 !important; box-sizing: border-box !important; }
+#b_results { flex: 1 1 560px !important; width: auto !important; min-width: 0 !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; float: none !important; }
+#b_results > li, #b_results .b_algo, #b_results .b_ans, #b_results .b_caption, #b_results .b_caption p, #b_results .b_deep, #b_results .b_vlist2col { width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important; }
+html:not(.nanami-has-kg) #b_context { display: none !important; }
+html.nanami-has-kg #b_context { flex: 0 0 360px !important; width: 360px !important; min-width: 0 !important; max-width: 360px !important; margin: 0 !important; padding: 0 !important; float: none !important; }
 @media (max-width: 1080px) {
-  html, body { max-width: 100vw !important; overflow-x: clip !important; }
   #b_header, #b_content, #b_footer, .b_footer { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; box-sizing: border-box !important; }
   #b_header { padding-left: 12px !important; padding-right: 12px !important; }
   #sb_form, .b_searchboxForm { width: auto !important; min-width: 0 !important; max-width: calc(100vw - 24px) !important; margin-left: 0 !important; }
   .b_scopebar, .b_scopebar ul { margin-left: 0 !important; padding-left: 0 !important; max-width: 100% !important; overflow-x: auto !important; }
-  #b_content { display: flex !important; flex-direction: column !important; padding-left: 12px !important; padding-right: 12px !important; margin-left: 0 !important; }
-  #b_results, #b_context, #b_tween, .b_pag { width: 100% !important; min-width: 0 !important; max-width: 100% !important; float: none !important; margin-left: 0 !important; padding-left: 0 !important; padding-right: 0 !important; box-sizing: border-box !important; }
-  #b_results > li, #b_context > li, .b_algo, .b_ans { width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important; overflow-wrap: anywhere !important; }
+  #b_content { flex-direction: column !important; flex-wrap: nowrap !important; padding: 10px 12px 24px !important; max-width: 100vw !important; }
+  #b_results { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; }
+  html.nanami-has-kg #b_context { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; }
+  #b_context > li, #b_context * { max-width: 100% !important; box-sizing: border-box !important; }
+  #b_results > li, #b_context > li, .b_algo, .b_ans { overflow-wrap: anywhere !important; }
 }
 ` : `
+html, body { max-width: 100vw !important; overflow-x: clip !important; }
+#rcnt { display: flex !important; flex-direction: row !important; align-items: flex-start !important; gap: 28px !important; width: 100% !important; min-width: 0 !important; max-width: min(1080px, calc(100vw - 32px)) !important; margin: 0 auto !important; padding: 0 16px 24px !important; box-sizing: border-box !important; }
+html.nanami-has-kg #rcnt { max-width: min(1360px, calc(100vw - 32px)) !important; }
+#center_col { flex: 1 1 auto !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; float: none !important; }
+#res, #search, #rso, .MjjYud, .g, .N54PNb, .VwiC3b { width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important; }
+html:not(.nanami-has-kg) #rhs { display: none !important; }
+html.nanami-has-kg #rhs { flex: 0 0 360px !important; width: 360px !important; min-width: 0 !important; max-width: 360px !important; margin: 0 !important; padding: 0 !important; float: none !important; position: static !important; }
 @media (max-width: 1080px) {
-  html, body { max-width: 100vw !important; overflow-x: clip !important; }
-  body.srp, #searchform, .tsf, .A8SBwf, .RNNXgb, #top_nav, #hdtb, #appbar, .appbar, #cnt, #rcnt, #main, #botstuff, .s6JM6d { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }
+  body.srp, #searchform, .tsf, .A8SBwf, .RNNXgb, #top_nav, #hdtb, #appbar, .appbar, #cnt, #main, #botstuff, .s6JM6d { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }
   #hdtb-msb, #hdtb-s, .crJ18e { padding-left: 12px !important; padding-right: 12px !important; margin-left: 0 !important; max-width: 100vw !important; overflow-x: auto !important; }
-  #rcnt { display: flex !important; flex-direction: column !important; padding-left: 12px !important; padding-right: 12px !important; }
-  #center_col, #rhs, #res, #search, #rso, .MjjYud, .g { width: 100% !important; min-width: 0 !important; max-width: 100% !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; float: none !important; position: static !important; box-sizing: border-box !important; }
+  #rcnt { flex-direction: column !important; max-width: 100vw !important; padding: 0 12px 24px !important; }
+  html.nanami-has-kg #rhs { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; }
   #center_col *, #rhs * { max-width: 100% !important; box-sizing: border-box !important; }
 }
 `;
-  (document.head || document.documentElement).appendChild(st);
+    (document.head || document.documentElement).appendChild(st);
+  }
+  updateKg();
 })();
 """
 
@@ -2159,6 +2186,7 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
                                         isShowingErrorPage = false
+                                        view?.evaluateJavascript(ANDROID_RESPONSIVE_SEARCH_JS, null)
                                     }
                                     if (!isStartPage && !isShowingErrorPage && !url.isNullOrBlank() && !url.startsWith("file:///android_asset/")) {
                                         val title = view?.title?.takeIf { it.isNotBlank() } ?: NanamiCore.formatHost(url)
