@@ -32,6 +32,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import android.net.http.SslError
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -205,6 +207,21 @@ private fun composeUserAgent(deviceIdx: Int, browserIdx: Int): String {
         5 -> "Mozilla/5.0 ($osToken) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/130.0.0.0 ${mob}Safari/537.36"
         else -> "Mozilla/5.0 ($osToken) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 ${mob}Safari/537.36 NanamiBrowser/0.2"
     }
+}
+
+private const val GOOGLE_AUTH_MOBILE_UA =
+    "Mozilla/5.0 (Android 15; Mobile; rv:138.0) Gecko/138.0 Firefox/138.0"
+
+private fun isGoogleAuthUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val host = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
+    if (host.isBlank()) return false
+    return host == "accounts.google.com" ||
+        host.startsWith("accounts.google.") ||
+        host == "accounts.youtube.com" ||
+        host == "myaccount.google.com" ||
+        host == "gds.google.com" ||
+        host == "consent.google.com"
 }
 
 private data class UserScriptItem(
@@ -1665,10 +1682,15 @@ fun NanamiBrowserScreen(
         wv?.loadDataWithBaseURL("about:blank", buildStartPageHtml(isTablet), "text/html", "UTF-8", null)
     }
 
-    fun applyEffectiveUserAgent(reloadPage: Boolean) {
+    fun effectiveUserAgentForUrl(url: String?): String {
+        if (isGoogleAuthUrl(url)) return GOOGLE_AUTH_MOBILE_UA
         val effDevice = if (desktopSiteMode) 1 else devicePresetIdx
+        return composeUserAgent(effDevice, browserPresetIdx)
+    }
+
+    fun applyEffectiveUserAgent(reloadPage: Boolean) {
         webViewRef?.settings?.apply {
-            userAgentString = composeUserAgent(effDevice, browserPresetIdx)
+            userAgentString = effectiveUserAgentForUrl(currentUrl)
             useWideViewPort = true
             loadWithOverviewMode = true
         }
@@ -1682,6 +1704,7 @@ fun NanamiBrowserScreen(
         isStartPage = false
         isShowingErrorPage = false
         setWebViewZoomAllowed(webViewRef, true)
+        webViewRef?.settings?.userAgentString = effectiveUserAgentForUrl(url)
         currentUrl = url
         blockedOnPage = 0
         mobileRailOpen = false
@@ -1936,7 +1959,12 @@ fun NanamiBrowserScreen(
                                 mediaPlaybackRequiresUserGesture = false
                                 setSupportMultipleWindows(true)
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                userAgentString = composeUserAgent(devicePresetIdx, browserPresetIdx)
+                                userAgentString = effectiveUserAgentForUrl(initialUrl)
+                                runCatching {
+                                    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                                        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(this, emptySet())
+                                    }
+                                }
                             }
 
                             addJavascriptInterface(
@@ -2008,6 +2036,7 @@ fun NanamiBrowserScreen(
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString() ?: return null
                                     if (request.isForMainFrame) return null
+                                    if (isGoogleAuthUrl(currentUrl) || isGoogleAuthUrl(reqUrl)) return null
                                     if (!youtubeAdblockEnabled && isYouTubeUrlMobile(currentUrl)) return null
                                     if (NanamiCore.adblockShouldBlock(reqUrl, currentUrl, 0)) {
                                         blockedOnPage += 1
@@ -2020,7 +2049,18 @@ fun NanamiBrowserScreen(
                                     val uri = request?.url ?: return false
                                     val rawUrl = uri.toString()
                                     val scheme = uri.scheme?.lowercase().orEmpty()
-                                    if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob") {
+                                    if (scheme == "http" || scheme == "https") {
+                                        if (request.isForMainFrame && view != null) {
+                                            val desiredUa = effectiveUserAgentForUrl(rawUrl)
+                                            if (view.settings.userAgentString != desiredUa) {
+                                                view.settings.userAgentString = desiredUa
+                                                view.loadUrl(rawUrl)
+                                                return true
+                                            }
+                                        }
+                                        return false
+                                    }
+                                    if (scheme == "about" || scheme == "data" || scheme == "blob") {
                                         return false
                                     }
                                     if (scheme == "intent") {

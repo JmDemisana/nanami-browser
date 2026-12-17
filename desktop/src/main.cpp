@@ -20,6 +20,7 @@
 
 #include "agent_bridge.h"
 #include "autofill_script.h"
+#include "better_bing.h"
 #include "browser_store.h"
 #include "context_menu.h"
 #include "core_bridge.h"
@@ -1811,166 +1812,22 @@ private:
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(antiUpsellScript, nullptr);
 
-        // 2a-ter. Adapt Desktop Bing & Google search pages cleanly using their real DOM structures (#b_mcw on Bing, .YNk70c CSS Grid on Google)
-        const wchar_t* responsiveSearchScript = LR"JS((() => {
+        // 2a-ter. BetterBing full UI & responsive overhaul (preserves real Bing search & Microsoft Rewards)
+        {
+            std::wstring betterBingScript = nanami::BuildBetterBingScript();
+            m_webview->AddScriptToExecuteOnDocumentCreated(betterBingScript.c_str(), nullptr);
+        }
+
+        // 2a-quater. Adapt Desktop Google search pages cleanly using their real .YNk70c CSS Grid
+        const wchar_t* responsiveGoogleScript = LR"JS((() => {
             if (window.__nanamiResponsiveSearch) return;
             const host = (location.hostname || '').toLowerCase();
             const path = (location.pathname || '').toLowerCase();
-            const isBingSearch = /(^|\.)bing\.com$/.test(host) && path.startsWith('/search');
             const isGoogleSearch = /(^|\.)google\.[a-z.]+$/.test(host) && path.startsWith('/search');
-            if (!isBingSearch && !isGoogleSearch) return;
+            if (!isGoogleSearch) return;
             window.__nanamiResponsiveSearch = true;
 
-            const css = isBingSearch ? `
-html, body { max-width: 100vw !important; overflow-x: clip !important; }
-body { min-width: 0 !important; }
-#b_header { min-width: 0 !important; width: 100% !important; max-width: 100vw !important; }
-
-/* Variant B: Standard Bing (no #b_mcw wrapper) */
-#b_content:not(:has(#b_mcw)) {
-  display: flex !important;
-  flex-direction: row !important;
-  flex-wrap: wrap !important;
-  align-items: flex-start !important;
-  column-gap: 36px !important;
-  row-gap: 16px !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: min(1160px, calc(100vw - 48px)) !important;
-  margin: 0 auto !important;
-  padding: 20px 24px 36px !important;
-  box-sizing: border-box !important;
-}
-html.nanami-has-kg #b_content:not(:has(#b_mcw)) {
-  max-width: min(1420px, calc(100vw - 48px)) !important;
-}
-#b_content:not(:has(#b_mcw)) > main {
-  display: block !important;
-  flex: 1 1 560px !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  margin: 0 !important;
-  padding: 0 !important;
-}
-#b_content:not(:has(#b_mcw)) > aside {
-  display: block !important;
-  flex: 0 0 380px !important;
-  width: 380px !important;
-  min-width: 0 !important;
-  max-width: 380px !important;
-  margin: 0 !important;
-  padding: 0 !important;
-}
-html:not(.nanami-has-kg) #b_content:not(:has(#b_mcw)) > aside {
-  display: none !important;
-}
-
-/* Variant A: Copilot / Wide Bing (#b_mcw wrapper) */
-#b_content:has(#b_mcw) {
-  display: block !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100vw !important;
-  margin: 0 !important;
-  padding: 20px 24px 36px !important;
-  box-sizing: border-box !important;
-}
-#b_content:has(#b_mcw) > main {
-  display: block !important;
-  width: 100% !important;
-  margin: 0 !important;
-  padding: 0 !important;
-}
-#b_mcw {
-  display: flex !important;
-  flex-direction: row !important;
-  flex-wrap: wrap !important;
-  align-items: flex-start !important;
-  column-gap: 36px !important;
-  row-gap: 16px !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: min(1160px, calc(100vw - 48px)) !important;
-  margin: 0 auto !important;
-  box-sizing: border-box !important;
-}
-html.nanami-has-kg #b_mcw {
-  max-width: min(1420px, calc(100vw - 48px)) !important;
-}
-#b_topw, #b_pole {
-  flex: 1 0 100% !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  margin: 0 0 12px 0 !important;
-  padding: 0 !important;
-  box-sizing: border-box !important;
-}
-#b_mcw > aside { display: contents !important; }
-#b_mcw > #b_results { flex: 1 1 560px !important; }
-
-/* Shared results, tween, and sidebar rules */
-#b_tween {
-  position: static !important;
-  width: 100% !important;
-  margin: 0 0 14px 0 !important;
-  padding: 0 !important;
-}
-#b_results {
-  display: block !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  float: none !important;
-}
-#b_results > li, #b_results .b_algo, #b_results .b_ans, #b_results .b_caption, #b_results .b_caption p,
-#b_results .b_deep, #b_results .b_deepdesk, #b_results .b_vlist2col {
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
-html:not(.nanami-has-kg) #b_context { display: none !important; }
-html.nanami-has-kg #b_context {
-  display: block !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  float: none !important;
-}
-html.nanami-has-kg #b_mcw #b_context {
-  flex: 0 0 380px !important;
-  width: 380px !important;
-  max-width: 380px !important;
-}
-
-@media (max-width: 1080px) {
-  :root { --bminwidth: 0px !important; --rgutter: 0px !important; --wideansw: 100% !important; }
-  #id_h { display: none !important; }
-  #sb_form { max-width: calc(100vw - 24px) !important; }
-  .b_searchboxForm { max-width: calc(100vw - 110px) !important; }
-  .b_scopebar { max-width: calc(100vw - 28px) !important; overflow-x: auto !important; scrollbar-width: none !important; }
-  #b_content:not(:has(#b_mcw)), #b_mcw {
-    flex-direction: column !important;
-    flex-wrap: nowrap !important;
-    max-width: 100% !important;
-  }
-  #b_content:not(:has(#b_mcw)), #b_content:has(#b_mcw) { padding: 16px 14px 28px !important; }
-  #b_content:not(:has(#b_mcw)) > main,
-  #b_content:not(:has(#b_mcw)) > aside,
-  html.nanami-has-kg #b_mcw #b_context {
-    flex: 1 1 auto !important;
-    width: 100% !important;
-    max-width: 100% !important;
-  }
-  #b_results > li, #b_context > li { overflow-wrap: anywhere !important; }
-  #b_results img, #b_context img { max-width: 100% !important; height: auto !important; }
-}
-` : `
+            const css = `
 html, body { max-width: 100vw !important; overflow-x: clip !important; }
 html:not(.nanami-has-kg) #rcnt #center_col,
 html:not(.nanami-has-kg) #rcnt .ufC5Cb {
@@ -2007,11 +1864,11 @@ html:not(.nanami-has-kg) #rhs {
 }
 `;
             const updateKg = () => {
-                const side = document.getElementById(isBingSearch ? 'b_context' : 'rhs');
+                const side = document.getElementById('rhs');
                 let hasKg = false;
                 if (side) {
                     const txt = (side.innerText || '').trim();
-                    const meaningful = side.querySelectorAll('li, .b_entityTP, .kp-wholepage, [data-attrid], .osrp-blk, .b_ans, .b_rs').length;
+                    const meaningful = side.querySelectorAll('li, .kp-wholepage, [data-attrid], .osrp-blk').length;
                     hasKg = txt.length > 35 && meaningful > 0;
                 }
                 document.documentElement.classList.toggle('nanami-has-kg', hasKg);
@@ -2039,7 +1896,7 @@ html:not(.nanami-has-kg) #rhs {
                 }
             }, { once: true });
         })();)JS";
-        m_webview->AddScriptToExecuteOnDocumentCreated(responsiveSearchScript, nullptr);
+        m_webview->AddScriptToExecuteOnDocumentCreated(responsiveGoogleScript, nullptr);
 
         // 2b. Minimal dark custom right-click context menu
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview11))) && m_webview11) {
