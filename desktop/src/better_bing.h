@@ -408,7 +408,7 @@ body:has(> #OverlayIFrame[style*="display:block"]) #nanami-bing-bar {
 #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, .b_msg, #bnp_container, .bnp_cookie_banner,
 .b_scopebar_promo, #qs_searchBoxOuter,
 .b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .rslist_head, .rslist, [class*="rslist"], .nb-hide-rs,
-.copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .sc_items, .copans_sc .b_slideexp,
+.copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .copans_sc .sc_items, .copans_sc .b_slideexp,
 #rfPane, #rfPaneIn, #rfPaneGroup, #rfCarousel, div.touchQuery[aria-label="Suggested searches"], [aria-label="Suggested searches"],
 .mm_rel, .mm_rel_container, .vrp_rs_acf, .vrp_ts_acf, span.relatedGroup, div.relatedGroup, a.suggestion-item,
 .carousel:has(a.suggestion-item), .carousel-controls:has(a.suggestion-item), .b_slideexp:has(a.suggestion-item),
@@ -422,10 +422,7 @@ body:has(> #OverlayIFrame[style*="display:block"]) #nanami-bing-bar {
   display: none !important;
 }
 .nb-hide-expand,
-.b_acf_expansion_gradient_overlay,
-[data-compactexpansionid][data-expanded="true"] .b_acf_expansion_control,
-.b_acf_answer_expansion_control:has([aria-expanded="true"]),
-.dict-definition-expand-footer:has([aria-expanded="true"]) {
+.b_acf_expansion_gradient_overlay {
   display: none !important;
 }
 div.cht_txt_obs, .cht_txt_obs {
@@ -1085,7 +1082,7 @@ inline std::wstring GetBetterBingJs() {
     }
   };
   const cleanExtraSuggestions = () => {
-    document.querySelectorAll('.copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .sc_items, #rfPane, #rfPaneIn, #rfPaneGroup, #rfCarousel, .mm_rel, .mm_rel_container, .vrp_rs_acf, .vrp_ts_acf, span.relatedGroup, div.relatedGroup, a.suggestion-item, [aria-label="Suggested searches"], .rslist_head, .rslist, [class*="rslist"], .b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .ins_exp.rsq, #rsq, .rsqi, .irsc, .carousel:has(a.suggestion-item), .carousel-controls:has(a.suggestion-item), .b_slideexp:has(a.suggestion-item)').forEach((el) => el.classList.add('nb-hide-rs'));
+    document.querySelectorAll('.copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .copans_sc .sc_items, #rfPane, #rfPaneIn, #rfPaneGroup, #rfCarousel, .mm_rel, .mm_rel_container, .vrp_rs_acf, .vrp_ts_acf, span.relatedGroup, div.relatedGroup, a.suggestion-item, [aria-label="Suggested searches"], .rslist_head, .rslist, [class*="rslist"], .b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .ins_exp.rsq, #rsq, .rsqi, .irsc, .carousel:has(a.suggestion-item), .carousel-controls:has(a.suggestion-item), .b_slideexp:has(a.suggestion-item)').forEach((el) => el.classList.add('nb-hide-rs'));
     document.querySelectorAll('.irsc').forEach((el) => {
       const li = el.closest('li');
       if (li) li.classList.add('nb-hide-rs');
@@ -1169,7 +1166,7 @@ inline std::wstring GetBetterBingJs() {
 
 )JS";
     js += LR"JS(
-  /* Auto-expand AI Overview & inline "Show more" / "See more" blocks and hide Show more/less controls */
+  /* Auto-expand AI Overview & inline "Show more" / "See more" blocks and hide Show more/less controls safely */
   const autoExpandShowMore = () => {
     const scope = document.querySelectorAll(
       '#b_topw button, #b_topw [role="button"], #b_topw a,' +
@@ -1177,9 +1174,28 @@ inline std::wstring GetBetterBingJs() {
       '#b_results button, #b_results [role="button"], #b_results a,' +
       '#b_context button, #b_context [role="button"], #b_context a'
     );
+    const isPureButtonWrap = (el) => {
+      if (!el) return false;
+      if (el.querySelector('img, p, article, table, ul, ol, h1, h2, h3, h4, iframe, video, .cht_txt_obs, #b_wpt_container')) return false;
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      return t.length <= 28;
+    };
     const hideCtl = (node) => {
-      const wrap = node.closest('.b_acf_answer_expansion_control, .b_acf_expansion_control, .dict-definition-expand-footer, acf-button-standard.commoncontrols-compact-expansion-button');
-      (wrap || node).classList.add('nb-hide-expand');
+      if (!isPureButtonWrap(node)) return;
+      let target = node;
+      for (const sel of ['acf-button-standard.commoncontrols-compact-expansion-button', '.dict-definition-expand-footer', '.b_acf_expansion_control', '.b_acf_answer_expansion_control']) {
+        const c = node.closest(sel);
+        if (c && isPureButtonWrap(c)) target = c;
+      }
+      target.classList.add('nb-hide-expand');
+    };
+    const isExpandedNow = (el) => {
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      const l = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      return el.getAttribute('aria-expanded') === 'true' ||
+        /^(?:show|see|read|view)\s+less$/i.test(t) ||
+        /^(?:show|see|read|view)\s+less$/i.test(l) ||
+        !!el.closest('[data-expanded="true"]');
     };
     scope.forEach((el) => {
       if (el.closest('#nanami-bing-bar, [aria-modal="true"], [role="dialog"], .b_pag, .b_ac_overlay, .acf-accordion-item, .nb-hide-expand, .nb-hide-rs')) return;
@@ -1194,16 +1210,15 @@ inline std::wstring GetBetterBingJs() {
       const isLess = /^(?:show|see|read|view)\s+less$/i.test(txt) || /^(?:show|see|read|view)\s+less$/i.test(lbl);
       const isDedicated = el.matches('button.dict-definition-expand-btn, button.dict-definition-see-more, .b_acf_answer_expansion_control button.acf-button-standard__btn, .b_acf_expansion_control button.acf-button-standard__btn, [data-compactexpansionid] button.acf-button-standard__btn');
       if (!isMore && !isLess && !isDedicated) return;
-      if ((isMore || isDedicated) && !isLess && el.getAttribute('aria-expanded') !== 'true') {
-        if (el.dataset.nbAutoExpanded !== '1') {
-          el.dataset.nbAutoExpanded = '1';
-          try { el.click(); } catch {}
-          setTimeout(() => hideCtl(el), 120);
-        } else {
-          hideCtl(el);
-        }
-      } else if (isLess || el.getAttribute('aria-expanded') === 'true') {
+      if (isLess || isExpandedNow(el)) {
         hideCtl(el);
+      } else if (isMore || isDedicated) {
+        const tries = +(el.dataset.nbExpTries || 0);
+        if (tries < 4) {
+          el.dataset.nbExpTries = String(tries + 1);
+          try { el.click(); } catch {}
+          setTimeout(() => { if (isExpandedNow(el)) hideCtl(el); }, 150);
+        }
       }
     });
   };

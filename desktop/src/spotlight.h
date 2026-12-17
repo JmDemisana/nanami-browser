@@ -15,12 +15,13 @@ class SpotlightWindow {
 public:
     using SubmitCallback = std::function<void(const std::wstring& rawInput, bool openInNewWindow)>;
     using DismissCallback = std::function<void()>;
+    using CopyLinkCallback = std::function<void(const std::wstring& url)>;
 
-    SpotlightWindow(CoreBridge& core, SubmitCallback onSubmit, DismissCallback onDismiss);
+    SpotlightWindow(CoreBridge& core, SubmitCallback onSubmit, DismissCallback onDismiss, CopyLinkCallback onCopyLink = nullptr);
     ~SpotlightWindow();
 
     bool Create(HINSTANCE hInstance, HWND owner);
-    void Show(const std::wstring& initialUrl, bool selectAll = true);
+    void Show(const std::wstring& initialUrl, bool selectAll = true, const std::wstring& pageUrl = L"");
     void AppendTypedText(const std::wstring& typed);
     void Hide();
     bool IsVisible() const;
@@ -41,11 +42,13 @@ private:
     void ResizeForSuggestions();
     void SubmitSelection(bool openInNewWindow);
     void LayoutChildren();
+    bool HasCopyablePageUrl() const;
     int Scale(int px) const;
 
     CoreBridge& m_core;
     SubmitCallback m_onSubmit;
     DismissCallback m_onDismiss;
+    CopyLinkCallback m_onCopyLink;
 
     HWND m_owner = nullptr;
     HWND m_hwnd = nullptr;
@@ -67,11 +70,15 @@ private:
     GdiDoubleBuffer m_buf;
 
     std::wstring m_currentQuery;
+    std::wstring m_pageUrl;
     std::wstring m_autoDomainUrl;
     std::wstring m_previewLabel = L"Search Bing";
     int m_previewKind = 1;
     bool m_isHiding = false;
     ULONGLONG m_lastHideTick = 0;
+    RECT m_copyBtnRect{};
+    bool m_copyHover = false;
+    bool m_copiedFeedback = false;
 
     std::vector<SpotlightSuggestion> m_localSugs;
     std::vector<SpotlightSuggestion> m_webSugs;

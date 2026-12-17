@@ -451,7 +451,10 @@ public:
             [this](const std::wstring& rawInput, bool openInNewWindow) {
                 HandleSpotlightSubmit(rawInput, openInNewWindow);
             },
-            [this]() { FocusWebView(); }
+            [this]() { FocusWebView(); },
+            [this](const std::wstring& url) {
+                if (!url.empty()) CopyTextToClipboard(url);
+            }
         );
         m_spotlight->Create(m_hInstance, m_hwnd);
 
@@ -3177,7 +3180,8 @@ html:not(.nanami-has-kg) #rhs {
     void OpenSpotlight() {
         HideAllOverlays();
         if (m_spotlight) {
-            m_spotlight->Show(m_isStartPage ? L"" : m_currentUrl, true);
+            std::wstring cur = m_isStartPage ? L"" : m_currentUrl;
+            m_spotlight->Show(cur, true, cur);
         }
     }
 
@@ -3188,7 +3192,7 @@ html:not(.nanami-has-kg) #rhs {
             return;
         }
         HideAllOverlays();
-        m_spotlight->Show(typed, false);
+        m_spotlight->Show(typed, false, m_isStartPage ? L"" : m_currentUrl);
     }
 
     void FocusWebView() {

@@ -11,11 +11,13 @@ namespace {
 constexpr wchar_t kSpotlightClassName[] = L"NanamiSpotlightPopup";
 constexpr int kEditControlId = 1001;
 constexpr UINT_PTR kBingDebounceTimerId = 2001;
+constexpr UINT_PTR kCopyToastTimerId = 2002;
 constexpr UINT WM_SPOTLIGHT_BING_READY = WM_APP + 40;
 
 constexpr COLORREF kCardBg = RGB(0x16, 0x17, 0x1C);
 constexpr COLORREF kAccent = RGB(0x3E, 0x91, 0xFF);
 constexpr COLORREF kPillBg = RGB(0x18, 0x27, 0x42);
+constexpr COLORREF kCopiedGreen = RGB(0x34, 0xD3, 0x99);
 constexpr COLORREF kRowHover = RGB(0x22, 0x25, 0x2F);
 constexpr COLORREF kDivider = RGB(0x25, 0x28, 0x33);
 constexpr COLORREF kTextPrimary = RGB(0xF3, 0xF4, 0xF8);
@@ -52,8 +54,8 @@ HFONT CreateFluentIconFont(int pixelHeight) {
 
 } // namespace
 
-SpotlightWindow::SpotlightWindow(CoreBridge& core, SubmitCallback onSubmit, DismissCallback onDismiss)
-    : m_core(core), m_onSubmit(std::move(onSubmit)), m_onDismiss(std::move(onDismiss)) {}
+SpotlightWindow::SpotlightWindow(CoreBridge& core, SubmitCallback onSubmit, DismissCallback onDismiss, CopyLinkCallback onCopyLink)
+    : m_core(core), m_onSubmit(std::move(onSubmit)), m_onDismiss(std::move(onDismiss)), m_onCopyLink(std::move(onCopyLink)) {}
 
 SpotlightWindow::~SpotlightWindow() {
     if (m_editFont) DeleteObject(m_editFont);
@@ -153,13 +155,27 @@ bool SpotlightWindow::Create(HINSTANCE hInstance, HWND owner) {
     return true;
 }
 
+bool SpotlightWindow::HasCopyablePageUrl() const {
+    return m_pageUrl.rfind(L"http://", 0) == 0 || m_pageUrl.rfind(L"https://", 0) == 0;
+}
+
 void SpotlightWindow::LayoutChildren() {
     if (!m_hwnd || !m_edit) return;
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int left = Scale(46);
     int top = Scale(14);
-    int width = (std::max)(Scale(120), static_cast<int>(rc.right - rc.left) - left - Scale(18));
+    int rightBound = (rc.right - rc.left) - Scale(18);
+    if (HasCopyablePageUrl()) {
+        int copyW = Scale(92);
+        int copyH = Scale(28);
+        int copyRight = (rc.right - rc.left) - Scale(12);
+        m_copyBtnRect = { copyRight - copyW, Scale(12), copyRight, Scale(12) + copyH };
+        rightBound = m_copyBtnRect.left - Scale(10);
+    } else {
+        m_copyBtnRect = {};
+    }
+    int width = (std::max)(Scale(120), rightBound - left);
     int height = Scale(26);
     MoveWindow(m_edit, left, top, width, height, TRUE);
 }
@@ -199,9 +215,13 @@ void SpotlightWindow::Reposition() {
     ResizeForSuggestions();
 }
 
-void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll) {
+void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll, const std::wstring& pageUrl) {
     if (!m_hwnd || !m_edit) return;
     m_isHiding = false;
+    m_pageUrl = pageUrl;
+    m_copyHover = false;
+    m_copiedFeedback = false;
+    KillTimer(m_hwnd, kCopyToastTimerId);
     m_localSugs.clear();
     m_webSugs.clear();
     m_mergedSugs.clear();
@@ -254,6 +274,9 @@ void SpotlightWindow::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
     KillTimer(m_hwnd, kBingDebounceTimerId);
+    KillTimer(m_hwnd, kCopyToastTimerId);
+    m_copiedFeedback = false;
+    m_copyHover = false;
     ++m_querySeq;
     m_lastHideTick = GetTickCount64();
     AnimateWindow(m_hwnd, 80, AW_HIDE | AW_BLEND);
@@ -367,6 +390,21 @@ void SpotlightWindow::Paint(HDC screenDc) {
     SetTextColor(hdc, kAccent);
     RECT iconRc{ Scale(14), Scale(12), Scale(40), Scale(42) };
     DrawTextW(hdc, L"\uE774", 1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    if (HasCopyablePageUrl() && !IsRectEmpty(&m_copyBtnRect)) {
+        COLORREF btnBg = m_copiedFeedback ? kPillBg : (m_copyHover ? kRowHover : kPillBg);
+        FillSmoothRoundRect(hdc, m_copyBtnRect, static_cast<float>(Scale(8)), btnBg);
+
+        RECT cpIcoRc{ m_copyBtnRect.left + Scale(8), m_copyBtnRect.top, m_copyBtnRect.left + Scale(24), m_copyBtnRect.bottom };
+        SelectObject(hdc, m_smallIconFont);
+        SetTextColor(hdc, m_copiedFeedback ? kCopiedGreen : kAccent);
+        DrawTextW(hdc, m_copiedFeedback ? L"\uE73E" : L"\uE8C8", 1, &cpIcoRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        RECT cpTxtRc{ m_copyBtnRect.left + Scale(24), m_copyBtnRect.top, m_copyBtnRect.right - Scale(6), m_copyBtnRect.bottom };
+        SelectObject(hdc, m_hintFont);
+        SetTextColor(hdc, m_copiedFeedback ? kCopiedGreen : kTextPrimary);
+        DrawTextW(hdc, m_copiedFeedback ? L"Copied!" : L"Copy link", -1, &cpTxtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
 
     const wchar_t* badgeText = L"GO";
     if (m_previewKind == static_cast<int>(NavKind::Search)) badgeText = L"SEARCH";
@@ -495,6 +533,12 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             return 0;
 
         case WM_TIMER:
+            if (wParam == kCopyToastTimerId) {
+                KillTimer(hwnd, kCopyToastTimerId);
+                m_copiedFeedback = false;
+                Hide();
+                return 0;
+            }
             if (wParam == kBingDebounceTimerId) {
                 KillTimer(hwnd, kBingDebounceTimerId);
                 uint64_t seq = ++m_querySeq;
@@ -525,6 +569,9 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_MOUSEMOVE: {
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
+            bool newCopyHov = HasCopyablePageUrl() &&
+                x >= m_copyBtnRect.left && x <= m_copyBtnRect.right &&
+                y >= m_copyBtnRect.top && y <= m_copyBtnRect.bottom;
             int newSel = -1;
             for (size_t i = 0; i < m_sugRects.size(); ++i) {
                 const RECT& r = m_sugRects[i];
@@ -533,8 +580,9 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     break;
                 }
             }
-            if (newSel != m_selectedIndex) {
+            if (newSel != m_selectedIndex || newCopyHov != m_copyHover) {
                 m_selectedIndex = newSel;
+                m_copyHover = newCopyHov;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -543,6 +591,17 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_LBUTTONUP: {
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
+            if (HasCopyablePageUrl() &&
+                x >= m_copyBtnRect.left && x <= m_copyBtnRect.right &&
+                y >= m_copyBtnRect.top && y <= m_copyBtnRect.bottom) {
+                if (m_onCopyLink) {
+                    m_onCopyLink(m_pageUrl);
+                }
+                m_copiedFeedback = true;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                SetTimer(hwnd, kCopyToastTimerId, 420, nullptr);
+                return 0;
+            }
             bool newWin = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             for (size_t i = 0; i < m_sugRects.size(); ++i) {
                 const RECT& r = m_sugRects[i];

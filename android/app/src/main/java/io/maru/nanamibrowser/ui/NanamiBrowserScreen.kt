@@ -2756,7 +2756,15 @@ fun NanamiBrowserScreen(
                 searchEngines = searchEngines,
                 useGoogleSuggestions = activeSearchEngine.autocompleteSource == "google",
                 onDismiss = { spotlightVisible = false },
-                onSubmit = { input, newWin -> handleSubmit(input, newWin) }
+                onSubmit = { input, newWin -> handleSubmit(input, newWin) },
+                onCopyLink = { url ->
+                    if (url.isNotBlank()) {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
+                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                    }
+                    spotlightVisible = false
+                }
             )
         }
 
@@ -5420,7 +5428,8 @@ private fun SpotlightOverlay(
     searchEngines: List<SearchEngineItem>,
     useGoogleSuggestions: Boolean,
     onDismiss: () -> Unit,
-    onSubmit: (String, Boolean) -> Unit
+    onSubmit: (String, Boolean) -> Unit,
+    onCopyLink: (String) -> Unit
 ) {
     val initialDisplayText = remember(initialUrl, searchEngines) {
         val sq = extractSearchQueryFromUrlMobile(initialUrl, searchEngines)
@@ -5540,6 +5549,21 @@ private fun SpotlightOverlay(
                 Spacer(Modifier.width(10.dp))
                 Text(previewLabel, color = Color(0xFFD5D9E6), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
+                if (initialUrl.startsWith("http://") || initialUrl.startsWith("https://")) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .clickable { onCopyLink(initialUrl) }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, "Copy link", tint = AccentFg, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy link", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
                 Row(
                     modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(Color.White.copy(alpha = 0.06f)).clickable { onSubmit(effectiveSubmitText, true) }.padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
