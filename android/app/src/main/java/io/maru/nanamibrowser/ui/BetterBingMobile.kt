@@ -90,7 +90,7 @@ internal const val ANDROID_BETTER_BING_JS = """
     (!hasSearchBody() && /please solve the challenge|one last step|complete the verification/i.test((document.body && document.body.innerText) || ''))
   );
   const unlockNativeHeaderOnChallenge = () => {
-    document.querySelectorAll('#b_header, #mHeader, .b_header, #b_hbg, header[role="banner"]:not(#nanami-bing-bar)').forEach((hdr) => {
+    document.querySelectorAll('#b_header, #mHeader, #mob_phead, #ScopeRow, #tallhead, .b_header, #b_hbg, header[role="banner"]:not(#nanami-bing-bar)').forEach((hdr) => {
       try { hdr.inert = false; hdr.removeAttribute('aria-hidden'); } catch {}
     });
     document.querySelectorAll('#sb_form_q, #miniheader_searchbox, #b_header input, #b_header textarea, #mHeader input, #mHeader textarea').forEach((ni) => {
@@ -105,10 +105,15 @@ internal const val ANDROID_BETTER_BING_JS = """
     try { document.getElementById('nanami-better-bing-style')?.remove(); } catch {}
     try { document.getElementById('nanami-bing-veil')?.remove(); } catch {}
   };
-  if (isChallengePage() || !hasSearchBody()) {
+  if (isChallengePage()) {
     teardownForChallenge();
     return;
   }
+  if (!hasSearchBody()) {
+    if (document.readyState === 'complete') teardownForChallenge();
+    return;
+  }
+  root.classList.remove('nb-has-challenge');
   window.__nanamiBetterBingMobile = true;
   root.classList.add(isImages ? 'nb-mode-images' : (isVideos ? 'nb-mode-videos' : 'nb-mode-web'));
 
@@ -158,6 +163,9 @@ html, body {
 }
 html.nb-ready:not(.nb-has-challenge) #b_header:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
 html.nb-ready:not(.nb-has-challenge) #mHeader:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
+html.nb-ready:not(.nb-has-challenge) #mob_phead:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
+html.nb-ready:not(.nb-has-challenge) #ScopeRow:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
+html.nb-ready:not(.nb-has-challenge) #tallhead:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
 html.nb-ready:not(.nb-has-challenge) .b_header:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
 html.nb-ready:not(.nb-has-challenge) #b_hbg:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
 html.nb-ready:not(.nb-has-challenge) header[role="banner"]:not(#nanami-bing-bar):not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)) {
@@ -821,6 +829,7 @@ html.nb-mode-videos .mc_vtvc_meta {
       '</div>' +
       '<nav id="nanami-bing-tabs"></nav>';
     document.body.insertBefore(bar, document.body.firstChild);
+    root.classList.remove('nb-has-challenge');
     root.classList.add('nb-ready');
 
     const sbBtn = document.getElementById('nanami-bing-searchbar');

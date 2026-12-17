@@ -1373,6 +1373,7 @@ inline std::wstring GetBetterBingJs() {
     if (!document.body) return;
     if (isChallengePage()) { unlockNativeHeaderOnChallenge(); teardownForChallenge(); return; }
     if (!hasSearchBody()) return;
+    if (document.documentElement) document.documentElement.classList.remove('nb-has-challenge');
     syncImageViewerState();
     lockNativeSearchInput();
     cleanExtraSuggestions();
