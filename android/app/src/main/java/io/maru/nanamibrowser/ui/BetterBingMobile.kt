@@ -131,24 +131,59 @@ html, body {
   align-items: center !important;
   gap: 8px !important;
   width: 100% !important;
+  max-width: 980px !important;
+  margin: 0 auto !important;
 }
 .nb-m-hint {
   flex: 1 1 0% !important;
   min-width: 0 !important;
   display: flex !important;
+  flex-direction: column !important;
   align-items: center !important;
   justify-content: center !important;
-  min-height: 36px !important;
-  padding: 5px 12px !important;
+  height: 44px !important;
+  padding: 4px 14px !important;
+  margin: 0 !important;
   border-radius: 999px !important;
   background: var(--nb-surface) !important;
   border: 1px solid var(--nb-border) !important;
-  color: var(--nb-muted) !important;
-  font-size: 12px !important;
-  font-weight: 500 !important;
+  color: var(--nb-text) !important;
+  font-family: inherit !important;
   text-align: center !important;
-  line-height: 1.25 !important;
+  cursor: pointer !important;
   user-select: none !important;
+  overflow: hidden !important;
+}
+.nb-m-hint:active { transform: scale(0.99) !important; }
+.nb-m-query {
+  max-width: 100% !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: var(--nb-text) !important;
+  line-height: 1.25 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+.nb-m-sub {
+  max-width: 100% !important;
+  font-size: 10px !important;
+  font-weight: 500 !important;
+  color: var(--nb-muted) !important;
+  line-height: 1.2 !important;
+  margin-top: 1px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+@media (min-width: 720px) {
+  .nb-m-top {
+    display: grid !important;
+    grid-template-columns: 1fr minmax(260px, 600px) 1fr !important;
+    gap: 10px !important;
+  }
+  .nb-m-hint { grid-column: 2 !important; width: 100% !important; }
+  .nb-m-actions { grid-column: 3 !important; justify-self: end !important; }
 }
 .nb-m-actions {
   position: relative !important;
@@ -266,7 +301,7 @@ html, body {
   font-weight: 600 !important;
   background: var(--nb-accent-soft) !important;
 }
-.b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .nb-hide-rs, #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
+.b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .nb-hide-rs, #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
 html.nb-img-viewer-open #nanami-bing-bar { display: none !important; }
 #b_context, #b_context > li, #b_context > li.b_ans { position: static !important; top: auto !important; }
 .nb-no-pseudo-bg::before, .nb-no-pseudo-bg::after { background: transparent !important; background-image: none !important; }
@@ -297,8 +332,26 @@ html.nb-mode-web #b_context > li {
   margin: 0 0 10px 0 !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
-  overflow: hidden !important;
+  overflow-x: clip !important;
+  overflow-y: visible !important;
 }
+#b_footer, footer.b_footer {
+  position: static !important;
+  float: none !important;
+  clear: both !important;
+  width: 100% !important;
+  max-width: 980px !important;
+  margin: 14px auto 0 !important;
+  box-sizing: border-box !important;
+  background: transparent !important;
+  border-top: 1px solid var(--nb-border) !important;
+  padding: 14px 16px 24px !important;
+  opacity: 0.72 !important;
+}
+#b_footerItems { display: flex !important; justify-content: center !important; height: auto !important; padding: 0 !important; }
+#b_footerItems ul { display: flex !important; flex-wrap: wrap !important; justify-content: center !important; gap: 16px !important; margin: 0 !important; padding: 0 !important; list-style: none !important; }
+#b_footerItems li, #b_footerItems span { float: none !important; display: inline-flex !important; margin: 0 !important; }
+#b_footerItems a { margin: 0 !important; }
 html.nb-mode-images #b_content, html.nb-mode-videos #b_content, html.nb-mode-videos #vm_c {
   width: 100% !important;
   max-width: 100vw !important;
@@ -369,7 +422,7 @@ html.nb-mode-videos .mc_vtvc_meta {
   };
 
   const isOwn = (r, g, b) => (r===13&&g===14&&b===18) || (r===21&&g===23&&b===31) || (r===28&&g===31&&b===42);
-  const isMud = (r, g, b) => !isOwn(r,g,b) && r >= 16 && r <= 78 && g >= 14 && g <= 74 && b >= 12 && b <= 70 && Math.abs(r - g) <= 10 && Math.abs(g - b) <= 10 && r >= b;
+  const isMud = (r, g, b) => !isOwn(r,g,b) && r >= 15 && r <= 78 && g >= 14 && g <= 76 && b >= 14 && b <= 76 && Math.abs(r - g) <= 12 && Math.abs(g - b) <= 12 && (b - r) <= 6;
   const parseHexOrRgb = (val) => {
     const s = (val || '').trim();
     const hm = s.match(/^#([0-9a-f]{6})$/i);
@@ -377,18 +430,20 @@ html.nb-mode-videos .mc_vtvc_meta {
     const rm = s.match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/);
     return rm ? [+rm[1], +rm[2], +rm[3]] : null;
   };
+  const rewriteVarsOnEl = (el) => {
+    if (!el) return;
+    const cs = getComputedStyle(el);
+    for (let i = 0; i < cs.length; i++) {
+      const name = cs[i];
+      if (!name.startsWith('--') || name.startsWith('--nb-')) continue;
+      const rgb = parseHexOrRgb(cs.getPropertyValue(name));
+      if (!rgb || !isMud(rgb[0], rgb[1], rgb[2])) continue;
+      el.style.setProperty(name, rgb[0] <= 32 ? '#0d0e12' : (rgb[0] <= 46 ? '#15171f' : '#1c1f2a'), 'important');
+    }
+  };
   const rewriteBrownVars = () => {
     if (!root.classList.contains('nanami-bing-dark')) return;
-    [root, document.body].filter(Boolean).forEach((el) => {
-      const cs = getComputedStyle(el);
-      for (let i = 0; i < cs.length; i++) {
-        const name = cs[i];
-        if (!name.startsWith('--') || name.startsWith('--nb-')) continue;
-        const rgb = parseHexOrRgb(cs.getPropertyValue(name));
-        if (!rgb || !isMud(rgb[0], rgb[1], rgb[2])) continue;
-        el.style.setProperty(name, rgb[0] <= 32 ? '#0d0e12' : (rgb[0] <= 46 ? '#15171f' : '#1c1f2a'), 'important');
-      }
-    });
+    [root, document.body, ...document.querySelectorAll('#b_topw, #b_topw > *, #b_pole, #b_pole > *, #b_results > li, #b_results > li > div, #b_context > li')].forEach(rewriteVarsOnEl);
   };
   const syncImageViewerState = () => {
     if (!isImages) return;
@@ -396,40 +451,61 @@ html.nb-mode-videos .mc_vtvc_meta {
     const hasOverlay = params.get('view') === 'detailV2' || !!document.querySelector('#OverlayIFrame, .overlay_container[style*="block"], .img_viewer_open, [aria-modal="true"]');
     root.classList.toggle('nb-img-viewer-open', hasOverlay);
   };
-  const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[6-9]|[2-7]\d)\s*,|rgba\(\s*(1[6-9]|[2-7]\d)\s*,|#1[6-9a-f]|#[234][0-9a-f]/i.test(s);
+  const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[5-9]|[2-7]\d)\s*,|rgba\(\s*(1[5-9]|[2-7]\d)\s*,|#1[5-9a-f]|#[234][0-9a-f]/i.test(s);
+  const scrubEl = (el, inShadow) => {
+    if (!el || el.nodeType !== 1) return;
+    if (!inShadow && (el.closest('#nanami-bing-bar') || el.closest('.mc_vtvc_th, .b_vidAns, .cico, .imgpt, .iuscp, .vr_th, figure'))) return;
+    if (el.shadowRoot) el.shadowRoot.querySelectorAll('*').forEach(ch => scrubEl(ch, true));
+    if (el.dataset && el.dataset.nbScrubbed === '1') return;
+    const cs = getComputedStyle(el);
+    const inCard = !inShadow && !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li');
+    const hex = inCard ? '#15171f' : '#0d0e12';
+    const rgba0 = inCard ? 'rgba(21,23,31,0)' : 'rgba(13,14,18,0)';
+    if (hasWarmGrad(getComputedStyle(el, '::before').backgroundImage) || hasWarmGrad(getComputedStyle(el, '::after').backgroundImage)) {
+      el.classList.add('nb-no-pseudo-bg');
+      if (el.dataset) el.dataset.nbScrubbed = '1';
+    }
+    const bgi = cs.backgroundImage || '';
+    if (hasWarmGrad(bgi)) {
+      el.style.setProperty('background-image', 'linear-gradient(to bottom, ' + rgba0 + ' 0%, ' + hex + ' 88%)', 'important');
+      if (el.dataset) el.dataset.nbScrubbed = '1';
+    } else {
+      const m = (cs.backgroundColor || '').match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
+      if (m && (m[4] === undefined ? 1 : +m[4]) >= 0.15 && isMud(+m[1], +m[2], +m[3]) && !el.matches('.b_algo,.b_ans')) {
+        const isChip = el.matches('a, button, [role="button"], .b_cards, .slide, .wr_fav');
+        const isTiny = el.matches('.tptt, span, cite');
+        el.style.setProperty('background-color', isTiny ? 'transparent' : (isChip ? '#1c1f2a' : hex), 'important');
+        if (isChip) el.style.setProperty('border-color', 'rgba(255,255,255,0.08)', 'important');
+        if (el.dataset) el.dataset.nbScrubbed = '1';
+      }
+    }
+  };
   const scrubHaze = () => {
     syncImageViewerState();
     document.querySelectorAll('#b_results > li, #b_context > li').forEach((li) => {
-      if (li.querySelector('.b_rs, .br-card, .richrswrapper, .rsExplr')) li.classList.add('nb-hide-rs');
+      if (li.querySelector('.b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt')) li.classList.add('nb-hide-rs');
       const h = li.querySelector('h2, h3, .b_title, .br-title');
-      if (h && /^related searches\b/i.test((h.textContent || '').trim())) li.classList.add('nb-hide-rs');
+      if (h && /^(?:related searches|people also search for)\b/i.test((h.textContent || '').trim())) li.classList.add('nb-hide-rs');
+    });
+    document.querySelectorAll('#b_results > li.b_algo').forEach((li) => {
+      li.querySelectorAll('h2, h3, h4, div, span').forEach((el) => {
+        if (el.closest('.nb-hide-rs')) return;
+        const txt = (el.textContent || '').trim();
+        if (!/^(?:people also search for|related searches)$/i.test(txt)) return;
+        let box = el;
+        while (box.parentElement && box.parentElement !== li) {
+          const p = box.parentElement;
+          if (p.querySelector('.b_tpcn') || p.querySelector('h2 a[href]')) break;
+          box = p;
+        }
+        if (box !== li && !box.querySelector('.b_tpcn') && !box.querySelector('h2 a[href]')) box.classList.add('nb-hide-rs');
+        else el.classList.add('nb-hide-rs');
+      });
     });
     if (!root.classList.contains('nanami-bing-dark')) return;
     rewriteBrownVars();
-    document.querySelectorAll('#b_topw div, #b_topw span, #b_topw a, #b_topw button, #b_content div, #b_content section, #b_content a, #b_content button').forEach((el) => {
-      if (el.dataset.nbScrubbed === '1' || el.closest('#nanami-bing-bar') || el.closest('.mc_vtvc_th, .b_vidAns, .cico, .imgpt, .iuscp, .vr_th, figure')) return;
-      const cs = getComputedStyle(el);
-      const inCard = !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li');
-      const hex = inCard ? '#15171f' : '#0d0e12';
-      const rgba0 = inCard ? 'rgba(21,23,31,0)' : 'rgba(13,14,18,0)';
-      if (hasWarmGrad(getComputedStyle(el, '::before').backgroundImage) || hasWarmGrad(getComputedStyle(el, '::after').backgroundImage)) {
-        el.classList.add('nb-no-pseudo-bg');
-        el.dataset.nbScrubbed = '1';
-      }
-      const bgi = cs.backgroundImage || '';
-      if (hasWarmGrad(bgi)) {
-        el.style.setProperty('background-image', 'linear-gradient(to bottom, ' + rgba0 + ' 0%, ' + hex + ' 88%)', 'important');
-        el.dataset.nbScrubbed = '1';
-      } else {
-        const m = (cs.backgroundColor || '').match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
-        if (m && (m[4] === undefined ? 1 : +m[4]) >= 0.15 && isMud(+m[1], +m[2], +m[3]) && !el.matches('.b_algo,.b_ans')) {
-          const isChip = el.matches('a, button, [role="button"], .b_cards, .slide, .wr_fav');
-          const isTiny = el.matches('.tptt, span, cite');
-          el.style.setProperty('background-color', isTiny ? 'transparent' : (isChip ? '#1c1f2a' : hex), 'important');
-          el.dataset.nbScrubbed = '1';
-        }
-      }
-    });
+    const list = document.querySelectorAll('#b_topw div, #b_topw span, #b_topw a, #b_topw button, #b_pole div, #b_pole a, #b_pole button, #b_content div, #b_content section, #b_content a, #b_content button');
+    for (let i = 0; i < list.length && i < 4500; i++) scrubEl(list[i], false);
   };
 
   const hbMeta = { fetched: false, loaded: false, signedIn: false, avatar: '', name: '', rwPoints: '', signInHref: '', signOutHref: '' };
@@ -557,9 +633,12 @@ html.nb-mode-videos .mc_vtvc_meta {
         }
       }
     }
+    const qEl = document.getElementById('nanami-bing-query-txt');
+    const rawQ = (getQuery() || '').trim();
+    if (qEl) qEl.textContent = rawQ || 'Search the web';
     const row = document.getElementById('nanami-bing-tabs');
     if (row) {
-      const q = encodeURIComponent(getQuery());
+      const q = encodeURIComponent(rawQ);
       const params = new URLSearchParams(location.search);
       const activeKey = isImages ? 'images' : (isVideos ? 'videos' : (params.get('webscp') === '1' ? 'web' : 'all'));
       const items = [
@@ -597,7 +676,10 @@ html.nb-mode-videos .mc_vtvc_meta {
       : 'Search with a two-finger tap to open the menu';
     bar.innerHTML =
       '<div class="nb-m-top">' +
-        '<div class="nb-m-hint">' + hintText + '</div>' +
+        '<button type="button" id="nanami-bing-searchbar" class="nb-m-hint" aria-label="Search or enter address">' +
+          '<span id="nanami-bing-query-txt" class="nb-m-query"></span>' +
+          '<span class="nb-m-sub">' + hintText + '</span>' +
+        '</button>' +
         '<div class="nb-m-actions">' +
           '<a id="nanami-bing-rewards" href="https://rewards.bing.com/">&#9733; <span id="nanami-bing-rewards-txt"></span></a>' +
           '<button type="button" id="nanami-bing-account">Sign in</button>' +
@@ -606,6 +688,19 @@ html.nb-mode-videos .mc_vtvc_meta {
       '</div>' +
       '<nav id="nanami-bing-tabs"></nav>';
     document.body.insertBefore(bar, document.body.firstChild);
+
+    const sbBtn = document.getElementById('nanami-bing-searchbar');
+    if (sbBtn) {
+      sbBtn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          if (window.NanamiUi && typeof window.NanamiUi.openSpotlight === 'function') {
+            window.NanamiUi.openSpotlight();
+          }
+        } catch {}
+      });
+    }
 
     const acctBtn = document.getElementById('nanami-bing-account');
     const acctMenu = document.getElementById('nanami-bing-acct-menu');

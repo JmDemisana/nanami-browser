@@ -147,21 +147,18 @@ html.nb-ready header:not(#nanami-bing-bar) {
   max-width: 980px !important;
   width: 100% !important;
   margin: 0 auto !important;
-  padding: 12px 24px 0 !important;
-}
-html.nb-mode-web.nanami-has-kg .nb-inner,
-html.nb-mode-images .nb-inner,
-html.nb-mode-videos .nb-inner {
-  max-width: 1340px !important;
+  padding: 10px 24px 0 !important;
 }
 .nb-top-row {
-  display: flex !important;
+  display: grid !important;
+  grid-template-columns: 1fr minmax(260px, 640px) 1fr !important;
   align-items: center !important;
   gap: 12px !important;
   width: 100% !important;
   min-width: 0 !important;
 }
 .nb-brand {
+  justify-self: start !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -179,28 +176,60 @@ html.nb-mode-videos .nb-inner {
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
-  gap: 8px !important;
-  flex: 1 1 0% !important;
+  gap: 10px !important;
+  width: 100% !important;
   min-width: 0 !important;
-  min-height: 40px !important;
-  padding: 6px 16px !important;
+  height: 46px !important;
+  padding: 4px 18px !important;
+  margin: 0 !important;
   border-radius: 999px !important;
   background: var(--nb-surface) !important;
   border: 1px solid var(--nb-border) !important;
-  color: var(--nb-muted) !important;
-  font-size: 13px !important;
-  font-weight: 500 !important;
+  color: var(--nb-text) !important;
+  font-family: inherit !important;
   text-align: center !important;
-  line-height: 1.3 !important;
+  cursor: pointer !important;
   user-select: none !important;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease !important;
 }
+.nb-hint-pill:hover {
+  border-color: var(--nb-border-hover) !important;
+  background: var(--nb-surface-2) !important;
+}
+.nb-hint-pill:active { transform: scale(0.992) !important; }
 .nb-hint-ico { width: 15px !important; height: 15px !important; color: var(--nb-accent) !important; flex: 0 0 auto !important; }
-.nb-hint-txt {
+.nb-hint-textgroup {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  overflow: hidden !important;
+}
+.nb-query-txt {
+  max-width: 100% !important;
+  font-size: 13.5px !important;
+  font-weight: 600 !important;
+  color: var(--nb-text) !important;
+  line-height: 1.25 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+.nb-hint-sub {
+  max-width: 100% !important;
+  font-size: 10.5px !important;
+  font-weight: 500 !important;
+  color: var(--nb-muted) !important;
+  line-height: 1.2 !important;
+  margin-top: 1px !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
   white-space: nowrap !important;
 }
 .nb-actions {
+  justify-self: end !important;
   position: relative !important;
   display: flex !important;
   align-items: center !important;
@@ -369,11 +398,11 @@ html.nb-mode-videos .nb-inner {
 .nb-tab:hover { color: var(--nb-text) !important; background: var(--nb-surface-2) !important; }
 .nb-tab.active { color: var(--nb-accent) !important; font-weight: 600 !important; background: var(--nb-accent-soft) !important; }
 
-/* Strip Bing ads, Related Searches, Feedback buttons, nags & clutter completely */
+/* Strip Bing ads, Related Searches, People also search for, Feedback buttons, nags & clutter completely */
 .b_ad, .b_adTop, .b_adBottom, .b_adLastChild,
 #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, .b_msg, #bnp_container, .bnp_cookie_banner,
 .b_scopebar_promo, #qs_searchBoxOuter,
-.b_rs, .br-card, .richrswrapper, .rsExplr, .nb-hide-rs,
+.b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .nb-hide-rs,
 #b_results > li:has(.b_rs),
 #b_results > li:has(.richrswrapper),
 #b_context > li:has(.b_rs),
@@ -547,7 +576,8 @@ html.nb-mode-web #b_context > li {
   border-radius: 16px !important;
   padding: 16px 20px !important;
   margin: 0 0 12px 0 !important;
-  overflow: hidden !important;
+  overflow-x: clip !important;
+  overflow-y: visible !important;
   transition: border-color 0.16s ease, background 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1) !important;
   animation: nb-card-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both !important;
 }
@@ -594,10 +624,9 @@ html.nb-mode-web #b_results > li.b_pag {
   max-width: 100% !important;
   box-sizing: border-box !important;
 }
-html.nb-mode-web #b_results > li *:not(svg):not(path):not(circle):not(rect):not(line):not(polygon),
-html.nb-mode-web #b_context > li *:not(svg):not(path):not(circle):not(rect):not(line):not(polygon) {
+html.nb-mode-web #b_results > li *:not(svg):not(path):not(circle):not(rect):not(line):not(polygon):not(button):not([role="button"]),
+html.nb-mode-web #b_context > li *:not(svg):not(path):not(circle):not(rect):not(line):not(polygon):not(button):not([role="button"]) {
   max-width: 100% !important;
-  box-sizing: border-box !important;
 }
 html.nb-mode-web #b_results > li p, html.nb-mode-web #b_results > li span, html.nb-mode-web #b_results > li a, html.nb-mode-web #b_results > li div,
 html.nb-mode-web #b_context > li p, html.nb-mode-web #b_context > li span, html.nb-mode-web #b_context > li a, html.nb-mode-web #b_context > li div {
@@ -686,18 +715,47 @@ html.nb-mode-videos .vr_ftr {
 html.nb-mode-videos .dg_u,
 html.nb-mode-videos .mmgrid { max-width: 100% !important; box-sizing: border-box !important; }
 
-#b_footer {
+#b_footer, footer.b_footer {
+  position: static !important;
+  float: none !important;
+  clear: both !important;
+  width: 100% !important;
   max-width: 980px !important;
-  margin: 0 auto !important;
+  margin: 18px auto 0 !important;
+  box-sizing: border-box !important;
   background: transparent !important;
   border-top: 1px solid var(--nb-border) !important;
-  padding: 16px 24px !important;
+  padding: 16px 24px 28px !important;
   opacity: 0.72 !important;
 }
+#b_footerItems {
+  display: flex !important;
+  justify-content: center !important;
+  align-items: center !important;
+  height: auto !important;
+  line-height: 1.4 !important;
+  padding: 0 !important;
+}
+#b_footerItems ul {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  justify-content: center !important;
+  gap: 20px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  list-style: none !important;
+}
+#b_footerItems li, #b_footerItems span {
+  float: none !important;
+  display: inline-flex !important;
+  margin: 0 !important;
+}
+#b_footerItems a { margin: 0 !important; }
 
 /* Responsive Medium / Half-Screen */
 @media (max-width: 1020px) {
   .nb-inner { padding: 10px 14px 0 !important; }
+  .nb-top-row { grid-template-columns: auto minmax(0, 1fr) auto !important; }
   html.nb-mode-web #b_content:not(:has(#b_mcw)),
   html.nb-mode-web #b_mcw {
     flex-direction: column !important;
@@ -731,10 +789,11 @@ html.nb-mode-videos .mmgrid { max-width: 100% !important; box-sizing: border-box
 /* Compact Sliver Viewports */
 @media (max-width: 560px) {
   .nb-inner { padding: 8px 10px 0 !important; }
-  .nb-top-row { gap: 8px !important; }
+  .nb-top-row { grid-template-columns: minmax(0, 1fr) auto !important; gap: 8px !important; }
   .nb-brand { display: none !important; }
-  .nb-hint-pill { padding: 6px 10px !important; font-size: 11.5px !important; }
-  .nb-hint-txt { white-space: normal !important; }
+  .nb-hint-pill { height: 42px !important; padding: 4px 12px !important; }
+  .nb-query-txt { font-size: 12.5px !important; }
+  .nb-hint-sub { font-size: 10px !important; }
   #nanami-bing-rewards { padding: 0 9px !important; height: 34px !important; font-size: 12px !important; }
   #nanami-bing-account { height: 34px !important; font-size: 12px !important; }
   #b_results .b_vlist2col, #b_results .b_deepdesk { grid-template-columns: 1fr !important; }
@@ -806,18 +865,36 @@ inline std::wstring GetBetterBingJs() {
   }
   setTimeout(hideVeil, 1600);
 
-  /* Remove Related Searches blocks everywhere (sidebar + bottom of results) */
+  /* Remove Related Searches & People also search for blocks everywhere (sidebar, bottom, and inside algo cards) */
   const hideRelatedSearches = () => {
     document.querySelectorAll('#b_results > li, #b_context > li').forEach((li) => {
       if (li.classList.contains('nb-hide-rs')) return;
-      if (li.querySelector('.b_rs, .br-card, .richrswrapper, .rsExplr')) {
+      if (li.querySelector('.b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt')) {
         li.classList.add('nb-hide-rs');
         return;
       }
       const h = li.querySelector('h2, h3, .b_title, .br-title');
-      if (h && /^related searches\b/i.test((h.textContent || '').trim())) {
+      if (h && /^(?:related searches|people also search for)\b/i.test((h.textContent || '').trim())) {
         li.classList.add('nb-hide-rs');
       }
+    });
+    document.querySelectorAll('#b_results > li.b_algo').forEach((li) => {
+      li.querySelectorAll('h2, h3, h4, div, span').forEach((el) => {
+        if (el.closest('.nb-hide-rs')) return;
+        const txt = (el.textContent || '').trim();
+        if (!/^(?:people also search for|related searches)$/i.test(txt)) return;
+        let box = el;
+        while (box.parentElement && box.parentElement !== li) {
+          const p = box.parentElement;
+          if (p.querySelector('.b_tpcn') || p.querySelector('h2 a[href]')) break;
+          box = p;
+        }
+        if (box !== li && !box.querySelector('.b_tpcn') && !box.querySelector('h2 a[href]')) {
+          box.classList.add('nb-hide-rs');
+        } else {
+          el.classList.add('nb-hide-rs');
+        }
+      });
     });
   };
 
@@ -873,8 +950,8 @@ inline std::wstring GetBetterBingJs() {
 
   const isWarmBingBrownOrMud = (r, g, b) => {
     if (isOwnPalette(r, g, b)) return false;
-    return r >= 16 && r <= 78 && g >= 14 && g <= 74 && b >= 12 && b <= 70 &&
-           Math.abs(r - g) <= 10 && Math.abs(g - b) <= 10 && (r >= b);
+    return r >= 15 && r <= 78 && g >= 14 && g <= 76 && b >= 14 && b <= 76 &&
+           Math.abs(r - g) <= 12 && Math.abs(g - b) <= 12 && (b - r) <= 6;
   };
 
   const parseHexOrRgb = (val) => {
@@ -888,84 +965,104 @@ inline std::wstring GetBetterBingJs() {
     return null;
   };
 
-  /* Rewrite ALL of Bing's dynamic warm-brown Fluent CSS variables (--ksd, --trr, --rcr, etc.) to cool obsidian */
+  const rewriteVarsOnEl = (el) => {
+    if (!el) return;
+    const cs = getComputedStyle(el);
+    for (let i = 0; i < cs.length; i++) {
+      const name = cs[i];
+      if (!name.startsWith('--') || name.startsWith('--nb-')) continue;
+      const rgb = parseHexOrRgb(cs.getPropertyValue(name));
+      if (!rgb) continue;
+      const [r, g, b] = rgb;
+      if (!isWarmBingBrownOrMud(r, g, b)) continue;
+      const repl = r <= 32 ? '#0d0e12' : (r <= 46 ? '#15171f' : '#1c1f2a');
+      el.style.setProperty(name, repl, 'important');
+    }
+  };
+
+  /* Rewrite ALL of Bing's dynamic warm-brown/mud-charcoal Fluent CSS variables across root & AI widgets */
   const rewriteBrownVars = () => {
     const root = document.documentElement;
     if (!root || !root.classList.contains('nanami-bing-dark')) return;
-    const targets = [root, document.body].filter(Boolean);
-    for (const el of targets) {
-      const cs = getComputedStyle(el);
-      for (let i = 0; i < cs.length; i++) {
-        const name = cs[i];
-        if (!name.startsWith('--') || name.startsWith('--nb-')) continue;
-        const rgb = parseHexOrRgb(cs.getPropertyValue(name));
-        if (!rgb) continue;
-        const [r, g, b] = rgb;
-        if (!isWarmBingBrownOrMud(r, g, b)) continue;
-        const repl = r <= 32 ? '#0d0e12' : (r <= 46 ? '#15171f' : '#1c1f2a');
-        el.style.setProperty(name, repl, 'important');
-      }
-    }
+    rewriteVarsOnEl(root);
+    rewriteVarsOnEl(document.body);
+    document.querySelectorAll('#b_topw, #b_topw > *, #b_pole, #b_pole > *, #b_results > li, #b_results > li > div, #b_context > li').forEach(rewriteVarsOnEl);
   };
 
   const hasWarmGradient = (bgi) =>
     bgi && bgi.includes('gradient') &&
-    /rgb\(\s*(1[6-9]|[2-7]\d)\s*,|rgba\(\s*(1[6-9]|[2-7]\d)\s*,|#1[6-9a-f]|#[234][0-9a-f]/i.test(bgi);
+    /rgb\(\s*(1[5-9]|[2-7]\d)\s*,|rgba\(\s*(1[5-9]|[2-7]\d)\s*,|#1[5-9a-f]|#[234][0-9a-f]/i.test(bgi);
+
+  const scrubElement = (el, inShadow) => {
+    if (!el || el.nodeType !== 1) return;
+    if (el.id === 'nanami-bing-bar' || (!inShadow && el.closest('#nanami-bing-bar'))) return;
+    if (!inShadow && el.closest('.mc_vtvc_th, .cico, .imgpt, .iuscp, .vr_th, figure')) return;
+    if (el.shadowRoot) {
+      if (!el.shadowRoot.getElementById('nb-sd-fix')) {
+        const s = document.createElement('style');
+        s.id = 'nb-sd-fix';
+        s.textContent = 'button,[role="button"],a{border-color:rgba(255,255,255,0.09)!important}';
+        el.shadowRoot.appendChild(s);
+      }
+      el.shadowRoot.querySelectorAll('*').forEach(ch => scrubElement(ch, true));
+    }
+    if (el.dataset && el.dataset.nbScrubbed === '1') return;
+    const cs = getComputedStyle(el);
+    const insideCard = !inShadow && !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li, .mc_vtvc');
+    const targetHex = insideCard ? '#15171f' : '#0d0e12';
+    const targetRgba0 = insideCard ? 'rgba(21, 23, 31, 0)' : 'rgba(13, 14, 18, 0)';
+
+    const bef = getComputedStyle(el, '::before');
+    const aft = getComputedStyle(el, '::after');
+    if (hasWarmGradient(bef.backgroundImage) || hasWarmGradient(aft.backgroundImage)) {
+      el.classList.add('nb-no-pseudo-bg');
+      if (el.dataset) el.dataset.nbScrubbed = '1';
+    }
+
+    const bgi = cs.backgroundImage || '';
+    if (hasWarmGradient(bgi)) {
+      const isHoriz = /to\s+(left|right)|90deg|270deg/i.test(bgi);
+      el.style.setProperty(
+        'background-image',
+        isHoriz
+          ? `linear-gradient(to right, ${targetRgba0}, ${targetHex})`
+          : `linear-gradient(to bottom, ${targetRgba0} 0%, ${targetHex} 88%)`,
+        'important'
+      );
+      if (el.dataset) el.dataset.nbScrubbed = '1';
+      return;
+    }
+
+    const bgc = cs.backgroundColor || '';
+    const m = bgc.match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
+    if (m) {
+      const r = +m[1], g = +m[2], b = +m[3], a = m[4] === undefined ? 1 : +m[4];
+      if (a >= 0.15 && isWarmBingBrownOrMud(r, g, b)) {
+        if (el.matches('.b_algo, .b_ans, .mc_vtvc')) return;
+        const isChipOrCard = el.matches('a, button, [role="button"], .b_cards, .slide, .cr, .wr_fav');
+        const isTinyText = el.matches('.tptt, span, cite, p, h2, h3');
+        el.style.setProperty(
+          'background-color',
+          isTinyText ? 'transparent' : (isChipOrCard ? '#1c1f2a' : targetHex),
+          'important'
+        );
+        if (isChipOrCard) {
+          el.style.setProperty('border-color', 'rgba(255, 255, 255, 0.08)', 'important');
+        }
+        if (el.dataset) el.dataset.nbScrubbed = '1';
+      }
+    }
+  };
 
   const scrubHaze = () => {
     const root = document.documentElement;
     if (!root || !root.classList.contains('nanami-bing-dark')) return;
     rewriteBrownVars();
-    const containers = document.querySelectorAll('#b_topw, #b_content, #vm_c, #mmComponent_images_2, main');
+    const containers = document.querySelectorAll('#b_topw, #b_pole, #b_content, #vm_c, #mmComponent_images_2, main');
     for (const c of containers) {
       const nodes = c.querySelectorAll('div, section, span, aside, article, ul, li, a, button');
-      for (let i = 0; i < nodes.length && i < 900; i++) {
-        const el = nodes[i];
-        if (el.id === 'nanami-bing-bar' || el.closest('#nanami-bing-bar')) continue;
-        if (el.closest('.mc_vtvc_th, .cico, .imgpt, .iuscp, .vr_th, figure')) continue;
-        if (el.dataset.nbScrubbed === '1') continue;
-        const cs = getComputedStyle(el);
-        const insideCard = !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li, .mc_vtvc');
-        const targetHex = insideCard ? '#15171f' : '#0d0e12';
-        const targetRgba0 = insideCard ? 'rgba(21, 23, 31, 0)' : 'rgba(13, 14, 18, 0)';
-
-        const bef = getComputedStyle(el, '::before');
-        const aft = getComputedStyle(el, '::after');
-        if (hasWarmGradient(bef.backgroundImage) || hasWarmGradient(aft.backgroundImage)) {
-          el.classList.add('nb-no-pseudo-bg');
-          el.dataset.nbScrubbed = '1';
-        }
-
-        const bgi = cs.backgroundImage || '';
-        if (hasWarmGradient(bgi)) {
-          const isHoriz = /to\s+(left|right)|90deg|270deg/i.test(bgi);
-          el.style.setProperty(
-            'background-image',
-            isHoriz
-              ? `linear-gradient(to right, ${targetRgba0}, ${targetHex})`
-              : `linear-gradient(to bottom, ${targetRgba0} 0%, ${targetHex} 88%)`,
-            'important'
-          );
-          el.dataset.nbScrubbed = '1';
-          continue;
-        }
-
-        const bgc = cs.backgroundColor || '';
-        const m = bgc.match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
-        if (m) {
-          const r = +m[1], g = +m[2], b = +m[3], a = m[4] === undefined ? 1 : +m[4];
-          if (a >= 0.15 && isWarmBingBrownOrMud(r, g, b)) {
-            if (el.matches('.b_algo, .b_ans, .mc_vtvc')) continue;
-            const isChipOrCard = el.matches('a, button, [role="button"], .b_cards, .slide, .cr, .wr_fav');
-            const isTinyText = el.matches('.tptt, span, cite, p, h2, h3');
-            el.style.setProperty(
-              'background-color',
-              isTinyText ? 'transparent' : (isChipOrCard ? '#1c1f2a' : targetHex),
-              'important'
-            );
-            el.dataset.nbScrubbed = '1';
-          }
-        }
+      for (let i = 0; i < nodes.length && i < 4500; i++) {
+        scrubElement(nodes[i], false);
       }
     }
   };
@@ -1066,11 +1163,14 @@ inline std::wstring GetBetterBingJs() {
     }
   };
 
-  /* Strictly ONLY All, Web, Images, Videos tabs using clean deterministic URLs */
+  /* Strictly ONLY All, Web, Images, Videos tabs + query display */
   const syncTabs = () => {
+    const qEl = document.getElementById('nanami-bing-query-txt');
+    const rawQ = (getCurrentQuery() || '').trim();
+    if (qEl) qEl.textContent = rawQ || 'Search the web';
     const row = document.getElementById('nanami-bing-tabs');
     if (!row) return;
-    const q = encodeURIComponent(getCurrentQuery());
+    const q = encodeURIComponent(rawQ);
     const params = new URLSearchParams(location.search);
     const activeKey = isImages ? 'images' : (isVideos ? 'videos' : (params.get('webscp') === '1' ? 'web' : 'all'));
     const items = [
@@ -1114,12 +1214,15 @@ inline std::wstring GetBetterBingJs() {
               '<rect x="11" y="11" width="8" height="8" rx="1.5" fill="#FFB900"/>' +
             '</svg>' +
           '</a>' +
-          '<div class="nb-hint-pill">' +
+          '<button type="button" id="nanami-bing-searchbar" class="nb-hint-pill" aria-label="Search or enter address">' +
             '<svg class="nb-hint-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
               '<circle cx="11" cy="11" r="7.5"></circle><line x1="20" y1="20" x2="16.4" y2="16.4"></line>' +
             '</svg>' +
-            '<span class="nb-hint-txt">Search with Ctrl+Space, Ctrl+L, or the address button on the sidebar</span>' +
-          '</div>' +
+            '<span class="nb-hint-textgroup">' +
+              '<span id="nanami-bing-query-txt" class="nb-query-txt"></span>' +
+              '<span class="nb-hint-sub">Search with Ctrl+Space, Ctrl+L, or the address button on the sidebar</span>' +
+            '</span>' +
+          '</button>' +
           '<div class="nb-actions">' +
             '<a id="nanami-bing-rewards" href="https://rewards.bing.com/" title="Microsoft Rewards">' +
               '<span class="nb-coin">&#9733;</span>' +
@@ -1134,6 +1237,19 @@ inline std::wstring GetBetterBingJs() {
 
     document.body.insertBefore(bar, document.body.firstChild);
     if (document.documentElement) document.documentElement.classList.add('nb-ready');
+
+    const sbBtn = document.getElementById('nanami-bing-searchbar');
+    if (sbBtn) {
+      sbBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          if (window.chrome && window.chrome.webview) {
+            window.chrome.webview.postMessage('OPEN_SPOTLIGHT');
+          }
+        } catch {}
+      });
+    }
 
     const acctBtn = document.getElementById('nanami-bing-account');
     const acctMenu = document.getElementById('nanami-bing-acct-menu');

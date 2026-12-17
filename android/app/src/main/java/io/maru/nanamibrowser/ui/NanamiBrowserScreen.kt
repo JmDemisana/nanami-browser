@@ -1400,7 +1400,8 @@ private fun extractSearchQueryFromUrlMobile(url: String, customEngines: List<Sea
     if (qIdx < 0) return ""
     val low = url.lowercase()
     val host = NanamiCore.formatHost(url).lowercase().removePrefix("www.").removePrefix("m.")
-    val isBing = (host == "bing.com" || host.endsWith(".bing.com")) && low.contains("/search")
+    val isBing = (host == "bing.com" || host.endsWith(".bing.com")) &&
+        (low.contains("/search") || low.contains("/images") || low.contains("/videos"))
     val isGoogle = host.contains("google.") && low.contains("/search")
     val isDdg = host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
     val isYahoo = host == "search.yahoo.com"
@@ -2127,6 +2128,23 @@ fun NanamiBrowserScreen(
                                     }
                                 },
                                 "NanamiTranslate"
+                            )
+
+                            addJavascriptInterface(
+                                object {
+                                    @JavascriptInterface
+                                    fun openSpotlight() {
+                                        mainHandler.post {
+                                            val dom = NanamiCore.formatHost(currentUrl).lowercase().removePrefix("www.").removePrefix("m.")
+                                            if (!isStartPage && (dom == "bing.com" || dom.endsWith(".bing.com"))) {
+                                                activeDrawer = ActiveDrawer.None
+                                                mobileRailOpen = false
+                                                spotlightVisible = true
+                                            }
+                                        }
+                                    }
+                                },
+                                "NanamiUi"
                             )
 
                             webViewClient = object : WebViewClient() {

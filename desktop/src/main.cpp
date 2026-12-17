@@ -2463,6 +2463,10 @@ html:not(.nanami-has-kg) #rhs {
                     if (m_isStartPage) {
                         OpenSpotlightWithTyped(msg.substr(11));
                     }
+                } else if (msg == L"OPEN_SPOTLIGHT") {
+                    if (!m_isStartPage && ExtractRegistrableDomain(m_currentUrl) == L"bing.com") {
+                        OpenSpotlight();
+                    }
                 } else if (msg.rfind(L"START_PASTE:", 0) == 0) {
                     if (m_isStartPage) {
                         std::wstring clip = ReadClipboardText();

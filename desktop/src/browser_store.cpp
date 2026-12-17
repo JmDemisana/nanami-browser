@@ -1220,7 +1220,10 @@ std::wstring ExtractSearchQueryFromUrl(const std::wstring& url) {
     size_t qPos = url.find(L'?');
     if (qPos == std::wstring::npos) return {};
     std::wstring host = StripHostFromUrlForAuto(url);
-    bool isBing = (host == L"bing.com" || host.ends_with(L".bing.com")) && low.find(L"/search") != std::wstring::npos;
+    bool isBing = (host == L"bing.com" || host.ends_with(L".bing.com")) &&
+        (low.find(L"/search") != std::wstring::npos ||
+         low.find(L"/images") != std::wstring::npos ||
+         low.find(L"/videos") != std::wstring::npos);
     bool isGoogle = (host.find(L"google.") != std::wstring::npos) && low.find(L"/search") != std::wstring::npos;
     bool isDdg = (host == L"duckduckgo.com" || host.ends_with(L".duckduckgo.com"));
     bool isYahoo = (host == L"search.yahoo.com");
