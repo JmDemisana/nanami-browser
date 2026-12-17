@@ -53,7 +53,7 @@ jobs:
             VERSION_NAME="${CURRENT_REL}.0.0"
             RELEASE_TAG="nanami-browser-stable"
           else
-            NEXT_REL=$((CURRENT_REL + 1))
+            NEXT_REL="$CURRENT_REL"
             SEQ=1
             PREV_JSON=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/update.json" 2>/dev/null || true)
             if [ -n "$PREV_JSON" ]; then

@@ -12,6 +12,9 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +60,7 @@ data class AndroidDownloadSnapshot(
     val downloadedBytes: Long,
     val speedBytesPerSec: Double,
     val segments: List<AndroidSegmentProgress>,
+    val statusDetail: String = "",
     val errorMessage: String = "",
     val fileMissing: Boolean = false
 )
@@ -68,6 +72,8 @@ object NanamiDownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nextId = AtomicInteger(1)
     private val initialized = AtomicBoolean(false)
+    private val ytInitLock = Any()
+    @Volatile private var ytInitialized = false
 
     private class SegmentRuntime(val start: Long, val end: Long) {
         val downloaded = AtomicLong(0)
@@ -83,7 +89,8 @@ object NanamiDownloadManager {
         @Volatile var mimeType: String,
         val userAgent: String,
         val cookieHeader: String,
-        val autoOpenWhenDone: Boolean
+        val autoOpenWhenDone: Boolean,
+        val ytFormat: String = ""
     ) {
         @Volatile var status: AndroidDownloadStatus = AndroidDownloadStatus.Connecting
         val pauseRequested = AtomicBoolean(false)
@@ -92,7 +99,9 @@ object NanamiDownloadManager {
         val totalBytes = AtomicLong(0)
         val downloadedBytes = AtomicLong(0)
         @Volatile var speedBytesPerSec: Double = 0.0
+        @Volatile var statusDetail: String = ""
         @Volatile var errorMessage: String = ""
+        @Volatile var processId: String = ""
         @Volatile var segments: List<SegmentRuntime> = emptyList()
     }
 
@@ -128,7 +137,8 @@ object NanamiDownloadManager {
                         mimeType = o.optString("mimeType", "application/octet-stream"),
                         userAgent = "",
                         cookieHeader = "",
-                        autoOpenWhenDone = false
+                        autoOpenWhenDone = false,
+                        ytFormat = o.optString("ytFormat", "")
                     ).apply {
                         status = st
                         totalBytes.set(total)
@@ -154,6 +164,7 @@ object NanamiDownloadManager {
                         put("mimeType", t.mimeType)
                         put("status", t.status.name)
                         put("totalBytes", t.totalBytes.get())
+                        put("ytFormat", t.ytFormat)
                     }
                 )
             }
@@ -216,6 +227,7 @@ object NanamiDownloadManager {
                     downloadedBytes = t.downloadedBytes.get(),
                     speedBytesPerSec = t.speedBytesPerSec,
                     segments = t.segments.map { AndroidSegmentProgress(it.start, it.end, it.downloaded.get()) },
+                    statusDetail = t.statusDetail,
                     errorMessage = t.errorMessage,
                     fileMissing = checkIsFileMissing(t)
                 )
@@ -268,6 +280,178 @@ object NanamiDownloadManager {
         return task.id
     }
 
+    fun startYouTubeDownload(
+        context: Context,
+        videoUrl: String,
+        suggestedTitle: String,
+        format: String
+    ): Int {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val fmt = format.lowercase().takeIf { it == "mp4" || it == "m4a" || it == "mp3" } ?: "mp4"
+        val cleanTitle = suggestedTitle
+            .removeSuffix(" - YouTube")
+            .removeSuffix(" - YouTube Music")
+            .trim()
+            .ifBlank { "YouTube $fmt" }
+        val displayName = sanitizeFilename("$cleanTitle.$fmt")
+        val mime = when (fmt) {
+            "mp4" -> "video/mp4"
+            "m4a" -> "audio/mp4"
+            else -> "audio/mpeg"
+        }
+
+        val task = TaskRuntime(
+            id = nextId.getAndIncrement(),
+            url = videoUrl,
+            finalUrl = videoUrl,
+            filename = displayName,
+            filePath = "",
+            mediaUri = "",
+            mimeType = mime,
+            userAgent = "NanamiBrowser/3.0",
+            cookieHeader = "",
+            autoOpenWhenDone = false,
+            ytFormat = fmt
+        ).apply {
+            status = AndroidDownloadStatus.Connecting
+            statusDetail = "Preparing yt-dlp..."
+        }
+
+        synchronized(tasksLock) {
+            tasks.add(0, task)
+        }
+        saveHistory(appCtx)
+        publishSnapshots()
+        launchYouTubeTask(appCtx, task)
+        return task.id
+    }
+
+    private fun ensureYoutubeDlReady(appCtx: Context) {
+        if (ytInitialized) return
+        synchronized(ytInitLock) {
+            if (ytInitialized) return
+            YoutubeDL.getInstance().init(appCtx)
+            runCatching { FFmpeg.getInstance().init(appCtx) }
+            ytInitialized = true
+        }
+    }
+
+    private fun launchYouTubeTask(appCtx: Context, task: TaskRuntime) {
+        scope.launch {
+            task.pauseRequested.set(false)
+            task.cancelRequested.set(false)
+            task.downloadedBytes.set(0)
+            task.totalBytes.set(10000)
+            task.speedBytesPerSec = 0.0
+            task.errorMessage = ""
+            task.status = AndroidDownloadStatus.Connecting
+            task.statusDetail = "Initializing yt-dlp..."
+            val pid = "nanami_yt_${task.id}_${System.currentTimeMillis()}"
+            task.processId = pid
+            publishSnapshots()
+
+            val workDir = File(appCtx.cacheDir, "ytdl_${task.id}_${System.currentTimeMillis()}").apply { mkdirs() }
+            try {
+                ensureYoutubeDlReady(appCtx)
+                if (task.cancelRequested.get()) {
+                    task.status = AndroidDownloadStatus.Canceled
+                    task.statusDetail = ""
+                    publishSnapshots()
+                    return@launch
+                }
+
+                task.statusDetail = "Fetching YouTube stream..."
+                publishSnapshots()
+
+                val req = YoutubeDLRequest(task.url).apply {
+                    addOption("--no-playlist")
+                    addOption("-o", "${workDir.absolutePath}/%(title).100B.%(ext)s")
+                    when (task.ytFormat) {
+                        "mp4" -> {
+                            addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
+                            addOption("--merge-output-format", "mp4")
+                        }
+                        "mp3" -> {
+                            addOption("-f", "ba/b")
+                            addOption("-x")
+                            addOption("--audio-format", "mp3")
+                            addOption("--audio-quality", "0")
+                        }
+                        else -> {
+                            addOption("-f", "ba[ext=m4a]/ba[acodec^=mp4a]/ba")
+                            addOption("-x")
+                            addOption("--audio-format", "m4a")
+                        }
+                    }
+                }
+
+                YoutubeDL.getInstance().execute(req, pid) { progress, _, line ->
+                    if (task.cancelRequested.get()) return@execute
+                    task.status = AndroidDownloadStatus.Downloading
+                    if (progress >= 0f) {
+                        val clamped = progress.coerceIn(0f, 100f)
+                        task.totalBytes.set(10000L)
+                        task.downloadedBytes.set((clamped * 100f).toLong())
+                        task.statusDetail = "${clamped.toInt()}%  •  yt-dlp"
+                    } else if (line.contains("[ExtractAudio]") || line.contains("[Merger]") || line.contains("[Fixup")) {
+                        task.statusDetail = if (task.ytFormat == "mp3") "Converting to MP3..." else "Finalizing file..."
+                    }
+                    publishSnapshots()
+                }
+
+                if (task.cancelRequested.get()) {
+                    task.status = AndroidDownloadStatus.Canceled
+                    task.statusDetail = ""
+                    saveHistory(appCtx)
+                    publishSnapshots()
+                    return@launch
+                }
+
+                val outCandidate = workDir.listFiles()
+                    ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                    ?.maxByOrNull { it.length() }
+
+                if (outCandidate == null || !outCandidate.exists() || outCandidate.length() <= 0L) {
+                    task.errorMessage = "No media file produced by yt-dlp"
+                    task.statusDetail = ""
+                    task.status = AndroidDownloadStatus.Failed
+                } else {
+                    val dlDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appCtx.cacheDir
+                    dlDir.mkdirs()
+                    val destFile = deduplicateFile(dlDir, sanitizeFilename(outCandidate.name))
+                    outCandidate.copyTo(destFile, overwrite = true)
+
+                    val size = destFile.length()
+                    task.filename = destFile.name
+                    task.filePath = destFile.absolutePath
+                    task.totalBytes.set(size)
+                    task.downloadedBytes.set(size)
+                    task.statusDetail = ""
+                    task.mediaUri = exportToPublicDownloads(appCtx, destFile, destFile.name, task.mimeType)
+                    task.status = AndroidDownloadStatus.Completed
+                }
+            } catch (e: Throwable) {
+                task.statusDetail = ""
+                if (task.cancelRequested.get()) {
+                    task.status = AndroidDownloadStatus.Canceled
+                } else {
+                    val msg = e.message?.lines()?.lastOrNull { it.contains("ERROR:", ignoreCase = true) }
+                        ?: e.message
+                        ?: "YouTube download failed"
+                    task.errorMessage = msg.removePrefix("ERROR:").trim().take(120)
+                    task.status = AndroidDownloadStatus.Failed
+                }
+            } finally {
+                task.processId = ""
+                task.speedBytesPerSec = 0.0
+                runCatching { workDir.deleteRecursively() }
+                saveHistory(appCtx)
+                publishSnapshots()
+            }
+        }
+    }
+
     fun pause(id: Int) {
         synchronized(tasksLock) {
             tasks.firstOrNull { it.id == id }?.pauseRequested?.set(true)
@@ -292,6 +476,9 @@ object NanamiDownloadManager {
         synchronized(tasksLock) {
             val t = tasks.firstOrNull { it.id == id } ?: return@synchronized
             t.cancelRequested.set(true)
+            if (t.processId.isNotBlank()) {
+                runCatching { YoutubeDL.getInstance().destroyProcessById(t.processId) }
+            }
             if (t.status == AndroidDownloadStatus.Paused) {
                 t.status = AndroidDownloadStatus.Canceled
                 runCatching { File(t.filePath).delete() }
@@ -307,7 +494,11 @@ object NanamiDownloadManager {
         task.downloadedBytes.set(0)
         task.segments = emptyList()
         task.errorMessage = ""
-        launchTask(appCtx, task, isResume = false)
+        if (task.ytFormat.isNotBlank()) {
+            launchYouTubeTask(appCtx, task)
+        } else {
+            launchTask(appCtx, task, isResume = false)
+        }
     }
 
     fun remove(context: Context, id: Int) {

@@ -13,14 +13,16 @@ public:
     // 1=pause, 2=resume, 3=cancel, 4=retry/redownload, 5=open, 6=folder, 7=clear entry, 8=copy path, 9=delete file
     using ActionCallback = std::function<void(int id, int actionKind)>;
     using FooterCallback = std::function<void(bool openFolder)>;       // true=open folder, false=clear finished
+    using YouTubeCallback = std::function<void(const std::wstring& format)>; // "mp4" | "m4a" | "mp3"
     using DismissCallback = std::function<void()>;
 
-    DownloadsPanel(DownloadManager& manager, ActionCallback onAction, FooterCallback onFooter, DismissCallback onDismiss);
+    DownloadsPanel(DownloadManager& manager, ActionCallback onAction, FooterCallback onFooter, YouTubeCallback onYouTube, DismissCallback onDismiss);
     ~DownloadsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
-    void Show(int railWidthPx);
+    void SetPageContext(const std::wstring& url, const std::wstring& title);
+    void Show(int railWidthPx, const std::wstring& currentUrl = L"", const std::wstring& currentTitle = L"");
     void RefreshLive();
     void Reposition(int railWidthPx);
     void Hide();
@@ -55,7 +57,15 @@ private:
     DownloadManager& m_manager;
     ActionCallback m_onAction;
     FooterCallback m_onFooter;
+    YouTubeCallback m_onYouTube;
     DismissCallback m_onDismiss;
+
+    bool m_isYtVideo = false;
+    bool m_isYtMusic = false;
+    RECT m_ytCardRect{};
+    RECT m_ytMp4Rect{};
+    RECT m_ytM4aRect{};
+    RECT m_ytMp3Rect{};
 
     HWND m_owner = nullptr;
     HWND m_hwnd = nullptr;
@@ -77,7 +87,7 @@ private:
     RECT m_folderBtnRect{};
     RECT m_clearBtnRect{};
 
-    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear
+    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear, 4=ytMp4, 5=ytM4a, 6=ytMp3
     int m_hoveredCard = -1;
     int m_hoveredCardBtn = 0; // 1=primary, 2=secondary, 3=copyPath, 4=deleteFile, 5=clearEntry
     int m_copiedCardId = 0;

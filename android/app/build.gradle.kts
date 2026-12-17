@@ -6,12 +6,12 @@ plugins {
 
 val releaseNum = run {
     val f = rootProject.file("../NANAMI_RELEASE")
-    if (f.exists()) f.readText().trim().toIntOrNull() ?: 1 else 1
+    if (f.exists()) f.readText().trim().toIntOrNull() ?: 3 else 3
 }
-val nextRel = releaseNum + 1
-val ciVersionCode = System.getenv("NANAMI_BROWSER_VERSION_CODE")?.toIntOrNull() ?: (nextRel * 1000 + 1)
-val ciVersionName = System.getenv("NANAMI_BROWSER_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "$nextRel.0-rotator.01"
-val ciBuildLabel = System.getenv("NANAMI_BROWSER_BUILD_LABEL")?.takeIf { it.isNotBlank() } ?: "Rotator $nextRel-01"
+val nextRel = releaseNum
+val ciVersionCode = System.getenv("NANAMI_BROWSER_VERSION_CODE")?.toIntOrNull() ?: (nextRel * 1000)
+val ciVersionName = System.getenv("NANAMI_BROWSER_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "$nextRel.0.0"
+val ciBuildLabel = System.getenv("NANAMI_BROWSER_BUILD_LABEL")?.takeIf { it.isNotBlank() } ?: "Release $nextRel"
 
 android {
     namespace = "io.maru.nanamibrowser"
@@ -67,7 +67,7 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -86,4 +86,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.webkit:webkit:1.12.1")
+
+    // Built-in yt-dlp + FFmpeg for YouTube / YouTube Music MP4, M4A, and MP3 downloads
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
 }

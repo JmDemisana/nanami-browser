@@ -35,6 +35,7 @@ struct DownloadItemSnapshot {
     double speedBytesPerSec = 0.0;
     int segmentCount = 1;
     std::vector<SegmentSnapshot> segments;
+    std::wstring statusDetail;
     std::wstring errorMessage;
     bool fileMissing = false;
 };
@@ -51,6 +52,14 @@ public:
         const std::wstring& suggestedFilename,
         const std::wstring& userAgent,
         const std::wstring& cookieHeader
+    );
+
+    // YouTube / YouTube Music download via auto-managed yt-dlp (+ ffmpeg for mp3/mp4)
+    // format: L"mp4" (YouTube videos only), L"m4a", or L"mp3" (both YouTube and YTM)
+    int StartYouTubeDownload(
+        const std::wstring& videoUrl,
+        const std::wstring& suggestedTitle,
+        const std::wstring& format
     );
 
     void PauseDownload(int id);
@@ -80,6 +89,7 @@ private:
         std::wstring savePath;
         std::wstring userAgent;
         std::wstring cookieHeader;
+        std::wstring ytFormat; // empty for regular HTTP, else "mp4" / "m4a" / "mp3"
 
         std::atomic<int> status{ static_cast<int>(DownloadStatus::Connecting) };
         std::atomic<bool> pauseRequested{ false };
@@ -88,8 +98,10 @@ private:
         std::atomic<int64_t> totalBytes{ 0 };
         std::atomic<int64_t> downloadedBytes{ 0 };
         std::atomic<double> speedBytesPerSec{ 0.0 };
+        std::atomic<DWORD> childPid{ 0 };
 
         std::mutex metaMutex;
+        std::wstring statusDetail;
         std::wstring errorMessage;
         std::vector<std::shared_ptr<SegmentRuntime>> segments;
     };
@@ -98,6 +110,7 @@ private:
     void SaveHistoryLocked() const;
     void LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume);
     void RunTask(std::shared_ptr<DownloadTask> task, bool isResume);
+    void RunYouTubeTask(std::shared_ptr<DownloadTask> task);
     void NotifyChanged();
 
     NotifyCallback m_onChanged;

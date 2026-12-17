@@ -294,6 +294,7 @@ void DownloadManager::LoadHistory() {
         task->filename = Utf8ToWide(parts[2]);
         task->savePath = Utf8ToWide(parts[3]);
         task->url = Utf8ToWide(parts[4]);
+        if (parts.size() >= 6) task->ytFormat = Utf8ToWide(parts[5]);
         m_tasks.push_back(std::move(task));
         if (m_tasks.size() >= 60) break;
     }
@@ -315,7 +316,8 @@ void DownloadManager::SaveHistoryLocked() const {
             << t->totalBytes.load() << "\t"
             << clean(t->filename) << "\t"
             << clean(t->savePath) << "\t"
-            << clean(t->url) << "\n";
+            << clean(t->url) << "\t"
+            << clean(t->ytFormat) << "\n";
     }
 }
 
@@ -350,10 +352,462 @@ int DownloadManager::StartDownload(
     return task->id;
 }
 
+int DownloadManager::StartYouTubeDownload(
+    const std::wstring& videoUrl,
+    const std::wstring& suggestedTitle,
+    const std::wstring& format
+) {
+    std::wstring fmt = format;
+    for (auto& c : fmt) c = static_cast<wchar_t>(towlower(c));
+    if (fmt != L"mp4" && fmt != L"m4a" && fmt != L"mp3") fmt = L"mp4";
+
+    std::wstring title = suggestedTitle;
+    size_t dashYt = title.rfind(L" - YouTube");
+    if (dashYt != std::wstring::npos && dashYt > 0) title = title.substr(0, dashYt);
+    if (title.empty()) title = L"YouTube " + fmt;
+    std::wstring displayName = SanitizeFilename(title + L"." + fmt);
+
+    auto task = std::make_shared<DownloadTask>();
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        task->id = m_nextId++;
+        task->url = videoUrl;
+        task->finalUrl = videoUrl;
+        task->filename = displayName;
+        task->savePath.clear();
+        task->ytFormat = fmt;
+        task->status = static_cast<int>(DownloadStatus::Connecting);
+        task->statusDetail = L"Starting yt-dlp...";
+        m_tasks.insert(m_tasks.begin(), task);
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
+    LaunchTaskThread(task, false);
+    return task->id;
+}
+
 void DownloadManager::LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume) {
     std::thread([this, task, isResume]() {
-        RunTask(task, isResume);
+        if (!task->ytFormat.empty()) {
+            RunYouTubeTask(task);
+        } else {
+            RunTask(task, isResume);
+        }
     }).detach();
+}
+
+namespace {
+
+std::wstring EnsureToolsDir() {
+    std::wstring root = GetAppDataRoot();
+    CreateDirectoryW(root.c_str(), nullptr);
+    std::wstring tools = root + L"\\tools";
+    CreateDirectoryW(tools.c_str(), nullptr);
+    return tools;
+}
+
+bool StreamHttpsToFile(
+    const std::wstring& url,
+    const std::wstring& destPath,
+    const std::atomic<bool>& cancelFlag,
+    const std::atomic<bool>& shutdownFlag,
+    std::function<void(int64_t dl, int64_t tot)> onProg
+) {
+    CrackedUrl cu = CrackUrlW(url);
+    if (!cu.ok) return false;
+    HINTERNET hSession = WinHttpOpen(L"NanamiBrowser/3.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return false;
+    WinHttpSetTimeouts(hSession, 15000, 15000, 30000, 60000);
+    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+
+    HINTERNET hConnect = WinHttpConnect(hSession, cu.host.c_str(), cu.port, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+    DWORD flags = cu.https ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", cu.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hReq) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    bool ok = false;
+    std::wstring partPath = destPath + L".part";
+    if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(hReq, nullptr)) {
+        DWORD status = 0;
+        DWORD stSz = sizeof(status);
+        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSz, WINHTTP_NO_HEADER_INDEX);
+        if (status >= 200 && status < 300) {
+            int64_t total = 0;
+            std::wstring cl = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_LENGTH);
+            if (!cl.empty()) total = _wcstoi64(cl.c_str(), nullptr, 10);
+
+            HANDLE hFile = CreateFileW(partPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hFile != INVALID_HANDLE_VALUE) {
+                std::vector<char> buf(64 * 1024);
+                int64_t writtenTotal = 0;
+                ok = true;
+                while (!cancelFlag.load() && !shutdownFlag.load()) {
+                    DWORD nRead = 0;
+                    if (!WinHttpReadData(hReq, buf.data(), static_cast<DWORD>(buf.size()), &nRead)) {
+                        ok = false;
+                        break;
+                    }
+                    if (nRead == 0) break;
+                    DWORD nWritten = 0;
+                    if (!WriteFile(hFile, buf.data(), nRead, &nWritten, nullptr) || nWritten != nRead) {
+                        ok = false;
+                        break;
+                    }
+                    writtenTotal += nWritten;
+                    if (onProg) onProg(writtenTotal, total);
+                }
+                CloseHandle(hFile);
+                if (cancelFlag.load() || shutdownFlag.load()) ok = false;
+                if (ok) {
+                    if (!MoveFileExW(partPath.c_str(), destPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+                        ok = false;
+                    }
+                }
+                if (!ok) DeleteFileW(partPath.c_str());
+            }
+        }
+    }
+
+    WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+    return ok;
+}
+
+std::wstring FindExistingTool(const std::wstring& exeName) {
+    std::wstring local = EnsureToolsDir() + L"\\" + exeName;
+    if (GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) return local;
+    wchar_t found[MAX_PATH]{};
+    if (SearchPathW(nullptr, exeName.c_str(), nullptr, MAX_PATH, found, nullptr) > 0) {
+        return found;
+    }
+    return {};
+}
+
+bool ExtractFfmpegFromZip(const std::wstring& zipPath, const std::wstring& toolsDir) {
+    std::wstring ps =
+        L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command \""
+        L"Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+        L"$z = [System.IO.Compression.ZipFile]::OpenRead('" + zipPath + L"'); "
+        L"foreach ($e in $z.Entries) { "
+        L"  if ($e.Name -eq 'ffmpeg.exe' -or $e.Name -eq 'ffprobe.exe') { "
+        L"    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path '" + toolsDir + L"' $e.Name), $true) "
+        L"  } "
+        L"}; $z.Dispose()\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdBuf(ps.begin(), ps.end());
+    cmdBuf.push_back(L'\0');
+    if (!CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 120000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+double ParseDoubleSafe(const std::string& s) {
+    if (s.empty() || s == "NA" || s == "None") return 0.0;
+    try { return std::stod(s); } catch (...) { return 0.0; }
+}
+
+int64_t ParseInt64Safe(const std::string& s) {
+    if (s.empty() || s == "NA" || s == "None") return 0;
+    try { return static_cast<int64_t>(std::stod(s)); } catch (...) { return 0; }
+}
+
+} // namespace
+
+void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
+    task->pauseRequested = false;
+    task->cancelRequested = false;
+    task->downloadedBytes = 0;
+    task->totalBytes = 0;
+    task->speedBytesPerSec = 0.0;
+    task->status = static_cast<int>(DownloadStatus::Connecting);
+    auto setDetail = [&](const std::wstring& msg) {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        task->statusDetail = msg;
+    };
+    setDetail(L"Checking yt-dlp...");
+    NotifyChanged();
+
+    std::wstring toolsDir = EnsureToolsDir();
+    std::wstring ytDlpPath = FindExistingTool(L"yt-dlp.exe");
+    if (ytDlpPath.empty()) {
+        setDetail(L"Setting up yt-dlp (first time)...");
+        NotifyChanged();
+        std::wstring target = toolsDir + L"\\yt-dlp.exe";
+        bool ok = StreamHttpsToFile(
+            L"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+            target,
+            task->cancelRequested,
+            m_shuttingDown,
+            [&](int64_t dl, int64_t tot) {
+                task->downloadedBytes = dl;
+                task->totalBytes = tot;
+            }
+        );
+        if (task->cancelRequested.load() || m_shuttingDown.load()) {
+            task->status = static_cast<int>(DownloadStatus::Canceled);
+            setDetail(L"");
+            NotifyChanged();
+            return;
+        }
+        if (!ok) {
+            {
+                std::lock_guard<std::mutex> mlk(task->metaMutex);
+                task->errorMessage = L"Could not download yt-dlp";
+                task->statusDetail.clear();
+            }
+            task->status = static_cast<int>(DownloadStatus::Failed);
+            NotifyChanged();
+            return;
+        }
+        ytDlpPath = target;
+    }
+
+    // Ensure ffmpeg for MP3 conversion and HD MP4 muxing (M4A needs no ffmpeg!)
+    std::wstring ffmpegPath = FindExistingTool(L"ffmpeg.exe");
+    if (ffmpegPath.empty() && (task->ytFormat == L"mp3" || task->ytFormat == L"mp4")) {
+        setDetail(L"Setting up ffmpeg (first time)...");
+        task->downloadedBytes = 0;
+        task->totalBytes = 0;
+        NotifyChanged();
+        std::wstring zipPath = toolsDir + L"\\ffmpeg-win64.zip";
+        bool dlOk = StreamHttpsToFile(
+            L"https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            zipPath,
+            task->cancelRequested,
+            m_shuttingDown,
+            [&](int64_t dl, int64_t tot) {
+                task->downloadedBytes = dl;
+                task->totalBytes = tot;
+            }
+        );
+        if (task->cancelRequested.load() || m_shuttingDown.load()) {
+            DeleteFileW(zipPath.c_str());
+            task->status = static_cast<int>(DownloadStatus::Canceled);
+            setDetail(L"");
+            NotifyChanged();
+            return;
+        }
+        if (dlOk) {
+            setDetail(L"Extracting ffmpeg...");
+            NotifyChanged();
+            ExtractFfmpegFromZip(zipPath, toolsDir);
+            DeleteFileW(zipPath.c_str());
+            ffmpegPath = FindExistingTool(L"ffmpeg.exe");
+        }
+        if (ffmpegPath.empty() && task->ytFormat == L"mp3") {
+            {
+                std::lock_guard<std::mutex> mlk(task->metaMutex);
+                task->errorMessage = L"Could not set up ffmpeg for MP3";
+                task->statusDetail.clear();
+            }
+            task->status = static_cast<int>(DownloadStatus::Failed);
+            NotifyChanged();
+            return;
+        }
+    }
+
+    task->downloadedBytes = 0;
+    task->totalBytes = 0;
+    task->speedBytesPerSec = 0.0;
+    setDetail(L"Fetching YouTube stream...");
+    NotifyChanged();
+
+    std::wstring dlDir = GetDownloadsFolder();
+    std::wstring outTemplate = dlDir + L"\\%(title).120B.%(ext)s";
+
+    std::wstring cmd = L"\"" + ytDlpPath + L"\" --no-playlist --newline --windows-filenames --encoding utf-8 ";
+    if (!ffmpegPath.empty()) {
+        size_t sl = ffmpegPath.find_last_of(L"\\/");
+        std::wstring ffDir = (sl != std::wstring::npos) ? ffmpegPath.substr(0, sl) : toolsDir;
+        cmd += L"--ffmpeg-location \"" + ffDir + L"\" ";
+    }
+    if (task->ytFormat == L"mp4") {
+        if (!ffmpegPath.empty()) {
+            cmd += L"-f \"bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b\" --merge-output-format mp4 ";
+        } else {
+            cmd += L"-f \"b[ext=mp4]/18/b\" ";
+        }
+    } else if (task->ytFormat == L"mp3") {
+        cmd += L"-f \"ba/b\" -x --audio-format mp3 --audio-quality 0 ";
+    } else {
+        // m4a
+        if (!ffmpegPath.empty()) {
+            cmd += L"-f \"ba[ext=m4a]/ba[acodec^=mp4a]/ba\" -x --audio-format m4a ";
+        } else {
+            cmd += L"-f \"ba[ext=m4a]/ba[acodec^=mp4a]/ba\" ";
+        }
+    }
+    cmd += L"--progress-template \"download:NANAMI_PROG:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s\" ";
+    cmd += L"--print \"after_move:NANAMI_FILE:%(filepath)s\" ";
+    cmd += L"-o \"" + outTemplate + L"\" \"" + task->url + L"\"";
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE hReadPipe = nullptr;
+    HANDLE hWritePipe = nullptr;
+    if (!CreatePipe(&hReadPipe, &hWritePipe, &sa, 0)) {
+        {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            task->errorMessage = L"Could not start yt-dlp";
+            task->statusDetail.clear();
+        }
+        task->status = static_cast<int>(DownloadStatus::Failed);
+        NotifyChanged();
+        return;
+    }
+    SetHandleInformation(hReadPipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hWritePipe;
+    si.hStdError = hWritePipe;
+    si.hStdInput = nullptr;
+
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(L'\0');
+
+    if (!CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(hWritePipe);
+        CloseHandle(hReadPipe);
+        {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            task->errorMessage = L"Failed to launch yt-dlp";
+            task->statusDetail.clear();
+        }
+        task->status = static_cast<int>(DownloadStatus::Failed);
+        NotifyChanged();
+        return;
+    }
+    CloseHandle(hWritePipe);
+    task->childPid = pi.dwProcessId;
+
+    std::string lineBuf;
+    char readBuf[1024]{};
+    DWORD bytesRead = 0;
+    std::wstring lastErrLine;
+    std::wstring finalFilePath;
+
+    auto processLine = [&](const std::string& rawLine) {
+        std::string line = rawLine;
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.empty()) return;
+
+        if (line.rfind("NANAMI_PROG:", 0) == 0) {
+            std::string rest = line.substr(12);
+            std::vector<std::string> cols;
+            size_t p = 0;
+            while (true) {
+                size_t bar = rest.find('|', p);
+                if (bar == std::string::npos) { cols.push_back(rest.substr(p)); break; }
+                cols.push_back(rest.substr(p, bar - p));
+                p = bar + 1;
+            }
+            if (cols.size() >= 4) {
+                int64_t dl = ParseInt64Safe(cols[0]);
+                int64_t tot = ParseInt64Safe(cols[1]);
+                if (tot <= 0) tot = ParseInt64Safe(cols[2]);
+                double spd = ParseDoubleSafe(cols[3]);
+                if (dl > 0) task->downloadedBytes = dl;
+                if (tot > 0) task->totalBytes = tot;
+                if (spd > 0.0) task->speedBytesPerSec = spd;
+                task->status = static_cast<int>(DownloadStatus::Downloading);
+                setDetail(L"");
+            }
+        } else if (line.rfind("NANAMI_FILE:", 0) == 0) {
+            std::wstring fp = Utf8ToWide(line.substr(12));
+            if (!fp.empty()) {
+                finalFilePath = fp;
+                size_t sl = fp.find_last_of(L"\\/");
+                std::wstring base = (sl == std::wstring::npos) ? fp : fp.substr(sl + 1);
+                std::lock_guard<std::mutex> lk(m_mutex);
+                task->savePath = fp;
+                if (!base.empty()) task->filename = base;
+            }
+        } else if (line.find("[ExtractAudio]") != std::string::npos || line.find("[Merger]") != std::string::npos || line.find("[Fixup") != std::string::npos) {
+            task->status = static_cast<int>(DownloadStatus::Downloading);
+            setDetail(task->ytFormat == L"mp3" ? L"Converting to MP3..." : L"Finalizing file...");
+            NotifyChanged();
+        } else if (line.rfind("ERROR:", 0) == 0) {
+            lastErrLine = Utf8ToWide(line.substr(6));
+            while (!lastErrLine.empty() && iswspace(lastErrLine.front())) lastErrLine.erase(lastErrLine.begin());
+        }
+    };
+
+    while (ReadFile(hReadPipe, readBuf, sizeof(readBuf), &bytesRead, nullptr) && bytesRead > 0) {
+        if (task->cancelRequested.load() || m_shuttingDown.load()) {
+            TerminateProcess(pi.hProcess, 1);
+            break;
+        }
+        lineBuf.append(readBuf, bytesRead);
+        size_t nl = 0;
+        while ((nl = lineBuf.find('\n')) != std::string::npos) {
+            processLine(lineBuf.substr(0, nl));
+            lineBuf.erase(0, nl + 1);
+        }
+    }
+    if (!lineBuf.empty()) processLine(lineBuf);
+
+    WaitForSingleObject(pi.hProcess, 5000);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    task->childPid = 0;
+    CloseHandle(hReadPipe);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    task->speedBytesPerSec = 0.0;
+    setDetail(L"");
+
+    if (task->cancelRequested.load() || m_shuttingDown.load()) {
+        task->status = static_cast<int>(DownloadStatus::Canceled);
+    } else if (exitCode == 0 && !finalFilePath.empty() && GetFileAttributesW(finalFilePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (GetFileAttributesExW(finalFilePath.c_str(), GetFileExInfoStandard, &fad)) {
+            int64_t fsz = (static_cast<int64_t>(fad.nFileSizeHigh) << 32) | static_cast<int64_t>(fad.nFileSizeLow);
+            if (fsz > 0) {
+                task->totalBytes = fsz;
+                task->downloadedBytes = fsz;
+            }
+        }
+        task->status = static_cast<int>(DownloadStatus::Completed);
+    } else {
+        {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            task->errorMessage = lastErrLine.empty() ? L"yt-dlp download failed" : lastErrLine;
+        }
+        task->status = static_cast<int>(DownloadStatus::Failed);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
 }
 
 void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume) {
@@ -659,6 +1113,14 @@ void DownloadManager::CancelDownload(int id) {
     for (auto& t : m_tasks) {
         if (t->id == id) {
             t->cancelRequested = true;
+            DWORD pid = t->childPid.load();
+            if (pid != 0) {
+                HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+                if (hp) {
+                    TerminateProcess(hp, 1);
+                    CloseHandle(hp);
+                }
+            }
             if (static_cast<DownloadStatus>(t->status.load()) == DownloadStatus::Paused) {
                 t->status = static_cast<int>(DownloadStatus::Canceled);
                 DeleteFileW(t->savePath.c_str());
@@ -770,6 +1232,7 @@ std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
         }
         {
             std::lock_guard<std::mutex> mlk(t->metaMutex);
+            s.statusDetail = t->statusDetail;
             s.errorMessage = t->errorMessage;
             s.segmentCount = (std::max)(1, static_cast<int>(t->segments.size()));
             for (const auto& seg : t->segments) {

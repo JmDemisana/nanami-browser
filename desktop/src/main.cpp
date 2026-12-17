@@ -590,6 +590,11 @@ public:
                     m_downloadManager->ClearFinished();
                 }
             },
+            [this](const std::wstring& format) {
+                if (!m_isStartPage && !m_currentUrl.empty() && m_downloadManager) {
+                    m_downloadManager->StartYouTubeDownload(m_currentUrl, m_currentTitle, format);
+                }
+            },
             [this]() { FocusWebView(); }
         );
         m_downloads->Create(m_hInstance, m_hwnd);
@@ -3089,7 +3094,7 @@ html.nanami-has-kg #appbar, html.nanami-has-kg .appbar {
                 bool toggleOff = m_downloads && (m_downloads->IsVisible() || m_downloads->WasJustHidden());
                 HideAllOverlays();
                 if (!toggleOff && m_downloads) {
-                    m_downloads->Show(RailWidth());
+                    m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
                 }
                 break;
             }

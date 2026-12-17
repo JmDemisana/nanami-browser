@@ -65,17 +65,52 @@ std::wstring FormatSpeed(double bps) {
     return buf;
 }
 
+void ClassifyYouTubeUrl(const std::wstring& rawUrl, bool& outIsVideo, bool& outIsMusic) {
+    outIsVideo = false;
+    outIsMusic = false;
+    if (rawUrl.empty()) return;
+    std::wstring low = rawUrl;
+    for (auto& c : low) c = static_cast<wchar_t>(towlower(c));
+    size_t scheme = low.find(L"://");
+    if (scheme == std::wstring::npos) return;
+    std::wstring after = low.substr(scheme + 3);
+    size_t slash = after.find(L'/');
+    std::wstring host = (slash == std::wstring::npos) ? after : after.substr(0, slash);
+    std::wstring pathAndQuery = (slash == std::wstring::npos) ? L"" : after.substr(slash);
+
+    bool hasWatchV = (pathAndQuery.rfind(L"/watch", 0) == 0) &&
+        (pathAndQuery.find(L"?v=") != std::wstring::npos || pathAndQuery.find(L"&v=") != std::wstring::npos);
+
+    if (host == L"music.youtube.com") {
+        if (hasWatchV) outIsMusic = true;
+        return;
+    }
+    if (host == L"youtube.com" || host == L"www.youtube.com" || host == L"m.youtube.com") {
+        if (hasWatchV || pathAndQuery.rfind(L"/shorts/", 0) == 0) {
+            outIsVideo = true;
+        }
+        return;
+    }
+    if (host == L"youtu.be") {
+        if (pathAndQuery.size() > 2 && pathAndQuery[0] == L'/' && pathAndQuery[1] != L'?') {
+            outIsVideo = true;
+        }
+    }
+}
+
 } // namespace
 
 DownloadsPanel::DownloadsPanel(
     DownloadManager& manager,
     ActionCallback onAction,
     FooterCallback onFooter,
+    YouTubeCallback onYouTube,
     DismissCallback onDismiss
 )
     : m_manager(manager),
       m_onAction(std::move(onAction)),
       m_onFooter(std::move(onFooter)),
+      m_onYouTube(std::move(onYouTube)),
       m_onDismiss(std::move(onDismiss)) {}
 
 DownloadsPanel::~DownloadsPanel() {
@@ -169,12 +204,20 @@ void DownloadsPanel::UpdateTimerState() {
     }
 }
 
-void DownloadsPanel::Show(int railWidthPx) {
+void DownloadsPanel::SetPageContext(const std::wstring& url, const std::wstring&) {
+    ClassifyYouTubeUrl(url, m_isYtVideo, m_isYtMusic);
+    if (IsVisible()) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const std::wstring& currentTitle) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
         return;
     }
+    SetPageContext(currentUrl, currentTitle);
     m_items = m_manager.GetSnapshots();
     m_scrollOffset = 0;
     m_hoveredSpecial = 0;
@@ -223,8 +266,22 @@ void DownloadsPanel::ComputeLayout() {
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
 
+    // YouTube / YouTube Music quick download card right below the header
+    int ytCardTop = Scale(52);
+    int ytCardH = Scale(94);
+    m_ytCardRect = { pad, ytCardTop, w - pad, ytCardTop + ytCardH };
+    int ytInnerL = m_ytCardRect.left + Scale(10);
+    int ytInnerR = m_ytCardRect.right - Scale(10);
+    int ytBtnH = Scale(28);
+    int ytGap = Scale(7);
+    m_ytMp4Rect = { ytInnerL, ytCardTop + Scale(24), ytInnerR, ytCardTop + Scale(24) + ytBtnH };
+    int row2Top = m_ytMp4Rect.bottom + ytGap;
+    int halfW = (ytInnerR - ytInnerL - ytGap) / 2;
+    m_ytM4aRect = { ytInnerL, row2Top, ytInnerL + halfW, row2Top + ytBtnH };
+    m_ytMp3Rect = { m_ytM4aRect.right + ytGap, row2Top, ytInnerR, row2Top + ytBtnH };
+
     int footerH = Scale(54);
-    m_listViewport = { 0, Scale(54), w, h - footerH };
+    m_listViewport = { 0, m_ytCardRect.bottom + Scale(8), w, h - footerH };
 
     m_cards.clear();
     int y = m_listViewport.top + Scale(6) - m_scrollOffset;
@@ -340,6 +397,28 @@ void DownloadsPanel::Paint(HDC screenDc) {
     SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
+    // YouTube / YouTube Music Downloader Card (yt-dlp)
+    FillSmoothRoundRect(hdc, m_ytCardRect, static_cast<float>(Scale(16)), kCardBg);
+    SelectObject(hdc, m_subFont);
+    bool canAudio = (m_isYtVideo || m_isYtMusic);
+    SetTextColor(hdc, canAudio ? kOneUiBlue : kTextMuted);
+    RECT ytHdrRc{ m_ytCardRect.left + Scale(12), m_ytCardRect.top + Scale(6), m_ytCardRect.right - Scale(12), m_ytCardRect.top + Scale(22) };
+    const wchar_t* ytHdrTxt = m_isYtVideo ? L"YouTube video detected" : (m_isYtMusic ? L"YouTube Music detected" : L"Open a YouTube or YTM video to download");
+    DrawTextW(hdc, ytHdrTxt, -1, &ytHdrRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    auto drawYtBtn = [&](const RECT& r, const wchar_t* label, bool enabled, bool hovered) {
+        COLORREF bg = !enabled ? RGB(0x14, 0x16, 0x1C) : (hovered ? kCardHover : kPillAccentBg);
+        COLORREF fg = !enabled ? RGB(0x55, 0x5B, 0x6C) : kOneUiBlue;
+        FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(8)), bg);
+        SelectObject(hdc, m_btnFont);
+        SetTextColor(hdc, fg);
+        RECT tr = r;
+        DrawTextW(hdc, label, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    };
+    drawYtBtn(m_ytMp4Rect, L"Download YouTube Video (MP4)", m_isYtVideo, m_hoveredSpecial == 4);
+    drawYtBtn(m_ytM4aRect, L"Download M4A", canAudio, m_hoveredSpecial == 5);
+    drawYtBtn(m_ytMp3Rect, L"Download MP3", canAudio, m_hoveredSpecial == 6);
+
     // Scrollable list
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, m_listViewport.left, m_listViewport.top, m_listViewport.right, m_listViewport.bottom);
@@ -397,14 +476,21 @@ void DownloadsPanel::Paint(HDC screenDc) {
             std::wstring sub;
             COLORREF subCol = kTextMuted;
             if (item.status == DownloadStatus::Connecting) {
-                sub = L"Connecting...";
+                sub = item.statusDetail.empty() ? L"Connecting..." : item.statusDetail;
+                if (item.totalBytes > 0 && item.downloadedBytes > 0) {
+                    sub += L" (" + FormatBytes(item.downloadedBytes) + L" / " + FormatBytes(item.totalBytes) + L")";
+                }
                 subCol = kOneUiBlue;
             } else if (item.status == DownloadStatus::Downloading) {
-                sub = FormatBytes(item.downloadedBytes);
-                if (item.totalBytes > 0) sub += L" / " + FormatBytes(item.totalBytes);
-                std::wstring sp = FormatSpeed(item.speedBytesPerSec);
-                if (!sp.empty()) sub += L"  \u2022  " + sp;
-                if (item.segmentCount > 1) sub += L"  \u2022  " + std::to_wstring(item.segmentCount) + L" parts";
+                if (!item.statusDetail.empty()) {
+                    sub = item.statusDetail;
+                } else {
+                    sub = FormatBytes(item.downloadedBytes);
+                    if (item.totalBytes > 0) sub += L" / " + FormatBytes(item.totalBytes);
+                    std::wstring sp = FormatSpeed(item.speedBytesPerSec);
+                    if (!sp.empty()) sub += L"  \u2022  " + sp;
+                    if (item.segmentCount > 1) sub += L"  \u2022  " + std::to_wstring(item.segmentCount) + L" parts";
+                }
                 subCol = kOneUiBlue;
             } else if (item.status == DownloadStatus::Paused) {
                 sub = L"Paused  \u2022  " + FormatBytes(item.downloadedBytes);
@@ -580,6 +666,9 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (inRect(m_closeRect)) newSpec = 1;
             else if (inRect(m_folderBtnRect)) newSpec = 2;
             else if (inRect(m_clearBtnRect)) newSpec = 3;
+            else if (m_isYtVideo && inRect(m_ytMp4Rect)) newSpec = 4;
+            else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) newSpec = 5;
+            else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) newSpec = 6;
             else if (inRect(m_listViewport)) {
                 for (size_t i = 0; i < m_cards.size(); ++i) {
                     if (m_cards[i].hasCopyPath && inRect(m_cards[i].copyPathBtn)) { newCard = static_cast<int>(i); newBtn = 3; break; }
@@ -627,6 +716,21 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             if (inRect(m_clearBtnRect)) {
                 if (m_onFooter) m_onFooter(false);
+                return 0;
+            }
+            if (m_isYtVideo && inRect(m_ytMp4Rect)) {
+                if (m_onYouTube) m_onYouTube(L"mp4");
+                RefreshLive();
+                return 0;
+            }
+            if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) {
+                if (m_onYouTube) m_onYouTube(L"m4a");
+                RefreshLive();
+                return 0;
+            }
+            if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) {
+                if (m_onYouTube) m_onYouTube(L"mp3");
+                RefreshLive();
                 return 0;
             }
             if (inRect(m_listViewport)) {

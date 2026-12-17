@@ -1368,6 +1368,27 @@ private fun isYouTubeUrlMobile(url: String?): Boolean {
     return dom == "youtube.com" || dom == "youtu.be"
 }
 
+private fun classifyYouTubeUrlMobile(url: String?): Pair<Boolean, Boolean> {
+    if (url.isNullOrBlank()) return false to false
+    val low = url.lowercase()
+    val after = low.substringAfter("://", "")
+    if (after.isEmpty()) return false to false
+    val host = after.substringBefore('/')
+    val pathAndQuery = if (after.contains('/')) "/" + after.substringAfter('/') else ""
+    val hasWatchV = pathAndQuery.startsWith("/watch") && (pathAndQuery.contains("?v=") || pathAndQuery.contains("&v="))
+    if (host == "music.youtube.com") {
+        return false to hasWatchV
+    }
+    if (host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com") {
+        return (hasWatchV || pathAndQuery.startsWith("/shorts/")) to false
+    }
+    if (host == "youtu.be") {
+        val hasId = pathAndQuery.length > 2 && pathAndQuery.startsWith("/") && !pathAndQuery.startsWith("/?")
+        return hasId to false
+    }
+    return false to false
+}
+
 private fun extractSearchQueryFromUrlMobile(url: String, customEngines: List<SearchEngineItem> = emptyList()): String {
     if (url.isBlank()) return ""
     val qIdx = url.indexOf('?')
@@ -1567,6 +1588,7 @@ fun NanamiBrowserScreen(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl.orEmpty()) }
+    var currentTitle by remember { mutableStateOf("") }
     var lastFailedUrl by remember { mutableStateOf("") }
     var lastErrorHtml by remember { mutableStateOf("") }
     var isShowingErrorPage by remember { mutableStateOf(false) }
@@ -2215,6 +2237,7 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!isStartPage && !isShowingErrorPage && !url.isNullOrBlank() && !url.startsWith("file:///android_asset/")) {
                                         val title = view?.title?.takeIf { it.isNotBlank() } ?: NanamiCore.formatHost(url)
+                                        currentTitle = title
                                         onTitleChanged(title)
                                         historyList = recordPersistentHistoryVisit(context, title, url)
                                         NanamiCore.syncAnnounce(url, title)
@@ -2437,7 +2460,93 @@ fun NanamiBrowserScreen(
                 }
             }
             SlideoutShell(railOffset, sidebarOnRight, "Downloads", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+                val (isYtVideo, isYtMusic) = remember(currentUrl, isStartPage) {
+                    if (isStartPage) (false to false) else classifyYouTubeUrlMobile(currentUrl)
+                }
+                val canYtAudio = isYtVideo || isYtMusic
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // YouTube / YouTube Music quick download card (yt-dlp + ffmpeg)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CardBg)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                isYtVideo -> "YouTube video detected"
+                                isYtMusic -> "YouTube Music detected"
+                                else -> "Open a YouTube or YTM video to download"
+                            },
+                            color = if (canYtAudio) OneUiBlue else TextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isYtVideo) AccentPill else Color(0xFF14161C))
+                                .clickable(enabled = isYtVideo) {
+                                    NanamiDownloadManager.startYouTubeDownload(context, currentUrl, currentTitle, "mp4")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Download YouTube Video (MP4)",
+                                color = if (isYtVideo) AccentFg else Color(0xFF555B6C),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
+                                    .clickable(enabled = canYtAudio) {
+                                        NanamiDownloadManager.startYouTubeDownload(context, currentUrl, currentTitle, "m4a")
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Download M4A",
+                                    color = if (canYtAudio) AccentFg else Color(0xFF555B6C),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
+                                    .clickable(enabled = canYtAudio) {
+                                        NanamiDownloadManager.startYouTubeDownload(context, currentUrl, currentTitle, "mp3")
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Download MP3",
+                                    color = if (canYtAudio) AccentFg else Color(0xFF555B6C),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (downloadsList.isEmpty()) {
                             item {
@@ -4515,13 +4624,19 @@ private fun AndroidDownloadCard(
         else -> TextMuted
     }
     val subText = when {
-        item.status == AndroidDownloadStatus.Connecting -> "Connecting..."
-        item.status == AndroidDownloadStatus.Downloading -> buildString {
-            append(formatBytesMobile(item.downloadedBytes))
-            if (item.totalBytes > 0) append(" / ${formatBytesMobile(item.totalBytes)}")
-            val sp = formatSpeedMobile(item.speedBytesPerSec)
-            if (sp.isNotEmpty()) append("  •  $sp")
-            if (item.segments.size > 1) append("  •  ${item.segments.size} parts")
+        item.status == AndroidDownloadStatus.Connecting -> item.statusDetail.ifBlank { "Connecting..." }
+        item.status == AndroidDownloadStatus.Downloading -> {
+            if (item.statusDetail.isNotBlank()) {
+                item.statusDetail
+            } else {
+                buildString {
+                    append(formatBytesMobile(item.downloadedBytes))
+                    if (item.totalBytes > 0) append(" / ${formatBytesMobile(item.totalBytes)}")
+                    val sp = formatSpeedMobile(item.speedBytesPerSec)
+                    if (sp.isNotEmpty()) append("  •  $sp")
+                    if (item.segments.size > 1) append("  •  ${item.segments.size} parts")
+                }
+            }
         }
         item.status == AndroidDownloadStatus.Paused -> "Paused  •  ${formatBytesMobile(item.downloadedBytes)}" +
             if (item.totalBytes > 0) " / ${formatBytesMobile(item.totalBytes)}" else ""
