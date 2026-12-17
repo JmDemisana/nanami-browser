@@ -3,7 +3,7 @@ use jni::sys::{jboolean, jint, jobjectArray, jstring};
 use jni::JNIEnv;
 
 use crate::adblock::{global_engine, ResourceType};
-use crate::{format_display_host, resolve_input, CORE_VERSION};
+use crate::{format_display_host, resolve_input, set_search_engine, CORE_VERSION};
 
 #[no_mangle]
 pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_resolveInputNative(
@@ -33,6 +33,21 @@ pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_resolveInputNa
     }
 
     arr.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_setSearchEngineNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+    url_template: JString,
+) {
+    let n: String = env.get_string(&name).map(|s| s.into()).unwrap_or_default();
+    let t: String = env
+        .get_string(&url_template)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    set_search_engine(&n, &t);
 }
 
 #[no_mangle]

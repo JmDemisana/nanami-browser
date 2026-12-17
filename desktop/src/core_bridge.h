@@ -42,6 +42,7 @@ public:
 
     bool IsLoaded() const { return m_module != nullptr; }
     ResolvedNav ResolveInput(std::wstring_view raw) const;
+    void SetSearchEngine(std::wstring_view name, std::wstring_view urlTemplate) const;
     std::wstring FormatHost(std::wstring_view url) const;
     std::wstring Version() const;
 
@@ -76,6 +77,7 @@ public:
 
 private:
     using FnResolve = int (*)(const char*, char*, size_t, char*, size_t, int*);
+    using FnSetSearchEngine = int (*)(const char*, const char*);
     using FnFormatHost = int (*)(const char*, char*, size_t);
     using FnVersion = int (*)(char*, size_t);
 
@@ -106,6 +108,7 @@ private:
 
     void* m_module = nullptr;
     FnResolve m_resolve = nullptr;
+    FnSetSearchEngine m_setSearchEngine = nullptr;
     FnFormatHost m_formatHost = nullptr;
     FnVersion m_version = nullptr;
 

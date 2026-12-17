@@ -1,3 +1,5 @@
+use std::sync::{OnceLock, RwLock};
+
 pub mod adblock;
 pub mod ffi;
 #[cfg(target_os = "android")]
@@ -5,6 +7,57 @@ pub mod jni_bridge;
 pub mod sync;
 
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const DEFAULT_SEARCH_NAME: &str = "Bing";
+const DEFAULT_SEARCH_TEMPLATE: &str = "https://www.bing.com/search?q=%s";
+
+#[derive(Debug, Clone)]
+struct SearchEngineConfig {
+    name: String,
+    url_template: String,
+}
+
+fn global_search_engine() -> &'static RwLock<SearchEngineConfig> {
+    static ENGINE: OnceLock<RwLock<SearchEngineConfig>> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        RwLock::new(SearchEngineConfig {
+            name: DEFAULT_SEARCH_NAME.to_string(),
+            url_template: DEFAULT_SEARCH_TEMPLATE.to_string(),
+        })
+    })
+}
+
+/// Sets the active search engine used by `resolve_input` for web searches.
+/// `url_template` may contain `%s` where the URL-encoded query is inserted;
+/// if `%s` is omitted, the encoded query is appended to the end.
+pub fn set_search_engine(name: &str, url_template: &str) {
+    let clean_name = name.trim();
+    let clean_tpl = url_template.trim();
+    if let Ok(mut guard) = global_search_engine().write() {
+        if clean_name.is_empty() || clean_tpl.is_empty() {
+            guard.name = DEFAULT_SEARCH_NAME.to_string();
+            guard.url_template = DEFAULT_SEARCH_TEMPLATE.to_string();
+        } else {
+            guard.name = clean_name.to_string();
+            guard.url_template = clean_tpl.to_string();
+        }
+    }
+}
+
+pub fn build_search_url(url_template: &str, query: &str) -> String {
+    let encoded = url_encode(query);
+    let tpl = url_template.trim();
+    if tpl.is_empty() {
+        return format!("https://www.bing.com/search?q={encoded}");
+    }
+    if tpl.contains("%s") {
+        tpl.replace("%s", &encoded)
+    } else if tpl.contains("%S") {
+        tpl.replace("%S", &encoded)
+    } else {
+        format!("{tpl}{encoded}")
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -33,8 +86,21 @@ pub struct ResolvedNavigation {
     pub kind: NavigationKind,
 }
 
-/// Resolves raw user input from the Spotlight search bar into a concrete URL or command.
+/// Resolves raw user input from the Spotlight search bar using the active search engine.
 pub fn resolve_input(raw: &str) -> ResolvedNavigation {
+    let (eng_name, eng_tpl) = global_search_engine()
+        .read()
+        .map(|g| (g.name.clone(), g.url_template.clone()))
+        .unwrap_or_else(|_| (DEFAULT_SEARCH_NAME.to_string(), DEFAULT_SEARCH_TEMPLATE.to_string()));
+    resolve_input_with_engine(raw, &eng_name, &eng_tpl)
+}
+
+/// Resolves raw user input from the Spotlight search bar using an explicit search engine.
+pub fn resolve_input_with_engine(
+    raw: &str,
+    engine_name: &str,
+    url_template: &str,
+) -> ResolvedNavigation {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return ResolvedNavigation {
@@ -139,10 +205,15 @@ pub fn resolve_input(raw: &str) -> ResolvedNavigation {
         };
     }
 
-    // 6. Default web search (Bing)
+    // 6. Default web search (active configured engine: Bing, Google, or custom)
+    let clean_name = if engine_name.trim().is_empty() {
+        DEFAULT_SEARCH_NAME
+    } else {
+        engine_name.trim()
+    };
     ResolvedNavigation {
-        url: format!("https://www.bing.com/search?q={}", url_encode(trimmed)),
-        label: "Search Bing".to_string(),
+        url: build_search_url(url_template, trimmed),
+        label: format!("Search {clean_name}"),
         kind: NavigationKind::Search,
     }
 }
@@ -342,6 +413,34 @@ mod tests {
         );
         assert_eq!(r2.kind, NavigationKind::Search);
         assert_eq!(r2.label, "Search Bing");
+    }
+
+    #[test]
+    fn resolves_custom_search_engines() {
+        let g = resolve_input_with_engine(
+            "shizuku osaka",
+            "Google",
+            "https://www.google.com/search?q=%s",
+        );
+        assert_eq!(g.url, "https://www.google.com/search?q=shizuku%20osaka");
+        assert_eq!(g.label, "Search Google");
+        assert_eq!(g.kind, NavigationKind::Search);
+
+        let custom = resolve_input_with_engine(
+            "gumi vocaloid",
+            "Kagi",
+            "https://kagi.com/search?q=%s&l=en",
+        );
+        assert_eq!(custom.url, "https://kagi.com/search?q=gumi%20vocaloid&l=en");
+        assert_eq!(custom.label, "Search Kagi");
+
+        let prefix_only = resolve_input_with_engine(
+            "mozart",
+            "MySearch",
+            "https://example.com/find?term=",
+        );
+        assert_eq!(prefix_only.url, "https://example.com/find?term=mozart");
+        assert_eq!(prefix_only.label, "Search MySearch");
     }
 
     #[test]

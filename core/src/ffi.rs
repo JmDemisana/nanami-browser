@@ -2,7 +2,7 @@ use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
 
 use crate::adblock::{global_engine, ResourceType};
-use crate::{format_display_host, resolve_input, CORE_VERSION};
+use crate::{format_display_host, resolve_input, set_search_engine, CORE_VERSION};
 
 fn write_c_string(src: &str, dst: *mut c_char, cap: usize) -> c_int {
     if dst.is_null() || cap == 0 {
@@ -50,6 +50,25 @@ pub unsafe extern "C" fn nanami_resolve_input(
     if !out_kind.is_null() {
         *out_kind = resolved.kind as c_int;
     }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_set_search_engine(
+    name: *const c_char,
+    url_template: *const c_char,
+) -> c_int {
+    let n = if name.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(name).to_str().unwrap_or("")
+    };
+    let t = if url_template.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(url_template).to_str().unwrap_or("")
+    };
+    set_search_engine(n, t);
     0
 }
 

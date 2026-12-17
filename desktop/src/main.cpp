@@ -392,6 +392,7 @@ public:
         m_translateTargetLang = LoadTranslateTargetLang();
         m_sidebarOnRight = LoadSidebarOnRight();
         LoadPausedDomainsIntoCore(m_core);
+        ApplyActiveSearchEngine();
 
         m_core.SyncSetEnabled(m_lanSyncEnabled);
         m_core.SyncStart(GetComputerDisplayName(), L"Windows");
@@ -471,6 +472,7 @@ public:
                     SpawnNewBrowserWindow(L"");
                 }
             },
+            [this]() { ApplyActiveSearchEngine(); },
             [this]() { FocusWebView(); }
         );
         m_settings->Create(m_hInstance, m_hwnd);
@@ -1003,6 +1005,11 @@ private:
             }
             settings->Release();
         }
+    }
+
+    void ApplyActiveSearchEngine() {
+        SearchEngineEntry eng = GetActiveSearchEngine();
+        m_core.SetSearchEngine(eng.name, eng.urlTemplate);
     }
 
     void ApplySidebarSideToPanels() {
@@ -1661,6 +1668,85 @@ private:
             document.addEventListener('DOMContentLoaded', startObs, { once: true });
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(antiUpsellScript, nullptr);
+
+        // 2a-ter. Adapt Bing & Google search pages to narrow/half-screen viewports (no horizontal scroll!)
+        const wchar_t* responsiveSearchScript = LR"JS((() => {
+            if (window.__nanamiResponsiveSearch) return;
+            const host = (location.hostname || '').toLowerCase();
+            const path = (location.pathname || '').toLowerCase();
+            const isBingSearch = /(^|\.)bing\.com$/.test(host) && (path === '/' || path.startsWith('/search'));
+            const isGoogleSearch = /(^|\.)google\.[a-z.]+$/.test(host) && (path === '/' || path.startsWith('/search'));
+            if (!isBingSearch && !isGoogleSearch) return;
+            window.__nanamiResponsiveSearch = true;
+
+            const css = isBingSearch ? `
+@media (max-width: 1080px) {
+  html, body { max-width: 100vw !important; overflow-x: clip !important; }
+  #b_header, #b_content, #b_footer, .b_footer {
+    width: 100% !important; min-width: 0 !important; max-width: 100vw !important; box-sizing: border-box !important;
+  }
+  #b_header { padding-left: 12px !important; padding-right: 12px !important; }
+  #sb_form, .b_searchboxForm, #b_header .b_searchboxForm {
+    width: auto !important; min-width: 0 !important; max-width: calc(100vw - 28px) !important; margin-left: 0 !important;
+  }
+  .b_searchbox { width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important; }
+  .b_scopebar, .b_scopebar ul {
+    margin-left: 0 !important; padding-left: 0 !important; max-width: 100% !important; overflow-x: auto !important; scrollbar-width: none !important;
+  }
+  #b_content {
+    display: flex !important; flex-direction: column !important;
+    padding-left: 14px !important; padding-right: 14px !important; margin-left: 0 !important;
+  }
+  #b_results, #b_context, #b_tween, .b_pag {
+    width: 100% !important; min-width: 0 !important; max-width: 100% !important;
+    float: none !important; margin-left: 0 !important; margin-right: 0 !important;
+    padding-left: 0 !important; padding-right: 0 !important; box-sizing: border-box !important;
+  }
+  #b_results > li, #b_context > li, .b_algo, .b_ans {
+    width: 100% !important; min-width: 0 !important; max-width: 100% !important;
+    box-sizing: border-box !important; overflow-wrap: anywhere !important;
+  }
+  #b_results img, #b_context img, #b_results video { max-width: 100% !important; height: auto !important; }
+}
+` : `
+@media (max-width: 1080px) {
+  html, body { max-width: 100vw !important; overflow-x: clip !important; }
+  body.srp, #searchform, .tsf, .A8SBwf, .RNNXgb, #top_nav, #hdtb, #appbar, .appbar, #cnt, #rcnt, #main, #botstuff, #footcnt, .s6JM6d {
+    width: 100% !important; min-width: 0 !important; max-width: 100vw !important;
+    margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important;
+  }
+  #searchform, .sfbg { left: 0 !important; right: 0 !important; }
+  form[role="search"] { width: 100% !important; max-width: 100% !important; padding: 0 12px !important; box-sizing: border-box !important; }
+  .A8SBwf, .RNNXgb { width: 100% !important; max-width: 100% !important; margin-left: 0 !important; }
+  #hdtb-msb, #hdtb-s, .crJ18e {
+    padding-left: 12px !important; padding-right: 12px !important; margin-left: 0 !important;
+    max-width: 100vw !important; overflow-x: auto !important; scrollbar-width: none !important;
+  }
+  #rcnt {
+    display: flex !important; flex-direction: column !important;
+    padding-left: 14px !important; padding-right: 14px !important;
+  }
+  #center_col, #rhs, #res, #search, #rso, .MjjYud, .g, .appbar > div, #result-stats {
+    width: 100% !important; min-width: 0 !important; max-width: 100% !important;
+    margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important;
+    float: none !important; position: static !important; box-sizing: border-box !important;
+  }
+  #rhs { margin-top: 16px !important; }
+  #center_col *, #rhs * { max-width: 100% !important; box-sizing: border-box !important; }
+  #rso a, #rso span, #rso div { overflow-wrap: anywhere !important; }
+}
+`;
+            const apply = () => {
+                if (document.getElementById('nanami-responsive-search')) return;
+                const st = document.createElement('style');
+                st.id = 'nanami-responsive-search';
+                st.textContent = css;
+                (document.head || document.documentElement).appendChild(st);
+            };
+            if (document.head || document.documentElement) apply();
+            document.addEventListener('DOMContentLoaded', apply, { once: true });
+        })();)JS";
+        m_webview->AddScriptToExecuteOnDocumentCreated(responsiveSearchScript, nullptr);
 
         // 2b. Minimal dark custom right-click context menu
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview11))) && m_webview11) {

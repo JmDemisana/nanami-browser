@@ -51,6 +51,22 @@ bool LoadSidebarOnRight();
 void SaveSidebarOnRight(bool onRight);
 bool InstallAntigravitySkillForUser();
 
+// Configurable Search Engines (only Bing and Google as built-in defaults, plus custom user engines)
+struct SearchEngineEntry {
+    std::wstring id;
+    std::wstring name;
+    std::wstring urlTemplate;        // uses %s for query (or appends if omitted)
+    std::wstring autocompleteSource = L"bing"; // "bing" or "google"
+    bool isBuiltIn = false;
+};
+std::vector<SearchEngineEntry> LoadSearchEngines();
+std::wstring LoadActiveSearchEngineId();
+void SaveActiveSearchEngineId(const std::wstring& id);
+SearchEngineEntry GetActiveSearchEngine();
+std::wstring AddCustomSearchEngine(const std::wstring& name, const std::wstring& urlTemplate, const std::wstring& autocompleteSource);
+bool UpdateCustomSearchEngineAutocomplete(const std::wstring& id, const std::wstring& autocompleteSource);
+bool DeleteCustomSearchEngine(const std::wstring& id);
+
 // Window size, position & maximized state persistence
 struct SavedWindowState {
     bool valid = false;

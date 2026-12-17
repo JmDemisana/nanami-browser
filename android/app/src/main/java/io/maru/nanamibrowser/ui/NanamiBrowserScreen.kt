@@ -1111,13 +1111,68 @@ private data class MobileSuggestion(
     val isSite: Boolean
 )
 
-private suspend fun fetchBingSuggestionsMobile(query: String, maxCount: Int = 4): List<MobileSuggestion> =
+private data class SearchEngineItem(
+    val id: String,
+    val name: String,
+    val urlTemplate: String,
+    val autocompleteSource: String = "bing", // "bing" or "google"
+    val isBuiltIn: Boolean = false
+)
+
+private val BUILTIN_SEARCH_ENGINES = listOf(
+    SearchEngineItem("bing", "Bing", "https://www.bing.com/search?q=%s", "bing", true),
+    SearchEngineItem("google", "Google", "https://www.google.com/search?q=%s", "google", true)
+)
+
+private fun loadSearchEnginesMobile(prefs: android.content.SharedPreferences): List<SearchEngineItem> {
+    val raw = prefs.getString("custom_search_engines_tsv", "").orEmpty()
+    val custom = raw.lineSequence().mapNotNull { line ->
+        val parts = line.split('\t')
+        if (parts.size < 3) return@mapNotNull null
+        val id = parts[0].trim()
+        val name = parts[1].trim()
+        val tpl = parts[2].trim()
+        val ac = if (parts.size >= 4 && parts[3].trim().equals("google", true)) "google" else "bing"
+        if (id.isEmpty() || id == "bing" || id == "google" || name.isEmpty() || tpl.isEmpty()) null
+        else SearchEngineItem(id, name, tpl, ac, false)
+    }.toList()
+    return BUILTIN_SEARCH_ENGINES + custom
+}
+
+private fun saveCustomSearchEnginesMobile(prefs: android.content.SharedPreferences, all: List<SearchEngineItem>) {
+    val tsv = all.filterNot { it.isBuiltIn }.joinToString("\n") { e ->
+        val cleanId = e.id.replace('\t', ' ').replace('\n', ' ')
+        val cleanName = e.name.replace('\t', ' ').replace('\n', ' ')
+        val cleanTpl = e.urlTemplate.replace('\t', ' ').replace('\n', ' ')
+        val cleanAc = if (e.autocompleteSource == "google") "google" else "bing"
+        "$cleanId\t$cleanName\t$cleanTpl\t$cleanAc"
+    }
+    prefs.edit().putString("custom_search_engines_tsv", tsv).apply()
+}
+
+private fun normalizeCustomSearchUrlMobile(raw: String): String {
+    var tpl = raw.trim()
+    if (tpl.isEmpty()) return ""
+    val low = tpl.lowercase()
+    if (!low.startsWith("http://") && !low.startsWith("https://")) {
+        tpl = "https://$tpl"
+    }
+    if (!tpl.contains('.') && !tpl.contains("localhost", ignoreCase = true)) return ""
+    return tpl
+}
+
+private suspend fun fetchSearchSuggestionsMobile(query: String, useGoogle: Boolean, maxCount: Int = 4): List<MobileSuggestion> =
     withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.length < 2 || q.startsWith(":") || q.startsWith("!")) return@withContext emptyList()
         runCatching {
             val enc = URLEncoder.encode(q, "UTF-8")
-            val conn = (URL("https://api.bing.com/osjson.aspx?query=$enc").openConnection() as HttpURLConnection).apply {
+            val endpoint = if (useGoogle) {
+                "https://suggestqueries.google.com/complete/search?client=firefox&q=$enc"
+            } else {
+                "https://api.bing.com/osjson.aspx?query=$enc"
+            }
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 2500
                 readTimeout = 3500
                 setRequestProperty("User-Agent", "NanamiBrowser/Rotator")
@@ -1182,6 +1237,41 @@ private const val ANDROID_BG_MEDIA_JS = """
 })();
 """
 
+private const val ANDROID_RESPONSIVE_SEARCH_JS = """
+(() => {
+  if (document.getElementById('nanami-responsive-search')) return;
+  const host = (location.hostname || '').toLowerCase();
+  const path = (location.pathname || '').toLowerCase();
+  const isBing = /(^|\.)bing\.com$/.test(host) && (path === '/' || path.startsWith('/search'));
+  const isGoogle = /(^|\.)google\.[a-z.]+$/.test(host) && (path === '/' || path.startsWith('/search'));
+  if (!isBing && !isGoogle) return;
+  const st = document.createElement('style');
+  st.id = 'nanami-responsive-search';
+  st.textContent = isBing ? `
+@media (max-width: 1080px) {
+  html, body { max-width: 100vw !important; overflow-x: clip !important; }
+  #b_header, #b_content, #b_footer, .b_footer { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; box-sizing: border-box !important; }
+  #b_header { padding-left: 12px !important; padding-right: 12px !important; }
+  #sb_form, .b_searchboxForm { width: auto !important; min-width: 0 !important; max-width: calc(100vw - 24px) !important; margin-left: 0 !important; }
+  .b_scopebar, .b_scopebar ul { margin-left: 0 !important; padding-left: 0 !important; max-width: 100% !important; overflow-x: auto !important; }
+  #b_content { display: flex !important; flex-direction: column !important; padding-left: 12px !important; padding-right: 12px !important; margin-left: 0 !important; }
+  #b_results, #b_context, #b_tween, .b_pag { width: 100% !important; min-width: 0 !important; max-width: 100% !important; float: none !important; margin-left: 0 !important; padding-left: 0 !important; padding-right: 0 !important; box-sizing: border-box !important; }
+  #b_results > li, #b_context > li, .b_algo, .b_ans { width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important; overflow-wrap: anywhere !important; }
+}
+` : `
+@media (max-width: 1080px) {
+  html, body { max-width: 100vw !important; overflow-x: clip !important; }
+  body.srp, #searchform, .tsf, .A8SBwf, .RNNXgb, #top_nav, #hdtb, #appbar, .appbar, #cnt, #rcnt, #main, #botstuff, .s6JM6d { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }
+  #hdtb-msb, #hdtb-s, .crJ18e { padding-left: 12px !important; padding-right: 12px !important; margin-left: 0 !important; max-width: 100vw !important; overflow-x: auto !important; }
+  #rcnt { display: flex !important; flex-direction: column !important; padding-left: 12px !important; padding-right: 12px !important; }
+  #center_col, #rhs, #res, #search, #rso, .MjjYud, .g { width: 100% !important; min-width: 0 !important; max-width: 100% !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; float: none !important; position: static !important; box-sizing: border-box !important; }
+  #center_col *, #rhs * { max-width: 100% !important; box-sizing: border-box !important; }
+}
+`;
+  (document.head || document.documentElement).appendChild(st);
+})();
+"""
+
 private const val ANDROID_YT_ADBLOCK_JS = """
 (() => {
   if (window.__nanamiYtAdblockInit) return;
@@ -1243,7 +1333,7 @@ private fun isYouTubeUrlMobile(url: String?): Boolean {
     return dom == "youtube.com" || dom == "youtu.be"
 }
 
-private fun extractSearchQueryFromUrlMobile(url: String): String {
+private fun extractSearchQueryFromUrlMobile(url: String, customEngines: List<SearchEngineItem> = emptyList()): String {
     if (url.isBlank()) return ""
     val qIdx = url.indexOf('?')
     if (qIdx < 0) return ""
@@ -1253,12 +1343,22 @@ private fun extractSearchQueryFromUrlMobile(url: String): String {
     val isGoogle = host.contains("google.") && low.contains("/search")
     val isDdg = host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
     val isYahoo = host == "search.yahoo.com"
-    if (!isBing && !isGoogle && !isDdg && !isYahoo) return ""
-    val key = if (isYahoo) "p=" else "q="
+    val isCustom = !isBing && !isGoogle && !isDdg && !isYahoo && customEngines.any { e ->
+        !e.isBuiltIn && NanamiCore.formatHost(e.urlTemplate).lowercase().removePrefix("www.").removePrefix("m.") == host
+    }
+    if (!isBing && !isGoogle && !isDdg && !isYahoo && !isCustom) return ""
+    val keys = when {
+        isYahoo -> listOf("p=")
+        isCustom -> listOf("q=", "query=", "search=", "p=", "text=", "wd=")
+        else -> listOf("q=")
+    }
     val qs = url.substring(qIdx + 1).substringBefore('#')
     for (pair in qs.split('&')) {
-        if (pair.startsWith(key)) {
-            return runCatching { URLDecoder.decode(pair.removePrefix(key), "UTF-8") }.getOrDefault("")
+        for (key in keys) {
+            if (pair.startsWith(key)) {
+                val decoded = runCatching { URLDecoder.decode(pair.removePrefix(key), "UTF-8") }.getOrDefault("")
+                if (decoded.isNotEmpty()) return decoded
+            }
         }
     }
     return ""
@@ -1450,6 +1550,15 @@ fun NanamiBrowserScreen(
     var lanSyncEnabled by remember { mutableStateOf(prefs.getBoolean("lan_sync_enabled", true)) }
     var youtubeAdblockEnabled by remember { mutableStateOf(prefs.getBoolean("youtube_adblock_enabled", true)) }
     var sidebarOnRight by remember { mutableStateOf(prefs.getBoolean("sidebar_on_right", false)) }
+    var searchEngines by remember { mutableStateOf(loadSearchEnginesMobile(prefs)) }
+    var activeSearchEngineId by remember { mutableStateOf(prefs.getString("active_search_engine_id", "bing").orEmpty().ifBlank { "bing" }) }
+    var settingsSearchEngineMode by remember { mutableStateOf(false) }
+    val activeSearchEngine = remember(searchEngines, activeSearchEngineId) {
+        searchEngines.firstOrNull { it.id == activeSearchEngineId } ?: searchEngines.first()
+    }
+    LaunchedEffect(activeSearchEngine) {
+        NanamiCore.setSearchEngine(activeSearchEngine.name, activeSearchEngine.urlTemplate)
+    }
     var translateTargetLang by remember { mutableStateOf(prefs.getString("translate_target_lang", "en").orEmpty().ifBlank { "en" }) }
     var isPageTranslated by remember { mutableStateOf(false) }
     var autoTranslateSites by remember { mutableStateOf(prefs.getStringSet("auto_translate_sites", emptySet())?.toSet() ?: emptySet()) }
@@ -1734,6 +1843,7 @@ fun NanamiBrowserScreen(
             editingPassword != null -> editingPassword = null
             editingScript != null -> editingScript = null
             spotlightVisible -> spotlightVisible = false
+            activeDrawer == ActiveDrawer.Settings && settingsSearchEngineMode -> settingsSearchEngineMode = false
             activeDrawer != ActiveDrawer.None -> activeDrawer = ActiveDrawer.None
             !isTablet && mobileRailOpen -> mobileRailOpen = false
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
@@ -2028,6 +2138,7 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!isShowingErrorPage) {
                                         view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
+                                        view?.evaluateJavascript(ANDROID_RESPONSIVE_SEARCH_JS, null)
                                         if (!isYouTubeUrlMobile(url) || youtubeAdblockEnabled) {
                                             injectCosmeticCssAndroid(view, url)
                                         }
@@ -2256,6 +2367,8 @@ fun NanamiBrowserScreen(
             SpotlightOverlay(
                 initialUrl = if (isStartPage) "" else currentUrl,
                 historyEntries = historyList,
+                searchEngines = searchEngines,
+                useGoogleSuggestions = activeSearchEngine.autocompleteSource == "google",
                 onDismiss = { spotlightVisible = false },
                 onSubmit = { input, newWin -> handleSubmit(input, newWin) }
             )
@@ -3046,105 +3159,256 @@ fun NanamiBrowserScreen(
             }
         }
 
-        // Samsung One UI Settings drawer
+        // Samsung One UI Settings drawer (with Search Engine sub-page)
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Settings, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
-            SlideoutShell(railOffset, sidebarOnRight, "Settings", onDismiss = { activeDrawer = ActiveDrawer.None }) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item {
-                        Text("Identity", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
-                    }
-                    item {
-                        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+            SlideoutShell(
+                railOffset,
+                sidebarOnRight,
+                if (settingsSearchEngineMode) "Search engine" else "Settings",
+                onDismiss = {
+                    settingsSearchEngineMode = false
+                    activeDrawer = ActiveDrawer.None
+                }
+            ) {
+                if (settingsSearchEngineMode) {
+                    var newEngName by remember { mutableStateOf("") }
+                    var newEngUrl by remember { mutableStateOf("") }
+                    var newEngAcGoogle by remember { mutableStateOf(false) }
+                    var engError by remember { mutableStateOf("") }
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            DrawerTabChip("← Back to Settings", false, Modifier.fillMaxWidth()) {
+                                settingsSearchEngineMode = false
+                            }
+                        }
+
+                        items(searchEngines, key = { it.id }) { eng ->
+                            val isSel = eng.id == activeSearchEngine.id
+                            val hostSub = eng.urlTemplate.removePrefix("https://").removePrefix("http://").take(36)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isSel) MasterOnBg else CardBg)
                                     .clickable {
-                                        desktopSiteMode = !desktopSiteMode
-                                        applyEffectiveUserAgent(reloadPage = true)
+                                        activeSearchEngineId = eng.id
+                                        prefs.edit().putString("active_search_engine_id", eng.id).apply()
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Desktop site", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(if (desktopSiteMode) "Requesting desktop pages" else "Requesting mobile pages", color = TextMuted, fontSize = 11.sp)
+                                    Text(eng.name, color = if (isSel) OneUiBlue else TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (eng.isBuiltIn) hostSub else "$hostSub  •  ${if (eng.autocompleteSource == "google") "Google" else "Bing"} suggest",
+                                        color = TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                OneUiSwitch(checked = desktopSiteMode, onCheckedChange = {
-                                    desktopSiteMode = it
+                                if (isSel) {
+                                    Text("✓", color = OneUiBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (!eng.isBuiltIn) {
+                                    Spacer(Modifier.width(10.dp))
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        "Delete search engine",
+                                        tint = Color(0xFFFF6B6B),
+                                        modifier = Modifier.size(18.dp).clickable {
+                                            val updated = searchEngines.filterNot { it.id == eng.id }
+                                            searchEngines = updated
+                                            saveCustomSearchEnginesMobile(prefs, updated)
+                                            if (activeSearchEngineId == eng.id) {
+                                                activeSearchEngineId = "bing"
+                                                prefs.edit().putString("active_search_engine_id", "bing").apply()
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!activeSearchEngine.isBuiltIn) {
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(CardBg)
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Autocomplete for ${activeSearchEngine.name}", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        val isGoogleAc = activeSearchEngine.autocompleteSource == "google"
+                                        DrawerTabChip("Bing", !isGoogleAc, Modifier.weight(1f)) {
+                                            val updated = searchEngines.map { if (it.id == activeSearchEngine.id) it.copy(autocompleteSource = "bing") else it }
+                                            searchEngines = updated
+                                            saveCustomSearchEnginesMobile(prefs, updated)
+                                        }
+                                        DrawerTabChip("Google", isGoogleAc, Modifier.weight(1f)) {
+                                            val updated = searchEngines.map { if (it.id == activeSearchEngine.id) it.copy(autocompleteSource = "google") else it }
+                                            searchEngines = updated
+                                            saveCustomSearchEnginesMobile(prefs, updated)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(CardBg)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Add custom engine", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                EditorField("Name (e.g. DuckDuckGo)", newEngName, onValueChange = { newEngName = it }, singleLine = true)
+                                EditorField("Search URL with %s (e.g. https://ddg.gg/?q=%s)", newEngUrl, onValueChange = { newEngUrl = it }, singleLine = true)
+                                Text("Autocomplete source", color = TextMuted, fontSize = 11.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    DrawerTabChip("Bing", !newEngAcGoogle, Modifier.weight(1f)) { newEngAcGoogle = false }
+                                    DrawerTabChip("Google", newEngAcGoogle, Modifier.weight(1f)) { newEngAcGoogle = true }
+                                }
+                                if (engError.isNotEmpty()) {
+                                    Text(engError, color = Color(0xFFFF6B6B), fontSize = 11.sp)
+                                }
+                                DrawerTabChip("+ Add & use", true, Modifier.fillMaxWidth()) {
+                                    val cleanName = newEngName.trim()
+                                    val cleanUrl = normalizeCustomSearchUrlMobile(newEngUrl)
+                                    if (cleanName.isEmpty() || cleanUrl.isEmpty()) {
+                                        engError = "Enter a name and a valid URL (use %s for query)"
+                                    } else {
+                                        val id = "custom_${System.currentTimeMillis()}"
+                                        val added = SearchEngineItem(id, cleanName, cleanUrl, if (newEngAcGoogle) "google" else "bing", false)
+                                        val updated = searchEngines + added
+                                        searchEngines = updated
+                                        saveCustomSearchEnginesMobile(prefs, updated)
+                                        activeSearchEngineId = id
+                                        prefs.edit().putString("active_search_engine_id", id).apply()
+                                        newEngName = ""
+                                        newEngUrl = ""
+                                        engError = ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            Text("Identity", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
+                        }
+                        item {
+                            Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            desktopSiteMode = !desktopSiteMode
+                                            applyEffectiveUserAgent(reloadPage = true)
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Desktop site", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(if (desktopSiteMode) "Requesting desktop pages" else "Requesting mobile pages", color = TextMuted, fontSize = 11.sp)
+                                    }
+                                    OneUiSwitch(checked = desktopSiteMode, onCheckedChange = {
+                                        desktopSiteMode = it
+                                        applyEffectiveUserAgent(reloadPage = true)
+                                    })
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                OneUiSettingsRow(
+                                    title = "Change user agent",
+                                    subtitle = DEVICE_PRESETS[devicePresetIdx],
+                                    accentSubtitle = true
+                                ) {
+                                    desktopSiteMode = false
+                                    devicePresetIdx = (devicePresetIdx + 1) % DEVICE_PRESETS.size
+                                    prefs.edit().putInt("device_preset_idx", devicePresetIdx).apply()
                                     applyEffectiveUserAgent(reloadPage = true)
-                                })
-                            }
-                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                            OneUiSettingsRow(
-                                title = "Change user agent",
-                                subtitle = DEVICE_PRESETS[devicePresetIdx],
-                                accentSubtitle = true
-                            ) {
-                                desktopSiteMode = false
-                                devicePresetIdx = (devicePresetIdx + 1) % DEVICE_PRESETS.size
-                                prefs.edit().putInt("device_preset_idx", devicePresetIdx).apply()
-                                applyEffectiveUserAgent(reloadPage = true)
-                            }
-                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                            OneUiSettingsRow(
-                                title = "Broadcast browser as",
-                                subtitle = BROWSER_PRESETS[browserPresetIdx],
-                                accentSubtitle = true
-                            ) {
-                                browserPresetIdx = (browserPresetIdx + 1) % BROWSER_PRESETS.size
-                                prefs.edit().putInt("browser_preset_idx", browserPresetIdx).apply()
-                                applyEffectiveUserAgent(reloadPage = true)
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                OneUiSettingsRow(
+                                    title = "Broadcast browser as",
+                                    subtitle = BROWSER_PRESETS[browserPresetIdx],
+                                    accentSubtitle = true
+                                ) {
+                                    browserPresetIdx = (browserPresetIdx + 1) % BROWSER_PRESETS.size
+                                    prefs.edit().putInt("browser_preset_idx", browserPresetIdx).apply()
+                                    applyEffectiveUserAgent(reloadPage = true)
+                                }
                             }
                         }
-                    }
-                    item {
-                        Text("General", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-                    }
-                    item {
-                        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
-                            OneUiSettingsRow(
-                                title = "Sidebar position",
-                                subtitle = if (sidebarOnRight) "Right side" else "Left side",
-                                accentSubtitle = true
-                            ) {
-                                sidebarOnRight = !sidebarOnRight
-                                prefs.edit().putBoolean("sidebar_on_right", sidebarOnRight).apply()
-                            }
-                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                            OneUiSettingsRow("Default browser", "Set Nanami as your default app") {
-                                activeDrawer = ActiveDrawer.None
-                                mobileRailOpen = false
-                                onOpenDefaultSettings()
-                            }
-                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                            OneUiSettingsRow("Check for updates", stableStatus, accentSubtitle = pendingStableUrl != null) {
-                                checkUpdateChannel(rotator = false)
-                            }
-                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                            OneUiSettingsRow("Install latest rotator", rotatorStatus, accentSubtitle = true) {
-                                checkUpdateChannel(rotator = true)
-                            }
-                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                            OneUiSettingsRow("New window", "Open a separate browser window") {
-                                activeDrawer = ActiveDrawer.None
-                                mobileRailOpen = false
-                                onOpenNewWindow(null)
+                        item {
+                            Text("General", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+                        }
+                        item {
+                            Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                                OneUiSettingsRow(
+                                    title = "Search engine",
+                                    subtitle = activeSearchEngine.name,
+                                    accentSubtitle = true
+                                ) {
+                                    settingsSearchEngineMode = true
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                OneUiSettingsRow(
+                                    title = "Sidebar position",
+                                    subtitle = if (sidebarOnRight) "Right side" else "Left side",
+                                    accentSubtitle = true
+                                ) {
+                                    sidebarOnRight = !sidebarOnRight
+                                    prefs.edit().putBoolean("sidebar_on_right", sidebarOnRight).apply()
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                OneUiSettingsRow("Default browser", "Set Nanami as your default app") {
+                                    activeDrawer = ActiveDrawer.None
+                                    mobileRailOpen = false
+                                    onOpenDefaultSettings()
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                OneUiSettingsRow("Check for updates", stableStatus, accentSubtitle = pendingStableUrl != null) {
+                                    checkUpdateChannel(rotator = false)
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                OneUiSettingsRow("Install latest rotator", rotatorStatus, accentSubtitle = true) {
+                                    checkUpdateChannel(rotator = true)
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                OneUiSettingsRow("New window", "Open a separate browser window") {
+                                    activeDrawer = ActiveDrawer.None
+                                    mobileRailOpen = false
+                                    onOpenNewWindow(null)
+                                }
                             }
                         }
-                    }
-                    item {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Nanami Browser  •  ${BuildConfig.BUILD_LABEL} (${BuildConfig.VERSION_CODE})",
-                                color = TextMuted,
-                                fontSize = 11.sp
-                            )
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Nanami Browser  •  ${BuildConfig.BUILD_LABEL} (${BuildConfig.VERSION_CODE})",
+                                    color = TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -4096,11 +4360,13 @@ private fun AndroidDownloadCard(
 private fun SpotlightOverlay(
     initialUrl: String,
     historyEntries: List<Pair<String, String>>,
+    searchEngines: List<SearchEngineItem>,
+    useGoogleSuggestions: Boolean,
     onDismiss: () -> Unit,
     onSubmit: (String, Boolean) -> Unit
 ) {
-    val initialDisplayText = remember(initialUrl) {
-        val sq = extractSearchQueryFromUrlMobile(initialUrl)
+    val initialDisplayText = remember(initialUrl, searchEngines) {
+        val sq = extractSearchQueryFromUrlMobile(initialUrl, searchEngines)
         sq.ifBlank { initialUrl }
     }
     var field by remember(initialDisplayText) {
@@ -4137,14 +4403,14 @@ private fun SpotlightOverlay(
     }
     var webSuggestions by remember { mutableStateOf<List<MobileSuggestion>>(emptyList()) }
 
-    LaunchedEffect(field.text) {
+    LaunchedEffect(field.text, useGoogleSuggestions) {
         val q = field.text.trim()
         if (q.length < 2 || q.startsWith(":") || q.startsWith("!")) {
             webSuggestions = emptyList()
             return@LaunchedEffect
         }
         delay(140)
-        webSuggestions = fetchBingSuggestionsMobile(q, 4)
+        webSuggestions = fetchSearchSuggestionsMobile(q, useGoogleSuggestions, 4)
     }
 
     val mergedSuggestions = remember(localSuggestions, webSuggestions) {

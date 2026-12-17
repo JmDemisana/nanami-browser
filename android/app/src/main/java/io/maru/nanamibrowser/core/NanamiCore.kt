@@ -47,6 +47,7 @@ object NanamiCore {
     }.getOrDefault(false)
 
     @JvmStatic private external fun resolveInputNative(input: String): Array<String>?
+    @JvmStatic private external fun setSearchEngineNative(name: String, urlTemplate: String)
     @JvmStatic private external fun formatHostNative(url: String): String?
     @JvmStatic private external fun coreVersionNative(): String?
 
@@ -74,6 +75,17 @@ object NanamiCore {
     @JvmStatic private external fun vaultReceiveIsActiveNative(): Boolean
     @JvmStatic private external fun vaultTakeReceivedNative(): String?
     @JvmStatic private external fun vaultPushNative(ip: String, port: Int, code: String, credsTsv: String): Int
+
+    @Volatile private var fallbackEngineName: String = "Bing"
+    @Volatile private var fallbackEngineTemplate: String = "https://www.bing.com/search?q=%s"
+
+    fun setSearchEngine(name: String, urlTemplate: String) {
+        val cleanName = name.trim().ifEmpty { "Bing" }
+        val cleanTpl = urlTemplate.trim().ifEmpty { "https://www.bing.com/search?q=%s" }
+        fallbackEngineName = cleanName
+        fallbackEngineTemplate = cleanTpl
+        if (nativeLoaded) runCatching { setSearchEngineNative(cleanName, cleanTpl) }
+    }
 
     fun resolveInput(raw: String): ResolvedNavigation {
         if (nativeLoaded) {
@@ -220,6 +232,12 @@ object NanamiCore {
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return ResolvedNavigation(trimmed, "Open ${formatHost(trimmed)}", "url")
         if (!trimmed.contains(' ') && trimmed.contains('.')) return ResolvedNavigation("https://$trimmed", "Open $trimmed", "url")
         val encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
-        return ResolvedNavigation("https://www.bing.com/search?q=$encoded", "Search Bing", "search")
+        val tpl = fallbackEngineTemplate
+        val searchUrl = when {
+            tpl.contains("%s") -> tpl.replace("%s", encoded)
+            tpl.contains("%S") -> tpl.replace("%S", encoded)
+            else -> "$tpl$encoded"
+        }
+        return ResolvedNavigation(searchUrl, "Search $fallbackEngineName", "search")
     }
 }

@@ -1,22 +1,30 @@
 #include "settings_panel.h"
 #include "build_info.h"
 
+#include <commctrl.h>
 #include <algorithm>
 
 namespace {
 
 constexpr wchar_t kSettingsPanelClass[] = L"NanamiSettingsSlideout";
+constexpr int kNameEditId = 3101;
+constexpr int kUrlEditId = 3102;
 
 // Samsung One UI Dark palette
 constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
 constexpr COLORREF kCardBg = RGB(0x19, 0x1B, 0x22);
 constexpr COLORREF kCardHover = RGB(0x22, 0x25, 0x2F);
+constexpr COLORREF kMasterOnBg = RGB(0x16, 0x26, 0x42);
+constexpr COLORREF kEditBg = RGB(0x12, 0x14, 0x1A);
 constexpr COLORREF kDividerCol = RGB(0x26, 0x29, 0x34);
 constexpr COLORREF kOneUiBlue = RGB(0x3E, 0x91, 0xFF);
+constexpr COLORREF kOneUiBlueHover = RGB(0x5A, 0xA3, 0xFF);
 constexpr COLORREF kSwitchOff = RGB(0x4A, 0x4E, 0x5C);
 constexpr COLORREF kThumbWhite = RGB(0xFA, 0xFB, 0xFF);
 constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
 constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
+constexpr COLORREF kDangerCol = RGB(0xFF, 0x6B, 0x6B);
+constexpr COLORREF kSuccessCol = RGB(0x3E, 0xCF, 0x8E);
 
 HFONT CreatePanelFluentFont(int px) {
     HFONT f = CreateFontW(
@@ -34,21 +42,42 @@ HFONT CreatePanelFluentFont(int px) {
     return f;
 }
 
+std::wstring ReadEditText(HWND edit) {
+    if (!edit) return {};
+    int len = GetWindowTextLengthW(edit);
+    if (len <= 0) return {};
+    std::wstring buf(static_cast<size_t>(len), L'\0');
+    GetWindowTextW(edit, buf.data(), len + 1);
+    return buf;
+}
+
+std::wstring ShortHostPreview(const std::wstring& tpl) {
+    std::wstring s = tpl;
+    size_t pos = s.find(L"://");
+    if (pos != std::wstring::npos) s = s.substr(pos + 3);
+    if (s.size() > 34) s = s.substr(0, 34) + L"...";
+    return s;
+}
+
 } // namespace
 
-SettingsPanel::SettingsPanel(ActionCallback onAction, DismissCallback onDismiss)
-    : m_onAction(std::move(onAction)), m_onDismiss(std::move(onDismiss)) {}
+SettingsPanel::SettingsPanel(ActionCallback onAction, SearchEngineChangedCallback onSearchEngineChanged, DismissCallback onDismiss)
+    : m_onAction(std::move(onAction)),
+      m_onSearchEngineChanged(std::move(onSearchEngineChanged)),
+      m_onDismiss(std::move(onDismiss)) {}
 
 SettingsPanel::~SettingsPanel() {
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_sectionFont) DeleteObject(m_sectionFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
+    if (m_editFont) DeleteObject(m_editFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_cardHoverBrush) DeleteObject(m_cardHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
+    if (m_editBrush) DeleteObject(m_editBrush);
     if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
     if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
     if (m_thumbBrush) DeleteObject(m_thumbBrush);
@@ -67,11 +96,13 @@ void SettingsPanel::RebuildResources() {
     if (m_sectionFont) DeleteObject(m_sectionFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
+    if (m_editFont) DeleteObject(m_editFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_cardHoverBrush) DeleteObject(m_cardHoverBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
+    if (m_editBrush) DeleteObject(m_editBrush);
     if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
     if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
     if (m_thumbBrush) DeleteObject(m_thumbBrush);
@@ -80,15 +111,36 @@ void SettingsPanel::RebuildResources() {
     m_sectionFont = CreateFontW(-Scale(11), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_titleFont = CreateFontW(-Scale(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_editFont = CreateFontW(-Scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_smallIconFont = CreatePanelFluentFont(Scale(11));
 
     m_bgBrush = CreateSolidBrush(kPanelBg);
     m_cardBrush = CreateSolidBrush(kCardBg);
     m_cardHoverBrush = CreateSolidBrush(kCardHover);
     m_divBrush = CreateSolidBrush(kDividerCol);
+    m_editBrush = CreateSolidBrush(kEditBg);
     m_switchOnBrush = CreateSolidBrush(kOneUiBlue);
     m_switchOffBrush = CreateSolidBrush(kSwitchOff);
     m_thumbBrush = CreateSolidBrush(kThumbWhite);
+
+    if (m_nameEdit && m_editFont) SendMessageW(m_nameEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
+    if (m_urlEdit && m_editFont) SendMessageW(m_urlEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
+}
+
+void SettingsPanel::ReloadEngines() {
+    m_engines = LoadSearchEngines();
+    m_activeEngineId = LoadActiveSearchEngineId();
+    m_activeEngineName = L"Bing";
+    m_activeIsCustom = false;
+    m_activeCustomAcGoogle = false;
+    for (const auto& e : m_engines) {
+        if (e.id == m_activeEngineId) {
+            m_activeEngineName = e.name;
+            m_activeIsCustom = !e.isBuiltIn;
+            m_activeCustomAcGoogle = (e.autocompleteSource == L"google");
+            break;
+        }
+    }
 }
 
 bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
@@ -115,8 +167,73 @@ bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
     );
     if (!m_hwnd) return false;
 
+    m_nameEdit = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | ES_AUTOHSCROLL | ES_LEFT,
+        0, 0, 100, 24,
+        m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kNameEditId)), hInstance, nullptr
+    );
+    m_urlEdit = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | ES_AUTOHSCROLL | ES_LEFT,
+        0, 0, 100, 24,
+        m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kUrlEditId)), hInstance, nullptr
+    );
+    if (m_nameEdit) {
+        SendMessageW(m_nameEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Engine name (e.g. DuckDuckGo)"));
+    }
+    if (m_urlEdit) {
+        SendMessageW(m_urlEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"https://example.com/search?q=%s"));
+    }
+
     RebuildResources();
+    ReloadEngines();
     return true;
+}
+
+void SettingsPanel::SetSearchEngineMode(bool enable) {
+    m_searchEngineMode = enable;
+    m_engineScrollY = 0;
+    m_engineStatus.clear();
+    m_engineStatusError = false;
+    m_hoveredEngineIdx = -1;
+    m_hoveredEngineDelete = false;
+    m_hoveredBack = false;
+    m_hoveredAddBtn = false;
+    if (enable) {
+        ReloadEngines();
+    } else {
+        if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
+        if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
+        SetFocus(m_hwnd);
+    }
+    ComputeLayout();
+    if (enable) {
+        if (m_nameEdit) ShowWindow(m_nameEdit, SW_SHOW);
+        if (m_urlEdit) ShowWindow(m_urlEdit, SW_SHOW);
+    }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SettingsPanel::HandleAddCustomEngine() {
+    std::wstring name = ReadEditText(m_nameEdit);
+    std::wstring url = ReadEditText(m_urlEdit);
+    std::wstring newId = AddCustomSearchEngine(name, url, m_newAutocompleteGoogle ? L"google" : L"bing");
+    if (newId.empty()) {
+        m_engineStatus = L"Enter a name and a valid URL (use %s for query)";
+        m_engineStatusError = true;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    SaveActiveSearchEngineId(newId);
+    ReloadEngines();
+    if (m_nameEdit) SetWindowTextW(m_nameEdit, L"");
+    if (m_urlEdit) SetWindowTextW(m_urlEdit, L"");
+    m_engineStatus = L"Added & set as default search engine!";
+    m_engineStatusError = false;
+    if (m_onSearchEngineChanged) m_onSearchEngineChanged();
+    ComputeLayout();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void SettingsPanel::Reposition(int railWidthPx) {
@@ -141,16 +258,83 @@ void SettingsPanel::ComputeLayout() {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
     int pad = Scale(14);
-    int rowH = Scale(48);
+    int rowH = Scale(46);
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
+    m_backRect = { Scale(10), Scale(12), Scale(10) + closeSz, Scale(12) + closeSz };
 
+    if (m_searchEngineMode) {
+        int addCardH = Scale(194);
+        int addTop = (std::max)(Scale(210), h - addCardH - pad);
+        m_addCardRect = { pad, addTop, w - pad, addTop + addCardH };
+
+        int editPadX = pad + Scale(12);
+        int editW = (w - pad) - editPadX - Scale(12);
+        int editH = Scale(26);
+        int nameTop = addTop + Scale(30);
+        int urlTop = nameTop + editH + Scale(8);
+        if (m_nameEdit) MoveWindow(m_nameEdit, editPadX, nameTop, editW, editH, TRUE);
+        if (m_urlEdit) MoveWindow(m_urlEdit, editPadX, urlTop, editW, editH, TRUE);
+
+        int acRowTop = urlTop + editH + Scale(10);
+        int pillGap = Scale(6);
+        int pillW = (editW - Scale(82) - pillGap) / 2;
+        int pillX = editPadX + Scale(82);
+        m_newAcBingRect = { pillX, acRowTop, pillX + pillW, acRowTop + Scale(24) };
+        m_newAcGoogleRect = { pillX + pillW + pillGap, acRowTop, editPadX + editW, acRowTop + Scale(24) };
+
+        int btnTop = acRowTop + Scale(32);
+        m_addBtnRect = { editPadX, btnTop, editPadX + editW, btnTop + Scale(32) };
+
+        int listBottom = addTop - Scale(10);
+        if (m_activeIsCustom) {
+            int acCardH = Scale(62);
+            int acCardTop = listBottom - acCardH;
+            m_activeAcCardRect = { pad, acCardTop, w - pad, acCardTop + acCardH };
+            int apTop = acCardTop + Scale(28);
+            int apW = (editW - pillGap) / 2;
+            m_activeAcBingRect = { editPadX, apTop, editPadX + apW, apTop + Scale(24) };
+            m_activeAcGoogleRect = { editPadX + apW + pillGap, apTop, editPadX + editW, apTop + Scale(24) };
+            listBottom = acCardTop - Scale(10);
+        } else {
+            m_activeAcCardRect = {};
+            m_activeAcBingRect = {};
+            m_activeAcGoogleRect = {};
+        }
+
+        int listTop = Scale(56);
+        int itemH = Scale(48);
+        int gap = Scale(8);
+        int totalListH = static_cast<int>(m_engines.size()) * (itemH + gap);
+        int availH = (std::max)(1, listBottom - listTop);
+        m_engineMaxScrollY = (std::max)(0, totalListH - availH);
+        m_engineScrollY = (std::min)(m_engineScrollY, m_engineMaxScrollY);
+
+        m_engineRects.clear();
+        int y = listTop - m_engineScrollY;
+        for (const auto& e : m_engines) {
+            EngineRowRect r;
+            r.id = e.id;
+            r.isBuiltIn = e.isBuiltIn;
+            r.cardRect = { pad, y, w - pad, y + itemH };
+            if (!e.isBuiltIn) {
+                int delSz = Scale(26);
+                r.deleteRect = { r.cardRect.right - Scale(10) - delSz, y + (itemH - delSz) / 2, r.cardRect.right - Scale(10), y + (itemH + delSz) / 2 };
+            }
+            m_engineRects.push_back(std::move(r));
+            y += itemH + gap;
+        }
+        return;
+    }
+
+    int contentTop = Scale(66);
+    int g0Top = contentTop - m_scrollY;
     m_rows.clear();
 
     // Group 0: Identity (Mobile Site toggle + Device User Agent + Broadcast Browser As)
-    int g0Top = Scale(68);
     m_group0Rect = { pad, g0Top, w - pad, g0Top + rowH * 3 };
     m_rows.push_back({
         SettingsItemId::ToggleMobileSite,
@@ -174,51 +358,64 @@ void SettingsPanel::ComputeLayout() {
         { pad, g0Top + rowH * 2, w - pad, g0Top + rowH * 3 }
     });
 
-    // Group 1: General (Sidebar position + Default Browser + Allow Antigravity + Check for Updates + Install Latest Rotator + New Window)
+    // Group 1: General (Search engine + Sidebar position + Default Browser + Antigravity + Updates + Rotator + New Window)
     int g1Top = m_group0Rect.bottom + Scale(24);
-    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 6 };
+    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 7 };
+    m_rows.push_back({
+        SettingsItemId::OpenSearchEngines,
+        L"Search engine",
+        m_activeEngineName,
+        true, 1, true, false,
+        { pad, g1Top, w - pad, g1Top + rowH }
+    });
     m_rows.push_back({
         SettingsItemId::ToggleSidebarSide,
         L"Sidebar position",
         m_sidebarOnRight ? L"Right side" : L"Left side",
-        true, 1, true, false,
-        { pad, g1Top, w - pad, g1Top + rowH }
+        true, 1, false, false,
+        { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
     });
     m_rows.push_back({
         SettingsItemId::SetDefaultBrowser,
         L"Default browser",
         L"Set Nanami as your Windows default",
         false, 1, false, false,
-        { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
+        { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
     });
     m_rows.push_back({
         SettingsItemId::ToggleAgentBridge,
         L"Allow Antigravity control",
         m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off",
         m_agentBridgeEnabled, 1, false, false,
-        { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
+        { pad, g1Top + rowH * 3, w - pad, g1Top + rowH * 4 }
     });
     m_rows.push_back({
         SettingsItemId::CheckUpdates,
         L"Check for updates",
         L"Install latest stable release",
         false, 1, false, false,
-        { pad, g1Top + rowH * 3, w - pad, g1Top + rowH * 4 }
+        { pad, g1Top + rowH * 4, w - pad, g1Top + rowH * 5 }
     });
     m_rows.push_back({
         SettingsItemId::InstallRotator,
         L"Install latest rotator",
         m_buildLabel,
         true, 1, false, false,
-        { pad, g1Top + rowH * 4, w - pad, g1Top + rowH * 5 }
+        { pad, g1Top + rowH * 5, w - pad, g1Top + rowH * 6 }
     });
     m_rows.push_back({
         SettingsItemId::NewWindow,
         L"New window",
         L"Open a separate browser window (Ctrl+N)",
         false, 1, false, true,
-        { pad, g1Top + rowH * 5, w - pad, g1Top + rowH * 6 }
+        { pad, g1Top + rowH * 6, w - pad, g1Top + rowH * 7 }
     });
+
+    int contentBottom = (m_group1Rect.bottom + m_scrollY) + Scale(44);
+    m_maxScrollY = (std::max)(0, contentBottom - h);
+    if (m_scrollY > m_maxScrollY) {
+        m_scrollY = m_maxScrollY;
+    }
 }
 
 void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, const std::wstring& buildLabel) {
@@ -234,6 +431,13 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_sidebarOnRight = sidebarOnRight;
     m_rightSide = sidebarOnRight;
     m_buildLabel = buildLabel;
+    m_searchEngineMode = false;
+    m_scrollY = 0;
+    m_engineScrollY = 0;
+    m_engineStatus.clear();
+    if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
+    if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
+    ReloadEngines();
     m_isHiding = false;
     m_hovered = SettingsItemId::None;
     Reposition(railWidthPx);
@@ -251,6 +455,7 @@ void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstri
     m_agentBridgeEnabled = agentBridgeEnabled;
     m_sidebarOnRight = sidebarOnRight;
     m_rightSide = sidebarOnRight;
+    ReloadEngines();
     if (IsVisible()) {
         Reposition(m_railWidth);
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -261,6 +466,8 @@ void SettingsPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
     m_lastHideTick = GetTickCount64();
+    if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
+    if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     m_lastHideTick = GetTickCount64();
@@ -276,6 +483,7 @@ SettingsItemId SettingsPanel::HitTest(int x, int y) const {
     if (x >= m_closeRect.left && x <= m_closeRect.right && y >= m_closeRect.top && y <= m_closeRect.bottom) {
         return SettingsItemId::Close;
     }
+    if (y < Scale(50)) return SettingsItemId::None;
     for (const auto& row : m_rows) {
         if (x >= row.rect.left && x <= row.rect.right && y >= row.rect.top && y <= row.rect.bottom) {
             return row.id;
@@ -284,42 +492,17 @@ SettingsItemId SettingsPanel::HitTest(int x, int y) const {
     return SettingsItemId::None;
 }
 
-void SettingsPanel::Paint(HDC screenDc) {
-    RECT rc{};
-    GetClientRect(m_hwnd, &rc);
-    int w = rc.right - rc.left;
-    int h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0) return;
+void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
+    // Clip scrollable body under the sticky header
+    int headerH = Scale(50);
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, 0, headerH, w, h);
 
-    HDC hdc = m_buf.Begin(screenDc, w, h);
-    ComputeLayout();
-
-    FillRect(hdc, &rc, m_bgBrush);
-    RECT rightBorder{ w - 1, 0, w, h };
-    FillRect(hdc, &rightBorder, m_divBrush);
-
-    SetBkMode(hdc, TRANSPARENT);
-    HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
-    HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
-
-    // Header
-    SetTextColor(hdc, kTextPrimary);
-    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
-    DrawTextW(hdc, L"Settings", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    if (m_hovered == SettingsItemId::Close) {
-        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
-    }
-    SelectObject(hdc, m_smallIconFont);
-    SetTextColor(hdc, m_hovered == SettingsItemId::Close ? kTextPrimary : kTextMuted);
-    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    // Section labels (One UI style)
     SelectObject(hdc, m_sectionFont);
     SetTextColor(hdc, kTextMuted);
-    RECT sec0{ Scale(22), m_group0Rect.top - Scale(20), w - Scale(16), m_group0Rect.top - Scale(4) };
+    RECT sec0{ Scale(22), m_group0Rect.top - Scale(18), w - Scale(16), m_group0Rect.top - Scale(3) };
     DrawTextW(hdc, L"Identity", -1, &sec0, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    RECT sec1{ Scale(22), m_group1Rect.top - Scale(20), w - Scale(16), m_group1Rect.top - Scale(4) };
+    RECT sec1{ Scale(22), m_group1Rect.top - Scale(18), w - Scale(16), m_group1Rect.top - Scale(3) };
     DrawTextW(hdc, L"General", -1, &sec1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     float cardR = static_cast<float>(Scale(16));
@@ -350,12 +533,12 @@ void SettingsPanel::Paint(HDC screenDc) {
 
         bool isSwitch = (row.id == SettingsItemId::ToggleAgentBridge || row.id == SettingsItemId::ToggleMobileSite);
         int rightPad = isSwitch ? Scale(62) : Scale(34);
-        RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(7), row.rect.right - rightPad, row.rect.top + Scale(25) };
+        RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(6), row.rect.right - rightPad, row.rect.top + Scale(24) };
         SelectObject(hdc, m_titleFont);
         SetTextColor(hdc, kTextPrimary);
         DrawTextW(hdc, row.title.c_str(), -1, &rTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(25), row.rect.right - rightPad, row.rect.bottom - Scale(6) };
+        RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(24), row.rect.right - rightPad, row.rect.bottom - Scale(5) };
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, row.accentSubtitle ? kOneUiBlue : kTextMuted);
         DrawTextW(hdc, row.subtitle.c_str(), -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -379,9 +562,172 @@ void SettingsPanel::Paint(HDC screenDc) {
     std::wstring verFooter = L"Nanami Browser  \u2022  " + m_buildLabel + L" (" + std::to_wstring(NANAMI_BUILD_CODE) + L")";
     SelectObject(hdc, m_subFont);
     SetTextColor(hdc, kTextMuted);
-    int footY = (std::max)(static_cast<int>(m_group1Rect.bottom) + Scale(14), h - Scale(34));
+    int footY = (std::max)(static_cast<int>(m_group1Rect.bottom) + Scale(12), h - Scale(34));
     RECT footRc{ Scale(14), footY, w - Scale(14), footY + Scale(22) };
     DrawTextW(hdc, verFooter.c_str(), -1, &footRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    RestoreDC(hdc, saved);
+
+    // Sticky header bar
+    RECT hdrBg{ 0, 0, w - 1, headerH };
+    FillRect(hdc, &hdrBg, m_bgBrush);
+    SelectObject(hdc, m_headerFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Settings", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_hovered == SettingsItemId::Close) {
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hovered == SettingsItemId::Close ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+void SettingsPanel::PaintSearchEngines(HDC hdc, int w, int h) {
+    int listTop = Scale(52);
+    int listBottom = m_activeIsCustom ? (m_activeAcCardRect.top - Scale(6)) : (m_addCardRect.top - Scale(8));
+
+    // Scrollable engine cards
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, 0, listTop, w, listBottom);
+    float cardR = static_cast<float>(Scale(14));
+    for (size_t i = 0; i < m_engines.size() && i < m_engineRects.size(); ++i) {
+        const auto& eng = m_engines[i];
+        const auto& rr = m_engineRects[i];
+        bool active = (eng.id == m_activeEngineId);
+        bool hov = (m_hoveredEngineIdx == static_cast<int>(i));
+
+        COLORREF bg = active ? kMasterOnBg : (hov ? kCardHover : kCardBg);
+        FillSmoothRoundRect(hdc, rr.cardRect, cardR, bg);
+
+        int rightPad = eng.isBuiltIn ? Scale(38) : Scale(66);
+        RECT nameRc{ rr.cardRect.left + Scale(14), rr.cardRect.top + Scale(7), rr.cardRect.right - rightPad, rr.cardRect.top + Scale(25) };
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, active ? kOneUiBlue : kTextPrimary);
+        DrawTextW(hdc, eng.name.c_str(), -1, &nameRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        std::wstring sub = ShortHostPreview(eng.urlTemplate);
+        if (!eng.isBuiltIn) {
+            sub += (eng.autocompleteSource == L"google") ? L"  •  Google suggest" : L"  •  Bing suggest";
+        }
+        RECT subRc{ rr.cardRect.left + Scale(14), rr.cardRect.top + Scale(25), rr.cardRect.right - rightPad, rr.cardRect.bottom - Scale(6) };
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        DrawTextW(hdc, sub.c_str(), -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        if (active) {
+            int chkRight = eng.isBuiltIn ? (rr.cardRect.right - Scale(12)) : (rr.deleteRect.left - Scale(6));
+            RECT chkRc{ chkRight - Scale(22), rr.cardRect.top, chkRight, rr.cardRect.bottom };
+            SelectObject(hdc, m_smallIconFont);
+            SetTextColor(hdc, kOneUiBlue);
+            DrawTextW(hdc, L"\uE73E", 1, &chkRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        if (!eng.isBuiltIn) {
+            if (hov && m_hoveredEngineDelete) {
+                FillSmoothRoundRect(hdc, rr.deleteRect, static_cast<float>(Scale(7)), kCardHover);
+            }
+            SelectObject(hdc, m_smallIconFont);
+            SetTextColor(hdc, (hov && m_hoveredEngineDelete) ? kDangerCol : kTextMuted);
+            DrawTextW(hdc, L"\uE74D", 1, &rr.deleteRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
+    RestoreDC(hdc, saved);
+
+    // Sticky header with Back arrow
+    RECT hdrBg{ 0, 0, w - 1, listTop };
+    FillRect(hdc, &hdrBg, m_bgBrush);
+    if (m_hoveredBack) {
+        FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hoveredBack ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE72B", 1, &m_backRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, m_headerFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ m_backRect.right + Scale(6), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Search engine", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_hovered == SettingsItemId::Close) {
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hovered == SettingsItemId::Close ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    auto drawChoicePill = [&](const RECT& pr, const wchar_t* label, bool selected, bool hovered) {
+        COLORREF pbg = selected ? kMasterOnBg : (hovered ? kCardHover : kEditBg);
+        FillSmoothRoundRect(hdc, pr, static_cast<float>(Scale(8)), pbg);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, selected ? kOneUiBlue : kTextPrimary);
+        DrawTextW(hdc, label, -1, const_cast<RECT*>(&pr), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    };
+
+    // Active custom engine Autocomplete source selector
+    if (m_activeIsCustom) {
+        FillSmoothRoundRect(hdc, m_activeAcCardRect, static_cast<float>(Scale(14)), kCardBg);
+        SelectObject(hdc, m_sectionFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT acTitle{ m_activeAcCardRect.left + Scale(12), m_activeAcCardRect.top + Scale(6), m_activeAcCardRect.right - Scale(12), m_activeAcCardRect.top + Scale(24) };
+        std::wstring acLbl = L"Autocomplete for " + m_activeEngineName;
+        DrawTextW(hdc, acLbl.c_str(), -1, &acTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        drawChoicePill(m_activeAcBingRect, L"Bing", !m_activeCustomAcGoogle, m_hoveredAcPill == 3);
+        drawChoicePill(m_activeAcGoogleRect, L"Google", m_activeCustomAcGoogle, m_hoveredAcPill == 4);
+    }
+
+    // Add Custom Search Engine card pinned at bottom
+    FillSmoothRoundRect(hdc, m_addCardRect, static_cast<float>(Scale(16)), kCardBg);
+    SelectObject(hdc, m_sectionFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT addTitle{ m_addCardRect.left + Scale(12), m_addCardRect.top + Scale(8), m_addCardRect.right - Scale(12), m_addCardRect.top + Scale(24) };
+    DrawTextW(hdc, L"Add custom engine", -1, &addTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, kTextMuted);
+    RECT acRowLbl{ m_addCardRect.left + Scale(12), m_newAcBingRect.top, m_newAcBingRect.left - Scale(4), m_newAcBingRect.bottom };
+    DrawTextW(hdc, L"Autocomplete", -1, &acRowLbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    drawChoicePill(m_newAcBingRect, L"Bing", !m_newAutocompleteGoogle, m_hoveredAcPill == 1);
+    drawChoicePill(m_newAcGoogleRect, L"Google", m_newAutocompleteGoogle, m_hoveredAcPill == 2);
+
+    // Add & use button
+    FillSmoothRoundRect(hdc, m_addBtnRect, static_cast<float>(Scale(10)), m_hoveredAddBtn ? kOneUiBlueHover : kOneUiBlue);
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, kThumbWhite);
+    DrawTextW(hdc, L"+ Add & use", -1, &m_addBtnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (!m_engineStatus.empty()) {
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, m_engineStatusError ? kDangerCol : kSuccessCol);
+        RECT stRc{ m_addCardRect.left + Scale(12), m_addBtnRect.bottom + Scale(4), m_addCardRect.right - Scale(12), m_addCardRect.bottom - Scale(4) };
+        DrawTextW(hdc, m_engineStatus.c_str(), -1, &stRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+}
+
+void SettingsPanel::Paint(HDC screenDc) {
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+
+    HDC hdc = m_buf.Begin(screenDc, w, h);
+    ComputeLayout();
+
+    FillRect(hdc, &rc, m_bgBrush);
+    RECT edgeBorder = m_rightSide ? RECT{ 0, 0, 1, h } : RECT{ w - 1, 0, w, h };
+    FillRect(hdc, &edgeBorder, m_divBrush);
+
+    SetBkMode(hdc, TRANSPARENT);
+    HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
+
+    if (m_searchEngineMode) {
+        PaintSearchEngines(hdc, w, h);
+    } else {
+        PaintMainSettings(hdc, w, h);
+    }
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
@@ -403,28 +749,95 @@ LRESULT CALLBACK SettingsPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
 LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
-        case WM_ACTIVATE:
-            if (LOWORD(wParam) == WA_INACTIVE) Hide();
+        case WM_ACTIVATE: {
+            if (LOWORD(wParam) == WA_INACTIVE) {
+                HWND other = reinterpret_cast<HWND>(lParam);
+                if (other && (other == hwnd || IsChild(hwnd, other))) return 0;
+                Hide();
+            }
             return 0;
+        }
 
-        case WM_KILLFOCUS:
+        case WM_KILLFOCUS: {
+            HWND next = reinterpret_cast<HWND>(wParam);
+            if (next && (next == hwnd || IsChild(hwnd, next))) return 0;
             Hide();
             return 0;
+        }
+
+        case WM_CTLCOLOREDIT: {
+            HDC editDc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(editDc, kTextPrimary);
+            SetBkColor(editDc, kEditBg);
+            return reinterpret_cast<LRESULT>(m_editBrush);
+        }
 
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                Hide();
+                if (m_searchEngineMode) SetSearchEngineMode(false);
+                else Hide();
                 return 0;
             }
             break;
 
+        case WM_MOUSEWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            int step = Scale(36);
+            if (m_searchEngineMode) {
+                m_engineScrollY = (std::clamp)(m_engineScrollY - (delta > 0 ? step : -step), 0, m_engineMaxScrollY);
+            } else {
+                m_scrollY = (std::clamp)(m_scrollY - (delta > 0 ? step : -step), 0, m_maxScrollY);
+            }
+            ComputeLayout();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+
         case WM_MOUSEMOVE: {
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
-            SettingsItemId hit = HitTest(x, y);
-            if (hit != m_hovered) {
-                m_hovered = hit;
-                InvalidateRect(hwnd, nullptr, FALSE);
+            if (m_searchEngineMode) {
+                bool prevBack = m_hoveredBack;
+                bool prevAdd = m_hoveredAddBtn;
+                int prevIdx = m_hoveredEngineIdx;
+                bool prevDel = m_hoveredEngineDelete;
+                int prevPill = m_hoveredAcPill;
+                SettingsItemId prevClose = m_hovered;
+
+                auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+                m_hoveredBack = inRect(m_backRect);
+                m_hovered = inRect(m_closeRect) ? SettingsItemId::Close : SettingsItemId::None;
+                m_hoveredAddBtn = inRect(m_addBtnRect);
+                m_hoveredAcPill = 0;
+                if (inRect(m_newAcBingRect)) m_hoveredAcPill = 1;
+                else if (inRect(m_newAcGoogleRect)) m_hoveredAcPill = 2;
+                else if (m_activeIsCustom && inRect(m_activeAcBingRect)) m_hoveredAcPill = 3;
+                else if (m_activeIsCustom && inRect(m_activeAcGoogleRect)) m_hoveredAcPill = 4;
+
+                m_hoveredEngineIdx = -1;
+                m_hoveredEngineDelete = false;
+                int listBot = m_activeIsCustom ? (m_activeAcCardRect.top - Scale(6)) : (m_addCardRect.top - Scale(8));
+                if (y >= Scale(52) && y < listBot) {
+                    for (size_t i = 0; i < m_engineRects.size(); ++i) {
+                        const auto& rr = m_engineRects[i];
+                        if (inRect(rr.cardRect)) {
+                            m_hoveredEngineIdx = static_cast<int>(i);
+                            if (!rr.isBuiltIn && inRect(rr.deleteRect)) {
+                                m_hoveredEngineDelete = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (prevBack != m_hoveredBack || prevAdd != m_hoveredAddBtn || prevIdx != m_hoveredEngineIdx || prevDel != m_hoveredEngineDelete || prevPill != m_hoveredAcPill || prevClose != m_hovered) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            } else {
+                SettingsItemId hit = HitTest(x, y);
+                if (hit != m_hovered) {
+                    m_hovered = hit;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             }
             if (!m_trackingMouse) {
                 TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
@@ -436,18 +849,88 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
         case WM_MOUSELEAVE:
             m_trackingMouse = false;
-            if (m_hovered != SettingsItemId::None) {
-                m_hovered = SettingsItemId::None;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
+            m_hovered = SettingsItemId::None;
+            m_hoveredBack = false;
+            m_hoveredAddBtn = false;
+            m_hoveredEngineIdx = -1;
+            m_hoveredEngineDelete = false;
+            m_hoveredAcPill = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
 
         case WM_LBUTTONUP: {
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
+            if (m_searchEngineMode) {
+                auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+                if (inRect(m_closeRect)) {
+                    Hide();
+                    return 0;
+                }
+                if (inRect(m_backRect)) {
+                    SetSearchEngineMode(false);
+                    return 0;
+                }
+                if (inRect(m_newAcBingRect)) {
+                    m_newAutocompleteGoogle = false;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (inRect(m_newAcGoogleRect)) {
+                    m_newAutocompleteGoogle = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (m_activeIsCustom && inRect(m_activeAcBingRect)) {
+                    UpdateCustomSearchEngineAutocomplete(m_activeEngineId, L"bing");
+                    ReloadEngines();
+                    if (m_onSearchEngineChanged) m_onSearchEngineChanged();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (m_activeIsCustom && inRect(m_activeAcGoogleRect)) {
+                    UpdateCustomSearchEngineAutocomplete(m_activeEngineId, L"google");
+                    ReloadEngines();
+                    if (m_onSearchEngineChanged) m_onSearchEngineChanged();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (inRect(m_addBtnRect)) {
+                    HandleAddCustomEngine();
+                    return 0;
+                }
+                int listBot = m_activeIsCustom ? (m_activeAcCardRect.top - Scale(6)) : (m_addCardRect.top - Scale(8));
+                if (y >= Scale(52) && y < listBot) {
+                    for (const auto& rr : m_engineRects) {
+                        if (inRect(rr.cardRect)) {
+                            if (!rr.isBuiltIn && inRect(rr.deleteRect)) {
+                                DeleteCustomSearchEngine(rr.id);
+                                ReloadEngines();
+                                m_engineStatus = L"Removed custom engine";
+                                m_engineStatusError = false;
+                                if (m_onSearchEngineChanged) m_onSearchEngineChanged();
+                                ComputeLayout();
+                                InvalidateRect(hwnd, nullptr, FALSE);
+                            } else {
+                                SaveActiveSearchEngineId(rr.id);
+                                ReloadEngines();
+                                m_engineStatus.clear();
+                                if (m_onSearchEngineChanged) m_onSearchEngineChanged();
+                                ComputeLayout();
+                                InvalidateRect(hwnd, nullptr, FALSE);
+                            }
+                            return 0;
+                        }
+                    }
+                }
+                return 0;
+            }
+
             SettingsItemId hit = HitTest(x, y);
             if (hit == SettingsItemId::Close) {
                 Hide();
+            } else if (hit == SettingsItemId::OpenSearchEngines) {
+                SetSearchEngineMode(true);
             } else if (hit == SettingsItemId::ToggleMobileSite || hit == SettingsItemId::CycleDeviceUa || hit == SettingsItemId::CycleBrowserAs || hit == SettingsItemId::ToggleAgentBridge || hit == SettingsItemId::ToggleSidebarSide) {
                 if (m_onAction) m_onAction(hit);
             } else if (hit != SettingsItemId::None) {

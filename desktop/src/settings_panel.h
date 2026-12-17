@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "browser_store.h"
 #include "gdi_buffer.h"
 
 enum class SettingsItemId {
@@ -18,16 +19,18 @@ enum class SettingsItemId {
     CheckUpdates = 6,
     InstallRotator = 7,
     NewWindow = 8,
-    ToggleSidebarSide = 9
+    ToggleSidebarSide = 9,
+    OpenSearchEngines = 10
 };
 
-// Samsung One UI inspired Settings slideout with grouped rounded cards.
+// Samsung One UI inspired Settings slideout with grouped rounded cards + Search Engine sub-page.
 class SettingsPanel {
 public:
     using ActionCallback = std::function<void(SettingsItemId)>;
+    using SearchEngineChangedCallback = std::function<void()>;
     using DismissCallback = std::function<void()>;
 
-    SettingsPanel(ActionCallback onAction, DismissCallback onDismiss);
+    SettingsPanel(ActionCallback onAction, SearchEngineChangedCallback onSearchEngineChanged, DismissCallback onDismiss);
     ~SettingsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
@@ -51,20 +54,35 @@ private:
         RECT rect{};
     };
 
+    struct EngineRowRect {
+        std::wstring id;
+        bool isBuiltIn = false;
+        RECT cardRect{};
+        RECT deleteRect{};
+    };
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     void RebuildResources();
+    void ReloadEngines();
+    void SetSearchEngineMode(bool enable);
+    void HandleAddCustomEngine();
     void ComputeLayout();
     void Paint(HDC hdc);
+    void PaintMainSettings(HDC hdc, int w, int h);
+    void PaintSearchEngines(HDC hdc, int w, int h);
     SettingsItemId HitTest(int x, int y) const;
     int Scale(int px) const;
 
     ActionCallback m_onAction;
+    SearchEngineChangedCallback m_onSearchEngineChanged;
     DismissCallback m_onDismiss;
 
     HWND m_owner = nullptr;
     HWND m_hwnd = nullptr;
+    HWND m_nameEdit = nullptr;
+    HWND m_urlEdit = nullptr;
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
     int m_railWidth = 42;
@@ -73,9 +91,30 @@ private:
     bool m_trackingMouse = false;
     SettingsItemId m_hovered = SettingsItemId::None;
 
+    bool m_searchEngineMode = false;
+    int m_scrollY = 0;
+    int m_maxScrollY = 0;
+    int m_engineScrollY = 0;
+    int m_engineMaxScrollY = 0;
+
     std::wstring m_deviceName = L"My PC (Windows)";
     std::wstring m_browserName = L"Nanami Browser";
     std::wstring m_buildLabel = L"Rotator 2-01";
+    std::wstring m_activeEngineId = L"bing";
+    std::wstring m_activeEngineName = L"Bing";
+    std::vector<SearchEngineEntry> m_engines;
+    std::vector<EngineRowRect> m_engineRects;
+    std::wstring m_engineStatus;
+    bool m_engineStatusError = false;
+    bool m_newAutocompleteGoogle = false;
+    bool m_activeIsCustom = false;
+    bool m_activeCustomAcGoogle = false;
+    int m_hoveredEngineIdx = -1;
+    bool m_hoveredEngineDelete = false;
+    bool m_hoveredBack = false;
+    bool m_hoveredAddBtn = false;
+    int m_hoveredAcPill = 0; // 1=newBing, 2=newGoogle, 3=activeBing, 4=activeGoogle
+
     bool m_mobileSiteMode = false;
     bool m_agentBridgeEnabled = true;
     bool m_sidebarOnRight = false;
@@ -85,17 +124,27 @@ private:
     HFONT m_sectionFont = nullptr;
     HFONT m_titleFont = nullptr;
     HFONT m_subFont = nullptr;
+    HFONT m_editFont = nullptr;
     HFONT m_smallIconFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
     HBRUSH m_cardBrush = nullptr;
     HBRUSH m_cardHoverBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
+    HBRUSH m_editBrush = nullptr;
     HBRUSH m_switchOnBrush = nullptr;
     HBRUSH m_switchOffBrush = nullptr;
     HBRUSH m_thumbBrush = nullptr;
     GdiDoubleBuffer m_buf;
 
     RECT m_closeRect{};
+    RECT m_backRect{};
+    RECT m_activeAcCardRect{};
+    RECT m_activeAcBingRect{};
+    RECT m_activeAcGoogleRect{};
+    RECT m_addCardRect{};
+    RECT m_newAcBingRect{};
+    RECT m_newAcGoogleRect{};
+    RECT m_addBtnRect{};
     RECT m_group0Rect{};
     RECT m_group1Rect{};
     std::vector<RowItem> m_rows;

@@ -915,6 +915,145 @@ void SaveSidebarOnRight(bool onRight) {
     WritePrivateProfileStringW(L"Browser", L"SidebarRight", onRight ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+namespace {
+
+std::wstring SearchEnginesFilePath() {
+    return EnsureSubdir(L"") + L"\\search_engines.tsv";
+}
+
+std::wstring TrimW(std::wstring s) {
+    while (!s.empty() && iswspace(s.front())) s.erase(s.begin());
+    while (!s.empty() && iswspace(s.back())) s.pop_back();
+    return s;
+}
+
+} // namespace
+
+std::vector<SearchEngineEntry> LoadSearchEngines() {
+    std::vector<SearchEngineEntry> out;
+    // Built-in defaults: ONLY Bing and Google
+    out.push_back({ L"bing", L"Bing", L"https://www.bing.com/search?q=%s", L"bing", true });
+    out.push_back({ L"google", L"Google", L"https://www.google.com/search?q=%s", L"google", true });
+
+    std::ifstream ifs(SearchEnginesFilePath(), std::ios::binary);
+    if (!ifs) return out;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.empty()) continue;
+        size_t t1 = line.find('\t');
+        if (t1 == std::string::npos) continue;
+        size_t t2 = line.find('\t', t1 + 1);
+        if (t2 == std::string::npos) continue;
+        size_t t3 = line.find('\t', t2 + 1);
+        std::wstring id = TrimW(Utf8ToWide(std::string_view(line).substr(0, t1)));
+        std::wstring name = TrimW(Utf8ToWide(std::string_view(line).substr(t1 + 1, t2 - t1 - 1)));
+        std::wstring tpl = TrimW(Utf8ToWide(
+            t3 == std::string::npos
+                ? std::string_view(line).substr(t2 + 1)
+                : std::string_view(line).substr(t2 + 1, t3 - t2 - 1)
+        ));
+        std::wstring ac = (t3 == std::string::npos)
+            ? L"bing"
+            : ToLowerW(TrimW(Utf8ToWide(std::string_view(line).substr(t3 + 1))));
+        if (ac != L"google") ac = L"bing";
+        if (id.empty() || id == L"bing" || id == L"google" || name.empty() || tpl.empty()) continue;
+        out.push_back({ id, name, tpl, ac, false });
+    }
+    return out;
+}
+
+std::wstring LoadActiveSearchEngineId() {
+    wchar_t buf[128]{};
+    GetPrivateProfileStringW(L"Search", L"ActiveEngine", L"bing", buf, 128, SettingsIniPath().c_str());
+    return buf[0] ? std::wstring(buf) : L"bing";
+}
+
+void SaveActiveSearchEngineId(const std::wstring& id) {
+    WritePrivateProfileStringW(L"Search", L"ActiveEngine", id.empty() ? L"bing" : id.c_str(), SettingsIniPath().c_str());
+}
+
+SearchEngineEntry GetActiveSearchEngine() {
+    auto all = LoadSearchEngines();
+    std::wstring activeId = LoadActiveSearchEngineId();
+    for (const auto& e : all) {
+        if (e.id == activeId) return e;
+    }
+    return all.front();
+}
+
+std::wstring AddCustomSearchEngine(const std::wstring& rawName, const std::wstring& rawUrlTemplate, const std::wstring& autocompleteSource) {
+    std::wstring name = TrimW(SanitizeTsv(rawName));
+    std::wstring tpl = TrimW(SanitizeTsv(rawUrlTemplate));
+    if (name.empty() || tpl.empty()) return {};
+    std::wstring low = ToLowerW(tpl);
+    if (low.rfind(L"http://", 0) != 0 && low.rfind(L"https://", 0) != 0) {
+        tpl = L"https://" + tpl;
+    }
+    if (tpl.find(L'.') == std::wstring::npos && tpl.find(L"localhost") == std::wstring::npos) {
+        return {};
+    }
+    std::wstring ac = (ToLowerW(autocompleteSource) == L"google") ? L"google" : L"bing";
+
+    std::wstring id = L"custom_" + std::to_wstring(GetTickCount64());
+    auto all = LoadSearchEngines();
+    std::ofstream ofs(SearchEnginesFilePath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return {};
+    for (const auto& e : all) {
+        if (e.isBuiltIn) continue;
+        ofs << WideToUtf8(SanitizeTsv(e.id)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.name)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.urlTemplate)) << "\t"
+            << WideToUtf8(e.autocompleteSource == L"google" ? L"google" : L"bing") << "\n";
+    }
+    ofs << WideToUtf8(id) << "\t" << WideToUtf8(name) << "\t" << WideToUtf8(tpl) << "\t" << WideToUtf8(ac) << "\n";
+    return id;
+}
+
+bool UpdateCustomSearchEngineAutocomplete(const std::wstring& id, const std::wstring& autocompleteSource) {
+    if (id.empty() || id == L"bing" || id == L"google") return false;
+    std::wstring ac = (ToLowerW(autocompleteSource) == L"google") ? L"google" : L"bing";
+    auto all = LoadSearchEngines();
+    bool updated = false;
+    std::ofstream ofs(SearchEnginesFilePath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    for (auto& e : all) {
+        if (e.isBuiltIn) continue;
+        if (e.id == id) {
+            e.autocompleteSource = ac;
+            updated = true;
+        }
+        ofs << WideToUtf8(SanitizeTsv(e.id)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.name)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.urlTemplate)) << "\t"
+            << WideToUtf8(e.autocompleteSource == L"google" ? L"google" : L"bing") << "\n";
+    }
+    return updated;
+}
+
+bool DeleteCustomSearchEngine(const std::wstring& id) {
+    if (id.empty() || id == L"bing" || id == L"google") return false;
+    auto all = LoadSearchEngines();
+    bool removed = false;
+    std::ofstream ofs(SearchEnginesFilePath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    for (const auto& e : all) {
+        if (e.isBuiltIn) continue;
+        if (e.id == id) {
+            removed = true;
+            continue;
+        }
+        ofs << WideToUtf8(SanitizeTsv(e.id)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.name)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.urlTemplate)) << "\t"
+            << WideToUtf8(e.autocompleteSource == L"google" ? L"google" : L"bing") << "\n";
+    }
+    if (removed && LoadActiveSearchEngineId() == id) {
+        SaveActiveSearchEngineId(L"bing");
+    }
+    return removed;
+}
+
 bool InstallAntigravitySkillForUser() {
     PWSTR profileDir = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profileDir)) || !profileDir) {
@@ -1049,9 +1188,22 @@ std::wstring ExtractSearchQueryFromUrl(const std::wstring& url) {
     bool isGoogle = (host.find(L"google.") != std::wstring::npos) && low.find(L"/search") != std::wstring::npos;
     bool isDdg = (host == L"duckduckgo.com" || host.ends_with(L".duckduckgo.com"));
     bool isYahoo = (host == L"search.yahoo.com");
-    if (!isBing && !isGoogle && !isDdg && !isYahoo) return {};
+    bool isCustom = false;
+    if (!isBing && !isGoogle && !isDdg && !isYahoo) {
+        for (const auto& eng : LoadSearchEngines()) {
+            if (!eng.isBuiltIn && StripHostFromUrlForAuto(eng.urlTemplate) == host) {
+                isCustom = true;
+                break;
+            }
+        }
+    }
+    if (!isBing && !isGoogle && !isDdg && !isYahoo && !isCustom) return {};
 
-    std::string paramKey = isYahoo ? "p=" : "q=";
+    std::vector<std::string> paramKeys = isYahoo
+        ? std::vector<std::string>{ "p=" }
+        : (isCustom
+            ? std::vector<std::string>{ "q=", "query=", "search=", "p=", "text=", "wd=" }
+            : std::vector<std::string>{ "q=" });
     std::string qs = WideToUtf8(url.substr(qPos + 1));
     size_t hashPos = qs.find('#');
     if (hashPos != std::string::npos) qs = qs.substr(0, hashPos);
@@ -1060,9 +1212,11 @@ std::wstring ExtractSearchQueryFromUrl(const std::wstring& url) {
     while (pos < qs.size()) {
         size_t amp = qs.find('&', pos);
         std::string pair = (amp == std::string::npos) ? qs.substr(pos) : qs.substr(pos, amp - pos);
-        if (pair.rfind(paramKey, 0) == 0) {
-            std::string decoded = UrlDecodeUtf8(pair.substr(paramKey.size()));
-            if (!decoded.empty()) return Utf8ToWide(decoded);
+        for (const auto& paramKey : paramKeys) {
+            if (pair.rfind(paramKey, 0) == 0) {
+                std::string decoded = UrlDecodeUtf8(pair.substr(paramKey.size()));
+                if (!decoded.empty()) return Utf8ToWide(decoded);
+            }
         }
         if (amp == std::string::npos) break;
         pos = amp + 1;
@@ -1152,14 +1306,19 @@ std::vector<SpotlightSuggestion> FetchBingSuggestions(const std::wstring& query,
     while (!q.empty() && iswspace(q.back())) q.pop_back();
     if (q.size() < 2 || q[0] == L':' || q[0] == L'!') return out;
 
+    SearchEngineEntry activeEng = GetActiveSearchEngine();
+    bool useGoogle = (activeEng.autocompleteSource == L"google");
     std::string encoded = UrlEncodeUtf8(WideToUtf8(q));
-    std::wstring path = L"/osjson.aspx?query=" + Utf8ToWide(encoded);
+    const wchar_t* suggestHost = useGoogle ? L"suggestqueries.google.com" : L"api.bing.com";
+    std::wstring path = useGoogle
+        ? (L"/complete/search?client=firefox&q=" + Utf8ToWide(encoded))
+        : (L"/osjson.aspx?query=" + Utf8ToWide(encoded));
 
     HINTERNET hSession = WinHttpOpen(L"NanamiBrowser/0.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return out;
     WinHttpSetTimeouts(hSession, 2500, 2500, 3500, 3500);
 
-    HINTERNET hConnect = WinHttpConnect(hSession, L"api.bing.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET hConnect = WinHttpConnect(hSession, suggestHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!hConnect) {
         WinHttpCloseHandle(hSession);
         return out;

@@ -41,6 +41,7 @@ CoreBridge::CoreBridge() {
     if (mod) {
         m_module = mod;
         m_resolve = reinterpret_cast<FnResolve>(GetProcAddress(mod, "nanami_resolve_input"));
+        m_setSearchEngine = reinterpret_cast<FnSetSearchEngine>(GetProcAddress(mod, "nanami_set_search_engine"));
         m_formatHost = reinterpret_cast<FnFormatHost>(GetProcAddress(mod, "nanami_format_host"));
         m_version = reinterpret_cast<FnVersion>(GetProcAddress(mod, "nanami_core_version"));
 
@@ -106,6 +107,13 @@ ResolvedNav CoreBridge::ResolveInput(std::wstring_view raw) const {
         return { L"https://" + trimmed, L"Open " + trimmed, NavKind::Url };
     }
     return { L"https://www.bing.com/search?q=" + trimmed, L"Search Bing", NavKind::Search };
+}
+
+void CoreBridge::SetSearchEngine(std::wstring_view name, std::wstring_view urlTemplate) const {
+    if (!m_setSearchEngine) return;
+    std::string n = WideToUtf8(name);
+    std::string t = WideToUtf8(urlTemplate);
+    m_setSearchEngine(n.c_str(), t.c_str());
 }
 
 std::wstring CoreBridge::FormatHost(std::wstring_view url) const {
