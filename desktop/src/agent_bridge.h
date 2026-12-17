@@ -25,6 +25,7 @@ public:
 
     void Start();
     void Stop();
+    void TouchBridgeInfoFile() const { if (m_running.load()) WriteBridgeInfoFile(); }
     bool IsRunning() const { return m_running.load(); }
     int Port() const { return m_port; }
 

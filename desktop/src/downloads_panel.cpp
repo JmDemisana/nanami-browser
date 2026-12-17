@@ -86,7 +86,7 @@ void ClassifyYouTubeUrl(const std::wstring& rawUrl, bool& outIsVideo, bool& outI
         return;
     }
     if (host == L"youtube.com" || host == L"www.youtube.com" || host == L"m.youtube.com") {
-        if (hasWatchV || pathAndQuery.rfind(L"/shorts/", 0) == 0) {
+        if (hasWatchV || pathAndQuery.rfind(L"/shorts/", 0) == 0 || pathAndQuery.rfind(L"/live/", 0) == 0) {
             outIsVideo = true;
         }
         return;

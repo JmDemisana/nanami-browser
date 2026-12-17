@@ -131,6 +131,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -1245,68 +1246,6 @@ private const val ANDROID_BG_MEDIA_JS = """
 })();
 """
 
-private const val ANDROID_RESPONSIVE_SEARCH_JS = """
-(() => {
-  const host = (location.hostname || '').toLowerCase();
-  const path = (location.pathname || '').toLowerCase();
-  const isBing = /(^|\.)bing\.com$/.test(host) && path.startsWith('/search');
-  const isGoogle = /(^|\.)google\.[a-z.]+$/.test(host) && path.startsWith('/search');
-  if (!isBing && !isGoogle) return;
-  const updateKg = () => {
-    const side = document.getElementById(isBing ? 'b_context' : 'rhs');
-    let hasKg = false;
-    if (side) {
-      const txt = (side.innerText || '').trim();
-      const cnt = side.querySelectorAll('li, .b_entityTP, .kp-wholepage, [data-attrid], .osrp-blk, .b_ans').length;
-      hasKg = txt.length > 35 && cnt > 0;
-    }
-    document.documentElement.classList.toggle('nanami-has-kg', hasKg);
-  };
-  if (!document.getElementById('nanami-responsive-search')) {
-    const st = document.createElement('style');
-    st.id = 'nanami-responsive-search';
-    st.textContent = isBing ? `
-html, body { max-width: 100vw !important; overflow-x: clip !important; }
-#b_content { display: flex !important; flex-direction: row !important; flex-wrap: wrap !important; align-items: flex-start !important; column-gap: 24px !important; row-gap: 14px !important; width: 100% !important; min-width: 0 !important; max-width: min(1120px, calc(100vw - 32px)) !important; margin: 0 auto !important; padding: 10px 16px 24px !important; box-sizing: border-box !important; }
-html.nanami-has-kg #b_content { max-width: min(1380px, calc(100vw - 32px)) !important; }
-#b_pole, #b_tween { flex: 1 0 100% !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important; margin-left: 0 !important; padding-left: 0 !important; box-sizing: border-box !important; }
-#b_results { flex: 1 1 560px !important; width: auto !important; min-width: 0 !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; float: none !important; }
-#b_results > li, #b_results .b_algo, #b_results .b_ans, #b_results .b_caption, #b_results .b_caption p, #b_results .b_deep, #b_results .b_vlist2col { width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important; }
-html:not(.nanami-has-kg) #b_context { display: none !important; }
-html.nanami-has-kg #b_context { flex: 0 0 360px !important; width: 360px !important; min-width: 0 !important; max-width: 360px !important; margin: 0 !important; padding: 0 !important; float: none !important; }
-@media (max-width: 1080px) {
-  #b_header, #b_content, #b_footer, .b_footer { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; box-sizing: border-box !important; }
-  #b_header { padding-left: 12px !important; padding-right: 12px !important; }
-  #sb_form, .b_searchboxForm { width: auto !important; min-width: 0 !important; max-width: calc(100vw - 24px) !important; margin-left: 0 !important; }
-  .b_scopebar, .b_scopebar ul { margin-left: 0 !important; padding-left: 0 !important; max-width: 100% !important; overflow-x: auto !important; }
-  #b_content { flex-direction: column !important; flex-wrap: nowrap !important; padding: 10px 12px 24px !important; max-width: 100vw !important; }
-  #b_results { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; }
-  html.nanami-has-kg #b_context { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; }
-  #b_context > li, #b_context * { max-width: 100% !important; box-sizing: border-box !important; }
-  #b_results > li, #b_context > li, .b_algo, .b_ans { overflow-wrap: anywhere !important; }
-}
-` : `
-html, body { max-width: 100vw !important; overflow-x: clip !important; }
-#rcnt { display: flex !important; flex-direction: row !important; align-items: flex-start !important; gap: 28px !important; width: 100% !important; min-width: 0 !important; max-width: min(1080px, calc(100vw - 32px)) !important; margin: 0 auto !important; padding: 0 16px 24px !important; box-sizing: border-box !important; }
-html.nanami-has-kg #rcnt { max-width: min(1360px, calc(100vw - 32px)) !important; }
-#center_col { flex: 1 1 auto !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; float: none !important; }
-#res, #search, #rso, .MjjYud, .g, .N54PNb, .VwiC3b { width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important; }
-html:not(.nanami-has-kg) #rhs { display: none !important; }
-html.nanami-has-kg #rhs { flex: 0 0 360px !important; width: 360px !important; min-width: 0 !important; max-width: 360px !important; margin: 0 !important; padding: 0 !important; float: none !important; position: static !important; }
-@media (max-width: 1080px) {
-  body.srp, #searchform, .tsf, .A8SBwf, .RNNXgb, #top_nav, #hdtb, #appbar, .appbar, #cnt, #main, #botstuff, .s6JM6d { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }
-  #hdtb-msb, #hdtb-s, .crJ18e { padding-left: 12px !important; padding-right: 12px !important; margin-left: 0 !important; max-width: 100vw !important; overflow-x: auto !important; }
-  #rcnt { flex-direction: column !important; max-width: 100vw !important; padding: 0 12px 24px !important; }
-  html.nanami-has-kg #rhs { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; }
-  #center_col *, #rhs * { max-width: 100% !important; box-sizing: border-box !important; }
-}
-`;
-    (document.head || document.documentElement).appendChild(st);
-  }
-  updateKg();
-})();
-"""
-
 private const val ANDROID_YT_ADBLOCK_JS = """
 (() => {
   if (window.__nanamiYtAdblockInit) return;
@@ -1380,7 +1319,7 @@ private fun classifyYouTubeUrlMobile(url: String?): Pair<Boolean, Boolean> {
         return false to hasWatchV
     }
     if (host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com") {
-        return (hasWatchV || pathAndQuery.startsWith("/shorts/")) to false
+        return (hasWatchV || pathAndQuery.startsWith("/shorts/") || pathAndQuery.startsWith("/live/")) to false
     }
     if (host == "youtu.be") {
         val hasId = pathAndQuery.length > 2 && pathAndQuery.startsWith("/") && !pathAndQuery.startsWith("/?")
@@ -2201,6 +2140,22 @@ fun NanamiBrowserScreen(
                                     }
                                 }
 
+                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                        currentUrl = url
+                                        isStartPage = false
+                                        isShowingErrorPage = false
+                                        canGoBack = view?.canGoBack() == true
+                                        canGoForward = view?.canGoForward() == true
+                                        val title = view?.title?.takeIf { it.isNotBlank() }
+                                        if (title != null) {
+                                            currentTitle = title
+                                            onTitleChanged(title)
+                                        }
+                                    }
+                                }
+
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     super.onPageCommitVisible(view, url)
                                     if (url != null && url.startsWith("chrome-error://") && lastErrorHtml.isNotBlank()) {
@@ -2211,7 +2166,6 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!isShowingErrorPage) {
                                         view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
-                                        view?.evaluateJavascript(ANDROID_RESPONSIVE_SEARCH_JS, null)
                                         if (!isYouTubeUrlMobile(url) || youtubeAdblockEnabled) {
                                             injectCosmeticCssAndroid(view, url)
                                         }
@@ -2232,8 +2186,8 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
                                         isShowingErrorPage = false
+                                        currentUrl = url
                                         setWebViewZoomAllowed(view, true)
-                                        view?.evaluateJavascript(ANDROID_RESPONSIVE_SEARCH_JS, null)
                                     }
                                     if (!isStartPage && !isShowingErrorPage && !url.isNullOrBlank() && !url.startsWith("file:///android_asset/")) {
                                         val title = view?.title?.takeIf { it.isNotBlank() } ?: NanamiCore.formatHost(url)
@@ -2452,16 +2406,45 @@ fun NanamiBrowserScreen(
 
         val railOffset = if (isTablet) 47 else 0
 
-        // Samsung One UI Downloads drawer (8-segment IDM-style split download manager)
+        // Samsung One UI Downloads drawer (8-segment IDM-style split download manager + built-in yt-dlp)
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Downloads, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
-            LaunchedEffect(activeDrawer) {
+            var liveDlUrl by remember { mutableStateOf("") }
+            var liveDlTitle by remember { mutableStateOf("") }
+            LaunchedEffect(activeDrawer, currentUrl, currentTitle) {
                 if (activeDrawer == ActiveDrawer.Downloads) {
                     NanamiDownloadManager.refreshPresence(context)
+                    val wv = webViewRef
+                    val rawU = wv?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: currentUrl
+                    val rawT = wv?.title?.takeIf { it.isNotBlank() } ?: currentTitle
+                    liveDlUrl = rawU
+                    liveDlTitle = rawT
+                    // Also read live SPA location.href + document.title directly (YouTube/YTM pushState!)
+                    wv?.evaluateJavascript("JSON.stringify([location.href || '', document.title || ''])") { res ->
+                        if (!res.isNullOrBlank() && res != "null") {
+                            runCatching {
+                                val unescaped = JSONTokener(res).nextValue() as? String ?: return@runCatching
+                                val arr = JSONArray(unescaped)
+                                val jsUrl = arr.optString(0, "")
+                                val jsTitle = arr.optString(1, "")
+                                if (jsUrl.startsWith("http://") || jsUrl.startsWith("https://")) {
+                                    liveDlUrl = jsUrl
+                                    currentUrl = jsUrl
+                                    isStartPage = false
+                                }
+                                if (jsTitle.isNotBlank()) {
+                                    liveDlTitle = jsTitle
+                                    currentTitle = jsTitle
+                                }
+                            }
+                        }
+                    }
                 }
             }
             SlideoutShell(railOffset, sidebarOnRight, "Downloads", onDismiss = { activeDrawer = ActiveDrawer.None }) {
-                val (isYtVideo, isYtMusic) = remember(currentUrl, isStartPage) {
-                    if (isStartPage) (false to false) else classifyYouTubeUrlMobile(currentUrl)
+                val effectiveUrl = liveDlUrl.ifBlank { currentUrl }
+                val effectiveTitle = liveDlTitle.ifBlank { currentTitle }
+                val (isYtVideo, isYtMusic) = remember(effectiveUrl, isStartPage) {
+                    if (isStartPage && !effectiveUrl.startsWith("http")) (false to false) else classifyYouTubeUrlMobile(effectiveUrl)
                 }
                 val canYtAudio = isYtVideo || isYtMusic
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2494,7 +2477,7 @@ fun NanamiBrowserScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (isYtVideo) AccentPill else Color(0xFF14161C))
                                 .clickable(enabled = isYtVideo) {
-                                    NanamiDownloadManager.startYouTubeDownload(context, currentUrl, currentTitle, "mp4")
+                                    NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp4")
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -2515,7 +2498,7 @@ fun NanamiBrowserScreen(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
                                     .clickable(enabled = canYtAudio) {
-                                        NanamiDownloadManager.startYouTubeDownload(context, currentUrl, currentTitle, "m4a")
+                                        NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "m4a")
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -2533,7 +2516,7 @@ fun NanamiBrowserScreen(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
                                     .clickable(enabled = canYtAudio) {
-                                        NanamiDownloadManager.startYouTubeDownload(context, currentUrl, currentTitle, "mp3")
+                                        NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp3")
                                     },
                                 contentAlignment = Alignment.Center
                             ) {

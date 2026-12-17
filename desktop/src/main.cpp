@@ -1674,7 +1674,7 @@ private:
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(antiUpsellScript, nullptr);
 
-        // 2a-ter. Adapt Bing & Google search pages to viewport width (balanced centered layout on fullscreen + zero horizontal scroll on narrow/half-screen)
+        // 2a-ter. Adapt Desktop Bing & Google search pages cleanly using their real DOM structures (#b_mcw on Bing, .YNk70c CSS Grid on Google)
         const wchar_t* responsiveSearchScript = LR"JS((() => {
             if (window.__nanamiResponsiveSearch) return;
             const host = (location.hostname || '').toLowerCase();
@@ -1686,36 +1686,58 @@ private:
 
             const css = isBingSearch ? `
 html, body { max-width: 100vw !important; overflow-x: clip !important; }
+body, #b_header { min-width: 0 !important; width: 100% !important; max-width: 100vw !important; box-sizing: border-box !important; }
 #b_content {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100vw !important;
+  padding: 20px 24px 32px !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+}
+#b_content > main {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+#b_mcw {
   display: flex !important;
   flex-direction: row !important;
   flex-wrap: wrap !important;
   align-items: flex-start !important;
-  column-gap: 28px !important;
-  row-gap: 16px !important;
+  column-gap: 32px !important;
+  row-gap: 14px !important;
   width: 100% !important;
   min-width: 0 !important;
-  max-width: min(1120px, calc(100vw - 48px)) !important;
+  max-width: min(1080px, calc(100vw - 48px)) !important;
   margin: 0 auto !important;
-  padding: 12px 24px 28px !important;
   box-sizing: border-box !important;
 }
-html.nanami-has-kg #b_content {
-  max-width: min(1380px, calc(100vw - 48px)) !important;
+html.nanami-has-kg #b_mcw {
+  max-width: min(1340px, calc(100vw - 48px)) !important;
 }
-#b_pole, #b_tween {
+#b_topw, #b_pole {
   flex: 1 0 100% !important;
   width: 100% !important;
   min-width: 0 !important;
   max-width: 100% !important;
-  margin-left: 0 !important;
-  margin-right: 0 !important;
-  padding-left: 0 !important;
-  padding-right: 0 !important;
+  margin: 0 0 12px 0 !important;
+  padding: 0 !important;
   box-sizing: border-box !important;
+}
+#b_tween {
+  position: static !important;
+  flex: 1 0 100% !important;
+  width: 100% !important;
+  margin: 0 0 12px 0 !important;
+  padding: 0 !important;
+  line-height: 1.4 !important;
 }
 #b_results {
   flex: 1 1 560px !important;
+  display: block !important;
   width: auto !important;
   min-width: 0 !important;
   max-width: 100% !important;
@@ -1724,155 +1746,77 @@ html.nanami-has-kg #b_content {
   float: none !important;
 }
 #b_results > li, #b_results .b_algo, #b_results .b_ans, #b_results .b_caption, #b_results .b_caption p,
-#b_results .gs_cit, #b_results .b_tpcn, #b_results .b_title, #b_results .b_paractl,
-#b_results .b_deep, #b_results .b_deepdesk, #b_results .b_vlist2col, #b_pole > div {
+#b_results .b_deep, #b_results .b_deepdesk, #b_results .b_vlist2col {
   width: 100% !important;
   min-width: 0 !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
+}
+#b_mcw > aside {
+  display: contents !important;
 }
 html:not(.nanami-has-kg) #b_context {
   display: none !important;
 }
 html.nanami-has-kg #b_context {
-  flex: 0 0 360px !important;
-  width: 360px !important;
-  min-width: 0 !important;
-  max-width: 360px !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  float: none !important;
-}
-.b_pag {
-  width: 100% !important;
-  max-width: 100% !important;
-  margin-left: 0 !important;
-  padding-left: 0 !important;
-}
-@media (max-width: 1080px) {
-  #b_header, #b_content, #b_footer, .b_footer {
-    width: 100% !important; min-width: 0 !important; max-width: 100vw !important; box-sizing: border-box !important;
-  }
-  #b_header { padding-left: 12px !important; padding-right: 12px !important; }
-  #sb_form, .b_searchboxForm, #b_header .b_searchboxForm {
-    width: auto !important; min-width: 0 !important; max-width: calc(100vw - 28px) !important; margin-left: 0 !important;
-  }
-  .b_searchbox { width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important; }
-  .b_scopebar, .b_scopebar ul {
-    margin-left: 0 !important; padding-left: 0 !important; max-width: 100% !important; overflow-x: auto !important; scrollbar-width: none !important;
-  }
-  #b_content {
-    flex-direction: column !important;
-    flex-wrap: nowrap !important;
-    padding: 10px 14px 24px !important;
-    max-width: 100vw !important;
-  }
-  #b_results {
-    flex: 1 1 auto !important;
-    width: 100% !important;
-    max-width: 100% !important;
-  }
-  html.nanami-has-kg #b_context {
-    flex: 1 1 auto !important;
-    width: 100% !important;
-    max-width: 100% !important;
-  }
-  #b_context > li, #b_context * { max-width: 100% !important; box-sizing: border-box !important; }
-  #b_results > li, #b_context > li, .b_algo, .b_ans { overflow-wrap: anywhere !important; }
-  #b_results img, #b_context img, #b_results video { max-width: 100% !important; height: auto !important; }
-}
-` : `
-html, body { max-width: 100vw !important; overflow-x: clip !important; }
-#cnt, #main, #botstuff, #footcnt, .s6JM6d {
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100vw !important;
-  margin-left: 0 !important;
-  margin-right: 0 !important;
-  box-sizing: border-box !important;
-}
-#rcnt {
-  display: flex !important;
-  flex-direction: row !important;
-  flex-wrap: wrap !important;
-  align-items: flex-start !important;
-  column-gap: 32px !important;
-  row-gap: 16px !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: min(1120px, calc(100vw - 48px)) !important;
-  margin: 0 auto !important;
-  padding: 0 24px 28px !important;
-  box-sizing: border-box !important;
-}
-html.nanami-has-kg #rcnt {
-  max-width: min(1380px, calc(100vw - 48px)) !important;
-}
-#center_col {
-  flex: 1 1 560px !important;
-  width: auto !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  margin-left: 0 !important;
-  margin-right: 0 !important;
-  padding: 0 !important;
-  float: none !important;
-}
-#res, #search, #rso, .MjjYud, .g, .N54PNb, .VwiC3b, .IsZvec, .s6JM6d > div {
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
-html:not(.nanami-has-kg) #rhs {
-  display: none !important;
-}
-html.nanami-has-kg #rhs {
   flex: 0 0 380px !important;
+  display: block !important;
   width: 380px !important;
   min-width: 0 !important;
   max-width: 380px !important;
   margin: 0 !important;
   padding: 0 !important;
   float: none !important;
-  position: static !important;
 }
-#appbar, .appbar {
-  max-width: min(1080px, calc(100vw - 48px)) !important;
-  margin: 0 auto !important;
-  padding-left: 24px !important;
-  padding-right: 24px !important;
-  box-sizing: border-box !important;
-}
-html.nanami-has-kg #appbar, html.nanami-has-kg .appbar {
-  max-width: min(1360px, calc(100vw - 48px)) !important;
-}
-#result-stats, .appbar > div { margin-left: 0 !important; padding-left: 0 !important; }
 @media (max-width: 1080px) {
-  body.srp, #searchform, .tsf, .A8SBwf, .RNNXgb, #top_nav, #hdtb, #appbar, .appbar {
-    width: 100% !important; min-width: 0 !important; max-width: 100vw !important;
-    margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important;
-  }
-  #searchform, .sfbg { left: 0 !important; right: 0 !important; }
-  form[role="search"] { width: 100% !important; max-width: 100% !important; padding: 0 12px !important; box-sizing: border-box !important; }
-  .A8SBwf, .RNNXgb { width: 100% !important; max-width: 100% !important; margin-left: 0 !important; }
-  #hdtb-msb, #hdtb-s, .crJ18e {
-    padding-left: 12px !important; padding-right: 12px !important; margin-left: 0 !important;
-    max-width: 100vw !important; overflow-x: auto !important; scrollbar-width: none !important;
-  }
-  #rcnt {
-    flex-direction: column !important;
-    max-width: 100vw !important;
-    padding: 0 14px 24px !important;
-  }
-  html.nanami-has-kg #rhs {
-    flex: 1 1 auto !important;
+  :root { --bminwidth: 0px !important; --lgutter: 14px !important; --rgutter: 0px !important; --wideansw: 100% !important; }
+  #b_header { padding: 14px 12px 0 !important; }
+  #sb_form { display: flex !important; align-items: center !important; width: 100% !important; max-width: 100% !important; margin-right: 0 !important; }
+  .b_searchboxForm { flex: 1 1 auto !important; width: auto !important; min-width: 0 !important; max-width: 100% !important; margin-left: 0 !important; }
+  .b_searchbox { width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; }
+  #id_h { display: none !important; }
+  .b_scopebar { margin: 8px 0 0 0 !important; max-width: 100% !important; overflow-x: auto !important; scrollbar-width: none !important; }
+  #b_content { padding: 14px 14px 28px !important; }
+  #b_mcw { flex-direction: column !important; flex-wrap: nowrap !important; max-width: 100% !important; }
+  #b_results { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; }
+  html.nanami-has-kg #b_context { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; margin-top: 12px !important; }
+  #b_results > li, #b_context > li { overflow-wrap: anywhere !important; }
+  #b_results img, #b_context img { max-width: 100% !important; height: auto !important; }
+}
+` : `
+html, body { max-width: 100vw !important; overflow-x: clip !important; }
+html:not(.nanami-has-kg) #rcnt #center_col,
+html:not(.nanami-has-kg) #rcnt .ufC5Cb {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+html:not(.nanami-has-kg) #rcnt #rso,
+html:not(.nanami-has-kg) #rcnt .MjjYud,
+html:not(.nanami-has-kg) #rcnt .g,
+html:not(.nanami-has-kg) #rcnt .N54PNb,
+html:not(.nanami-has-kg) #rcnt .VwiC3b {
+  max-width: 100% !important;
+}
+html:not(.nanami-has-kg) #rhs {
+  display: none !important;
+}
+@media (max-width: 1080px) {
+  #searchform, #cnt, #rcnt { max-width: 100vw !important; box-sizing: border-box !important; }
+  html.nanami-has-kg #rcnt #center_col,
+  html.nanami-has-kg #rcnt .ufC5Cb {
+    grid-column: 2 / -2 !important;
     width: 100% !important;
     max-width: 100% !important;
-    margin-top: 12px !important;
   }
-  #center_col *, #rhs * { max-width: 100% !important; box-sizing: border-box !important; }
-  #rso a, #rso span, #rso div { overflow-wrap: anywhere !important; }
+  html.nanami-has-kg #rhs {
+    grid-column: 2 / -2 !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    margin-left: 0 !important;
+    margin-top: 16px !important;
+    position: static !important;
+  }
 }
 `;
             const updateKg = () => {
@@ -1880,8 +1824,8 @@ html.nanami-has-kg #appbar, html.nanami-has-kg .appbar {
                 let hasKg = false;
                 if (side) {
                     const txt = (side.innerText || '').trim();
-                    const meaningfulChildren = side.querySelectorAll('li, .b_entityTP, .kp-wholepage, [data-attrid], .osrp-blk, .b_ans').length;
-                    hasKg = txt.length > 35 && meaningfulChildren > 0;
+                    const meaningful = side.querySelectorAll('li, .b_entityTP, .kp-wholepage, [data-attrid], .osrp-blk, .b_ans, .b_rs').length;
+                    hasKg = txt.length > 35 && meaningful > 0;
                 }
                 document.documentElement.classList.toggle('nanami-has-kg', hasKg);
             };
@@ -2306,6 +2250,10 @@ html.nanami-has-kg #appbar, html.nanami-has-kg .appbar {
             ICoreWebView2SourceChangedEventArgs*
         >([this](ICoreWebView2*, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
             SyncNavigationState();
+            UpdateWindowTitle();
+            if (m_downloads && m_downloads->IsVisible()) {
+                m_downloads->SetPageContext(m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+            }
             PushAutofillAccountsForCurrentPage();
             InvalidateRailOnly();
             return S_OK;
@@ -3094,6 +3042,8 @@ html.nanami-has-kg #appbar, html.nanami-has-kg .appbar {
                 bool toggleOff = m_downloads && (m_downloads->IsVisible() || m_downloads->WasJustHidden());
                 HideAllOverlays();
                 if (!toggleOff && m_downloads) {
+                    SyncNavigationState();
+                    UpdateWindowTitle();
                     m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
                 }
                 break;
@@ -3316,6 +3266,12 @@ html.nanami-has-kg #appbar, html.nanami-has-kg .appbar {
                 if (m_translate && m_translate->IsVisible()) m_translate->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 return 0;
+
+            case WM_ACTIVATE:
+                if (LOWORD(wParam) != WA_INACTIVE && m_agentBridge) {
+                    m_agentBridge->TouchBridgeInfoFile();
+                }
+                break;
 
             case WM_DPICHANGED: {
                 m_dpi = HIWORD(wParam);
