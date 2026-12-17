@@ -473,6 +473,29 @@ public:
                 }
             },
             [this]() { ApplyActiveSearchEngine(); },
+            [this](const std::wstring& id, const std::wstring& name) {
+                if (!m_prompt) {
+                    DeleteCustomSearchEngine(id);
+                    ApplyActiveSearchEngine();
+                    return;
+                }
+                std::wstring label = name.empty() ? id : name;
+                m_prompt->Show(
+                    RailWidth(),
+                    L"Delete search engine?",
+                    L"Remove \"" + label + L"\" from your search engines?",
+                    L"Delete",
+                    L"Cancel",
+                    [this, id](bool confirmed) {
+                        if (confirmed) {
+                            DeleteCustomSearchEngine(id);
+                            ApplyActiveSearchEngine();
+                        }
+                        FocusWebView();
+                    },
+                    true
+                );
+            },
             [this]() { FocusWebView(); }
         );
         m_settings->Create(m_hInstance, m_hwnd);
@@ -516,7 +539,25 @@ public:
                 if (newWin) SpawnNewBrowserWindow(url);
                 else NavigateTo(url);
             },
-            []() { ClearHistoryEntries(); },
+            [this]() {
+                if (m_history && m_history->IsVisible()) m_history->Hide();
+                if (!m_prompt) {
+                    ClearHistoryEntries();
+                    return;
+                }
+                m_prompt->Show(
+                    RailWidth(),
+                    L"Clear browsing history?",
+                    L"Remove all saved browsing history on this PC?",
+                    L"Clear all",
+                    L"Cancel",
+                    [this](bool confirmed) {
+                        if (confirmed) ClearHistoryEntries();
+                        FocusWebView();
+                    },
+                    true
+                );
+            },
             [this](bool enabled) {
                 m_lanSyncEnabled = enabled;
                 SaveLanSyncEnabled(enabled);
@@ -550,9 +591,32 @@ public:
                 }
             },
             [this](const std::wstring& id) {
-                if (DeleteUserScript(id)) {
-                    RefreshScriptsAndReinject(true);
+                if (m_scripts && m_scripts->IsVisible()) m_scripts->Hide();
+                if (!m_prompt) {
+                    if (DeleteUserScript(id)) RefreshScriptsAndReinject(true);
+                    return;
                 }
+                std::wstring displayName = id;
+                for (const auto& s : m_cachedScripts) {
+                    if (s.id == id && !s.name.empty()) {
+                        displayName = s.name;
+                        break;
+                    }
+                }
+                m_prompt->Show(
+                    RailWidth(),
+                    L"Delete script?",
+                    L"Delete \"" + displayName + L"\" from Scripts & Styles?",
+                    L"Delete",
+                    L"Cancel",
+                    [this, id](bool confirmed) {
+                        if (confirmed && DeleteUserScript(id)) {
+                            RefreshScriptsAndReinject(true);
+                        }
+                        FocusWebView();
+                    },
+                    true
+                );
             },
             [this](bool isCss) {
                 std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
@@ -587,7 +651,36 @@ public:
                     std::wstring dir = m_downloadManager->GetDownloadsFolder();
                     ShellExecuteW(m_hwnd, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 } else {
-                    m_downloadManager->ClearFinished();
+                    if (!m_downloadManager) return;
+                    bool hasFinished = false;
+                    for (const auto& s : m_downloadManager->GetSnapshots()) {
+                        if (s.status == DownloadStatus::Completed ||
+                            s.status == DownloadStatus::Failed ||
+                            s.status == DownloadStatus::Canceled) {
+                            hasFinished = true;
+                            break;
+                        }
+                    }
+                    if (!hasFinished) return;
+                    if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
+                    if (!m_prompt) {
+                        m_downloadManager->ClearFinished();
+                        return;
+                    }
+                    m_prompt->Show(
+                        RailWidth(),
+                        L"Clear finished downloads?",
+                        L"Remove all finished entries from this list? Your files stay on your PC.",
+                        L"Clear",
+                        L"Cancel",
+                        [this](bool confirmed) {
+                            if (confirmed && m_downloadManager) {
+                                m_downloadManager->ClearFinished();
+                            }
+                            FocusWebView();
+                        },
+                        true
+                    );
                 }
             },
             [this](const std::wstring& format) {
@@ -810,11 +903,55 @@ private:
         if (act == 2) { m_downloadManager->ResumeDownload(id); return; }
         if (act == 3) { m_downloadManager->CancelDownload(id); return; }
         if (act == 4) { m_downloadManager->RetryDownload(id); return; }
-        if (act == 7) { m_downloadManager->RemoveDownload(id); return; }
-        if (act == 9) { m_downloadManager->DeleteFileAndRemove(id, false); return; }
-        if (act == 10) { m_downloadManager->DeleteFileAndRemove(id, true); return; }
 
         auto snaps = m_downloadManager->GetSnapshots();
+        if (act == 7 || act == 9 || act == 10) {
+            std::wstring fname = L"this download";
+            for (const auto& s : snaps) {
+                if (s.id == id && !s.filename.empty()) {
+                    fname = s.filename;
+                    break;
+                }
+            }
+            if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
+            if (!m_prompt) {
+                if (act == 7) m_downloadManager->RemoveDownload(id);
+                else m_downloadManager->DeleteFileAndRemove(id, act == 10);
+                return;
+            }
+            std::wstring title;
+            std::wstring body;
+            std::wstring primary;
+            if (act == 7) {
+                title = L"Remove from Downloads?";
+                body = L"Remove \"" + fname + L"\" from the Downloads list? The file stays on your PC.";
+                primary = L"Remove";
+            } else if (act == 9) {
+                title = L"Delete downloaded file?";
+                body = L"Move \"" + fname + L"\" to the Recycle Bin and remove it from Downloads?";
+                primary = L"Delete file";
+            } else {
+                title = L"Permanently delete file?";
+                body = L"Permanently delete \"" + fname + L"\"? This skips the Recycle Bin and cannot be undone.";
+                primary = L"Delete forever";
+            }
+            m_prompt->Show(
+                RailWidth(),
+                title,
+                body,
+                primary,
+                L"Cancel",
+                [this, id, act](bool confirmed) {
+                    if (confirmed && m_downloadManager) {
+                        if (act == 7) m_downloadManager->RemoveDownload(id);
+                        else m_downloadManager->DeleteFileAndRemove(id, act == 10);
+                    }
+                    FocusWebView();
+                },
+                true
+            );
+            return;
+        }
         for (const auto& s : snaps) {
             if (s.id != id) continue;
             if (act == 8) {
@@ -1686,19 +1823,61 @@ private:
 
             const css = isBingSearch ? `
 html, body { max-width: 100vw !important; overflow-x: clip !important; }
-body, #b_header { min-width: 0 !important; width: 100% !important; max-width: 100vw !important; box-sizing: border-box !important; }
-#b_content {
+body { min-width: 0 !important; }
+#b_header { min-width: 0 !important; width: 100% !important; max-width: 100vw !important; }
+
+/* Variant B: Standard Bing (no #b_mcw wrapper) */
+#b_content:not(:has(#b_mcw)) {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  align-items: flex-start !important;
+  column-gap: 36px !important;
+  row-gap: 16px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: min(1160px, calc(100vw - 48px)) !important;
+  margin: 0 auto !important;
+  padding: 20px 24px 36px !important;
+  box-sizing: border-box !important;
+}
+html.nanami-has-kg #b_content:not(:has(#b_mcw)) {
+  max-width: min(1420px, calc(100vw - 48px)) !important;
+}
+#b_content:not(:has(#b_mcw)) > main {
+  display: block !important;
+  flex: 1 1 560px !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+#b_content:not(:has(#b_mcw)) > aside {
+  display: block !important;
+  flex: 0 0 380px !important;
+  width: 380px !important;
+  min-width: 0 !important;
+  max-width: 380px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+html:not(.nanami-has-kg) #b_content:not(:has(#b_mcw)) > aside {
+  display: none !important;
+}
+
+/* Variant A: Copilot / Wide Bing (#b_mcw wrapper) */
+#b_content:has(#b_mcw) {
+  display: block !important;
   width: 100% !important;
   min-width: 0 !important;
   max-width: 100vw !important;
-  padding: 20px 24px 32px !important;
   margin: 0 !important;
+  padding: 20px 24px 36px !important;
   box-sizing: border-box !important;
 }
-#b_content > main {
+#b_content:has(#b_mcw) > main {
   display: block !important;
   width: 100% !important;
-  max-width: 100% !important;
   margin: 0 !important;
   padding: 0 !important;
 }
@@ -1707,16 +1886,16 @@ body, #b_header { min-width: 0 !important; width: 100% !important; max-width: 10
   flex-direction: row !important;
   flex-wrap: wrap !important;
   align-items: flex-start !important;
-  column-gap: 32px !important;
-  row-gap: 14px !important;
+  column-gap: 36px !important;
+  row-gap: 16px !important;
   width: 100% !important;
   min-width: 0 !important;
-  max-width: min(1080px, calc(100vw - 48px)) !important;
+  max-width: min(1160px, calc(100vw - 48px)) !important;
   margin: 0 auto !important;
   box-sizing: border-box !important;
 }
 html.nanami-has-kg #b_mcw {
-  max-width: min(1340px, calc(100vw - 48px)) !important;
+  max-width: min(1420px, calc(100vw - 48px)) !important;
 }
 #b_topw, #b_pole {
   flex: 1 0 100% !important;
@@ -1727,18 +1906,19 @@ html.nanami-has-kg #b_mcw {
   padding: 0 !important;
   box-sizing: border-box !important;
 }
+#b_mcw > aside { display: contents !important; }
+#b_mcw > #b_results { flex: 1 1 560px !important; }
+
+/* Shared results, tween, and sidebar rules */
 #b_tween {
   position: static !important;
-  flex: 1 0 100% !important;
   width: 100% !important;
-  margin: 0 0 12px 0 !important;
+  margin: 0 0 14px 0 !important;
   padding: 0 !important;
-  line-height: 1.4 !important;
 }
 #b_results {
-  flex: 1 1 560px !important;
   display: block !important;
-  width: auto !important;
+  width: 100% !important;
   min-width: 0 !important;
   max-width: 100% !important;
   margin: 0 !important;
@@ -1752,34 +1932,41 @@ html.nanami-has-kg #b_mcw {
   max-width: 100% !important;
   box-sizing: border-box !important;
 }
-#b_mcw > aside {
-  display: contents !important;
-}
-html:not(.nanami-has-kg) #b_context {
-  display: none !important;
-}
+html:not(.nanami-has-kg) #b_context { display: none !important; }
 html.nanami-has-kg #b_context {
-  flex: 0 0 380px !important;
   display: block !important;
-  width: 380px !important;
+  width: 100% !important;
   min-width: 0 !important;
-  max-width: 380px !important;
+  max-width: 100% !important;
   margin: 0 !important;
   padding: 0 !important;
   float: none !important;
 }
+html.nanami-has-kg #b_mcw #b_context {
+  flex: 0 0 380px !important;
+  width: 380px !important;
+  max-width: 380px !important;
+}
+
 @media (max-width: 1080px) {
-  :root { --bminwidth: 0px !important; --lgutter: 14px !important; --rgutter: 0px !important; --wideansw: 100% !important; }
-  #b_header { padding: 14px 12px 0 !important; }
-  #sb_form { display: flex !important; align-items: center !important; width: 100% !important; max-width: 100% !important; margin-right: 0 !important; }
-  .b_searchboxForm { flex: 1 1 auto !important; width: auto !important; min-width: 0 !important; max-width: 100% !important; margin-left: 0 !important; }
-  .b_searchbox { width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; }
+  :root { --bminwidth: 0px !important; --rgutter: 0px !important; --wideansw: 100% !important; }
   #id_h { display: none !important; }
-  .b_scopebar { margin: 8px 0 0 0 !important; max-width: 100% !important; overflow-x: auto !important; scrollbar-width: none !important; }
-  #b_content { padding: 14px 14px 28px !important; }
-  #b_mcw { flex-direction: column !important; flex-wrap: nowrap !important; max-width: 100% !important; }
-  #b_results { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; }
-  html.nanami-has-kg #b_context { flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important; margin-top: 12px !important; }
+  #sb_form { max-width: calc(100vw - 24px) !important; }
+  .b_searchboxForm { max-width: calc(100vw - 110px) !important; }
+  .b_scopebar { max-width: calc(100vw - 28px) !important; overflow-x: auto !important; scrollbar-width: none !important; }
+  #b_content:not(:has(#b_mcw)), #b_mcw {
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    max-width: 100% !important;
+  }
+  #b_content:not(:has(#b_mcw)), #b_content:has(#b_mcw) { padding: 16px 14px 28px !important; }
+  #b_content:not(:has(#b_mcw)) > main,
+  #b_content:not(:has(#b_mcw)) > aside,
+  html.nanami-has-kg #b_mcw #b_context {
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
   #b_results > li, #b_context > li { overflow-wrap: anywhere !important; }
   #b_results img, #b_context img { max-width: 100% !important; height: auto !important; }
 }

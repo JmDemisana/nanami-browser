@@ -450,9 +450,9 @@ LRESULT HistoryPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else if (inRect(m_actionBtnRect)) {
                 if (m_activeTab == 0) {
-                    m_history.clear();
-                    if (m_onClearHistory) m_onClearHistory();
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    if (!m_history.empty() && m_onClearHistory) {
+                        m_onClearHistory();
+                    }
                 } else {
                     m_lanSyncEnabled = !m_lanSyncEnabled;
                     if (!m_lanSyncEnabled) m_peers.clear();

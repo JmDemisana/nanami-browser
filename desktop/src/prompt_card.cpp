@@ -11,6 +11,8 @@ constexpr COLORREF kCardBg = RGB(0x16, 0x17, 0x1D);
 constexpr COLORREF kBorderCol = RGB(0x2F, 0x35, 0x45);
 constexpr COLORREF kPrimaryBg = RGB(0x2A, 0x7F, 0xFF);
 constexpr COLORREF kPrimaryHover = RGB(0x3D, 0x8D, 0xFF);
+constexpr COLORREF kDangerBg = RGB(0xD9, 0x3A, 0x3A);
+constexpr COLORREF kDangerHover = RGB(0xEC, 0x4D, 0x4D);
 constexpr COLORREF kSecondaryBg = RGB(0x23, 0x26, 0x30);
 constexpr COLORREF kSecondaryHover = RGB(0x2E, 0x32, 0x40);
 constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
@@ -35,6 +37,8 @@ PromptCard::~PromptCard() {
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_primaryBrush) DeleteObject(m_primaryBrush);
     if (m_primaryHoverBrush) DeleteObject(m_primaryHoverBrush);
+    if (m_dangerBrush) DeleteObject(m_dangerBrush);
+    if (m_dangerHoverBrush) DeleteObject(m_dangerHoverBrush);
     if (m_secondaryBrush) DeleteObject(m_secondaryBrush);
     if (m_secondaryHoverBrush) DeleteObject(m_secondaryHoverBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
@@ -55,6 +59,8 @@ void PromptCard::RebuildResources() {
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_primaryBrush) DeleteObject(m_primaryBrush);
     if (m_primaryHoverBrush) DeleteObject(m_primaryHoverBrush);
+    if (m_dangerBrush) DeleteObject(m_dangerBrush);
+    if (m_dangerHoverBrush) DeleteObject(m_dangerHoverBrush);
     if (m_secondaryBrush) DeleteObject(m_secondaryBrush);
     if (m_secondaryHoverBrush) DeleteObject(m_secondaryHoverBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
@@ -66,6 +72,8 @@ void PromptCard::RebuildResources() {
     m_bgBrush = CreateSolidBrush(kCardBg);
     m_primaryBrush = CreateSolidBrush(kPrimaryBg);
     m_primaryHoverBrush = CreateSolidBrush(kPrimaryHover);
+    m_dangerBrush = CreateSolidBrush(kDangerBg);
+    m_dangerHoverBrush = CreateSolidBrush(kDangerHover);
     m_secondaryBrush = CreateSolidBrush(kSecondaryBg);
     m_secondaryHoverBrush = CreateSolidBrush(kSecondaryHover);
     m_borderPen = CreatePen(PS_SOLID, 1, kBorderCol);
@@ -141,7 +149,7 @@ void PromptCard::ComputeLayout() {
         m_primaryRect = { w - pad - btnW, btnY, w - pad, btnY + btnH };
         m_secondaryRect = { 0, 0, 0, 0 };
     } else {
-        int btnW1 = Scale(102);
+        int btnW1 = Scale(116);
         int btnW2 = Scale(88);
         int gap = Scale(8);
         m_primaryRect = { w - pad - btnW1, btnY, w - pad, btnY + btnH };
@@ -155,7 +163,8 @@ void PromptCard::Show(
     const std::wstring& body,
     const std::wstring& primaryBtn,
     const std::wstring& secondaryBtn,
-    DecisionCallback onDecision
+    DecisionCallback onDecision,
+    bool destructive
 ) {
     // Cancel any existing pending prompt cleanly so deferrals never leak
     if (m_onDecision) {
@@ -169,6 +178,7 @@ void PromptCard::Show(
     m_primaryLabel = primaryBtn;
     m_secondaryLabel = secondaryBtn;
     m_onDecision = std::move(onDecision);
+    m_destructive = destructive;
     m_hoveredBtn = 0;
 
     Reposition(railWidthPx);
@@ -242,7 +252,10 @@ void PromptCard::Paint(HDC screenDc) {
         DrawTextW(hdc, m_secondaryLabel.c_str(), -1, &secCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
 
-    SelectObject(hdc, m_hoveredBtn == 1 ? m_primaryHoverBrush : m_primaryBrush);
+    HBRUSH priBrush = m_destructive
+        ? (m_hoveredBtn == 1 ? m_dangerHoverBrush : m_dangerBrush)
+        : (m_hoveredBtn == 1 ? m_primaryHoverBrush : m_primaryBrush);
+    SelectObject(hdc, priBrush);
     RoundRect(hdc, m_primaryRect.left, m_primaryRect.top, m_primaryRect.right, m_primaryRect.bottom, Scale(7), Scale(7));
     SetTextColor(hdc, kTextPrimary);
     RECT priCopy = m_primaryRect;

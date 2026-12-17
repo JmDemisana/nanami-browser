@@ -61,9 +61,10 @@ std::wstring ShortHostPreview(const std::wstring& tpl) {
 
 } // namespace
 
-SettingsPanel::SettingsPanel(ActionCallback onAction, SearchEngineChangedCallback onSearchEngineChanged, DismissCallback onDismiss)
+SettingsPanel::SettingsPanel(ActionCallback onAction, SearchEngineChangedCallback onSearchEngineChanged, DeleteEngineCallback onDeleteEngine, DismissCallback onDismiss)
     : m_onAction(std::move(onAction)),
       m_onSearchEngineChanged(std::move(onSearchEngineChanged)),
+      m_onDeleteEngine(std::move(onDeleteEngine)),
       m_onDismiss(std::move(onDismiss)) {}
 
 SettingsPanel::~SettingsPanel() {
@@ -905,13 +906,26 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     for (const auto& rr : m_engineRects) {
                         if (inRect(rr.cardRect)) {
                             if (!rr.isBuiltIn && inRect(rr.deleteRect)) {
-                                DeleteCustomSearchEngine(rr.id);
-                                ReloadEngines();
-                                m_engineStatus = L"Removed custom engine";
-                                m_engineStatusError = false;
-                                if (m_onSearchEngineChanged) m_onSearchEngineChanged();
-                                ComputeLayout();
-                                InvalidateRect(hwnd, nullptr, FALSE);
+                                std::wstring delId = rr.id;
+                                std::wstring delName = delId;
+                                for (const auto& eng : m_engines) {
+                                    if (eng.id == delId) {
+                                        delName = eng.name;
+                                        break;
+                                    }
+                                }
+                                if (m_onDeleteEngine) {
+                                    Hide();
+                                    m_onDeleteEngine(delId, delName);
+                                } else {
+                                    DeleteCustomSearchEngine(delId);
+                                    ReloadEngines();
+                                    m_engineStatus = L"Removed custom engine";
+                                    m_engineStatusError = false;
+                                    if (m_onSearchEngineChanged) m_onSearchEngineChanged();
+                                    ComputeLayout();
+                                    InvalidateRect(hwnd, nullptr, FALSE);
+                                }
                             } else {
                                 SaveActiveSearchEngineId(rr.id);
                                 ReloadEngines();

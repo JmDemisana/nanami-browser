@@ -23,7 +23,8 @@ public:
         const std::wstring& body,
         const std::wstring& primaryBtn,
         const std::wstring& secondaryBtn,
-        DecisionCallback onDecision
+        DecisionCallback onDecision,
+        bool destructive = false
     );
     void DismissCancel();
     bool IsVisible() const;
@@ -45,6 +46,7 @@ private:
     UINT m_resDpi = 0;
     int m_railWidth = 42;
     bool m_rightSide = false;
+    bool m_destructive = false;
     int m_hoveredBtn = 0; // 1 = primary, 2 = secondary
     bool m_trackingMouse = false;
 
@@ -60,6 +62,8 @@ private:
     HBRUSH m_bgBrush = nullptr;
     HBRUSH m_primaryBrush = nullptr;
     HBRUSH m_primaryHoverBrush = nullptr;
+    HBRUSH m_dangerBrush = nullptr;
+    HBRUSH m_dangerHoverBrush = nullptr;
     HBRUSH m_secondaryBrush = nullptr;
     HBRUSH m_secondaryHoverBrush = nullptr;
     HPEN m_borderPen = nullptr;

@@ -28,9 +28,10 @@ class SettingsPanel {
 public:
     using ActionCallback = std::function<void(SettingsItemId)>;
     using SearchEngineChangedCallback = std::function<void()>;
+    using DeleteEngineCallback = std::function<void(const std::wstring& id, const std::wstring& name)>;
     using DismissCallback = std::function<void()>;
 
-    SettingsPanel(ActionCallback onAction, SearchEngineChangedCallback onSearchEngineChanged, DismissCallback onDismiss);
+    SettingsPanel(ActionCallback onAction, SearchEngineChangedCallback onSearchEngineChanged, DeleteEngineCallback onDeleteEngine, DismissCallback onDismiss);
     ~SettingsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
@@ -77,6 +78,7 @@ private:
 
     ActionCallback m_onAction;
     SearchEngineChangedCallback m_onSearchEngineChanged;
+    DeleteEngineCallback m_onDeleteEngine;
     DismissCallback m_onDismiss;
 
     HWND m_owner = nullptr;
