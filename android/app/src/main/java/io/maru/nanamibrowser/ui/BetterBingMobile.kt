@@ -100,6 +100,7 @@ internal const val ANDROID_BETTER_BING_JS = """
   const teardownForChallenge = () => {
     root.classList.add('nb-has-challenge');
     root.classList.remove('nb-ready');
+    root.style.removeProperty('--nb-bar-h');
     unlockNativeHeaderOnChallenge();
     try { document.getElementById('nanami-bing-bar')?.remove(); } catch {}
     try { document.getElementById('nanami-better-bing-style')?.remove(); } catch {}
@@ -161,6 +162,18 @@ html, body {
   overflow-x: clip !important;
   background: var(--nb-bg) !important;
 }
+html.nb-ready:not(.nb-has-challenge) {
+  scroll-padding-top: var(--nb-bar-h, 102px) !important;
+}
+html.nb-ready:not(.nb-has-challenge):not(.nb-img-viewer-open) body {
+  padding-top: var(--nb-bar-h, 102px) !important;
+  transform: none !important;
+  filter: none !important;
+  perspective: none !important;
+}
+html.nb-ready.nb-img-viewer-open body {
+  padding-top: 0 !important;
+}
 html.nb-ready:not(.nb-has-challenge) #b_header:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
 html.nb-ready:not(.nb-has-challenge) #mHeader:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
 html.nb-ready:not(.nb-has-challenge) #mob_phead:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
@@ -179,8 +192,10 @@ html.nb-ready:not(.nb-has-challenge) header[role="banner"]:not(#nanami-bing-bar)
   pointer-events: none !important;
 }
 #nanami-bing-bar {
-  position: sticky !important;
+  position: fixed !important;
   top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
   z-index: 900 !important;
   width: 100% !important;
   box-sizing: border-box !important;
@@ -369,6 +384,8 @@ html.nb-ready:not(.nb-has-challenge) header[role="banner"]:not(#nanami-bing-bar)
   background: var(--nb-accent-soft) !important;
 }
 .b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .rslist_head, .rslist, [class*="rslist"], .nb-hide-rs, .copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .sc_items, .copans_sc .b_slideexp, #rfPane, #rfPaneIn, #rfPaneGroup, #rfCarousel, div.touchQuery[aria-label="Suggested searches"], [aria-label="Suggested searches"], .mm_rel, .mm_rel_container, .vrp_rs_acf, .vrp_ts_acf, span.relatedGroup, div.relatedGroup, a.suggestion-item, .carousel:has(a.suggestion-item), .carousel-controls:has(a.suggestion-item), .b_slideexp:has(a.suggestion-item), .b_vidAns .carousel:has(.suggestion-title), .b_vidAns .touchQuery, .b_vidAns .b_pillbar, .b_vidAns [class*="rfCar"], .b_vidAns .mm_rel, .b_vidAns .mm_rel_container, .ins_exp.rsq, #rsq, .rsqi, .irsc, [role="group"][aria-label="Related searches"], li:has(> .irsc), #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
+.nb-hide-expand, .b_acf_expansion_gradient_overlay, [data-compactexpansionid][data-expanded="true"] .b_acf_expansion_control, .b_acf_answer_expansion_control:has([aria-expanded="true"]), .dict-definition-expand-footer:has([aria-expanded="true"]) { display: none !important; }
+div.cht_txt_obs, .cht_txt_obs { max-height: none !important; overflow: visible !important; }
 html.nb-img-viewer-open #nanami-bing-bar, body:has(> #OverlayIFrame[style*="display: block"]) #nanami-bing-bar, body:has(> #OverlayIFrame[style*="display:block"]) #nanami-bing-bar { display: none !important; }
 #b_context, #b_context > li, #b_context > li.b_ans { position: static !important; top: auto !important; }
 .nb-no-pseudo-bg::before, .nb-no-pseudo-bg::after { background: transparent !important; background-image: none !important; }
@@ -617,7 +634,51 @@ html.nb-mode-videos .mc_vtvc_meta {
       }
     }
   };
+  const syncBarHeight = () => {
+    const b = document.getElementById('nanami-bing-bar');
+    if (!b || !root) return;
+    const h = Math.round((b.getBoundingClientRect().height || b.offsetHeight || 0));
+    if (h >= 50 && h <= 220) root.style.setProperty('--nb-bar-h', h + 'px');
+  };
+  const autoExpandShowMore = () => {
+    const scope = document.querySelectorAll(
+      '#b_topw button, #b_topw [role="button"], #b_topw a,' +
+      '#b_pole button, #b_pole [role="button"], #b_pole a,' +
+      '#b_results button, #b_results [role="button"], #b_results a,' +
+      '#b_context button, #b_context [role="button"], #b_context a'
+    );
+    const hideCtl = (node) => {
+      const wrap = node.closest('.b_acf_answer_expansion_control, .b_acf_expansion_control, .dict-definition-expand-footer, acf-button-standard.commoncontrols-compact-expansion-button');
+      (wrap || node).classList.add('nb-hide-expand');
+    };
+    scope.forEach((el) => {
+      if (el.closest('#nanami-bing-bar, [aria-modal="true"], [role="dialog"], .b_pag, .b_ac_overlay, .acf-accordion-item, .nb-hide-expand, .nb-hide-rs')) return;
+      if (el.tagName !== 'BUTTON' && el.closest('button')) return;
+      if (el.tagName === 'A') {
+        const href = (el.getAttribute('href') || '').trim();
+        if (href && href !== '#' && !/^javascript:/i.test(href)) return;
+      }
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      const lbl = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      const isMore = /^(?:show|see|read|view)\s+more$/i.test(txt) || /^(?:show|see|read|view)\s+more$/i.test(lbl);
+      const isLess = /^(?:show|see|read|view)\s+less$/i.test(txt) || /^(?:show|see|read|view)\s+less$/i.test(lbl);
+      const isDedicated = el.matches('button.dict-definition-expand-btn, button.dict-definition-see-more, .b_acf_answer_expansion_control button.acf-button-standard__btn, .b_acf_expansion_control button.acf-button-standard__btn, [data-compactexpansionid] button.acf-button-standard__btn');
+      if (!isMore && !isLess && !isDedicated) return;
+      if ((isMore || isDedicated) && !isLess && el.getAttribute('aria-expanded') !== 'true') {
+        if (el.dataset.nbAutoExpanded !== '1') {
+          el.dataset.nbAutoExpanded = '1';
+          try { el.click(); } catch {}
+          setTimeout(() => hideCtl(el), 120);
+        } else {
+          hideCtl(el);
+        }
+      } else if (isLess || el.getAttribute('aria-expanded') === 'true') {
+        hideCtl(el);
+      }
+    });
+  };
   const scrubHaze = () => {
+    syncBarHeight();
     syncImageViewerState();
     lockNativeSearchInput();
     document.querySelectorAll('.copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .sc_items, #rfPane, #rfPaneIn, #rfPaneGroup, #rfCarousel, .mm_rel, .mm_rel_container, .vrp_rs_acf, .vrp_ts_acf, span.relatedGroup, div.relatedGroup, a.suggestion-item, [aria-label="Suggested searches"], .rslist_head, .rslist, [class*="rslist"], .ins_exp.rsq, #rsq, .rsqi, .irsc, .carousel:has(a.suggestion-item), .carousel-controls:has(a.suggestion-item), .b_slideexp:has(a.suggestion-item)').forEach((el) => el.classList.add('nb-hide-rs'));
@@ -643,6 +704,7 @@ html.nb-mode-videos .mc_vtvc_meta {
         else el.classList.add('nb-hide-rs');
       });
     });
+    autoExpandShowMore();
     if (!root.classList.contains('nanami-bing-dark')) return;
     rewriteBrownVars();
     const list = document.querySelectorAll('#b_topw div, #b_topw span, #b_topw a, #b_topw button, #b_pole div, #b_pole a, #b_pole button, #b_content div, #b_content section, #b_content a, #b_content button');
@@ -831,6 +893,14 @@ html.nb-mode-videos .mc_vtvc_meta {
     document.body.insertBefore(bar, document.body.firstChild);
     root.classList.remove('nb-has-challenge');
     root.classList.add('nb-ready');
+    syncBarHeight();
+    if (!window.__nbBarResizeBound) {
+      window.__nbBarResizeBound = true;
+      window.addEventListener('resize', syncBarHeight);
+      if (window.ResizeObserver) {
+        try { new ResizeObserver(syncBarHeight).observe(bar); } catch {}
+      }
+    }
 
     const sbBtn = document.getElementById('nanami-bing-searchbar');
     if (sbBtn) {

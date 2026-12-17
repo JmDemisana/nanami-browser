@@ -421,6 +421,17 @@ body:has(> #OverlayIFrame[style*="display:block"]) #nanami-bing-bar {
 #b_topw:has(*)::after {
   display: none !important;
 }
+.nb-hide-expand,
+.b_acf_expansion_gradient_overlay,
+[data-compactexpansionid][data-expanded="true"] .b_acf_expansion_control,
+.b_acf_answer_expansion_control:has([aria-expanded="true"]),
+.dict-definition-expand-footer:has([aria-expanded="true"]) {
+  display: none !important;
+}
+div.cht_txt_obs, .cht_txt_obs {
+  max-height: none !important;
+  overflow: visible !important;
+}
 
 /* Never let sidebar or Related Searches stick/float during scroll */
 #b_context, #b_context > li, #b_context > li.b_ans, #b_content > aside {
@@ -1094,6 +1105,7 @@ inline std::wstring GetBetterBingJs() {
         else el.classList.add('nb-hide-rs');
       });
     });
+    if (typeof autoExpandShowMore === 'function') autoExpandShowMore();
   };
 
   const submitRealBingSearch = (rawQuery) => {
@@ -1157,6 +1169,44 @@ inline std::wstring GetBetterBingJs() {
 
 )JS";
     js += LR"JS(
+  /* Auto-expand AI Overview & inline "Show more" / "See more" blocks and hide Show more/less controls */
+  const autoExpandShowMore = () => {
+    const scope = document.querySelectorAll(
+      '#b_topw button, #b_topw [role="button"], #b_topw a,' +
+      '#b_pole button, #b_pole [role="button"], #b_pole a,' +
+      '#b_results button, #b_results [role="button"], #b_results a,' +
+      '#b_context button, #b_context [role="button"], #b_context a'
+    );
+    const hideCtl = (node) => {
+      const wrap = node.closest('.b_acf_answer_expansion_control, .b_acf_expansion_control, .dict-definition-expand-footer, acf-button-standard.commoncontrols-compact-expansion-button');
+      (wrap || node).classList.add('nb-hide-expand');
+    };
+    scope.forEach((el) => {
+      if (el.closest('#nanami-bing-bar, [aria-modal="true"], [role="dialog"], .b_pag, .b_ac_overlay, .acf-accordion-item, .nb-hide-expand, .nb-hide-rs')) return;
+      if (el.tagName !== 'BUTTON' && el.closest('button')) return;
+      if (el.tagName === 'A') {
+        const href = (el.getAttribute('href') || '').trim();
+        if (href && href !== '#' && !/^javascript:/i.test(href)) return;
+      }
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      const lbl = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      const isMore = /^(?:show|see|read|view)\s+more$/i.test(txt) || /^(?:show|see|read|view)\s+more$/i.test(lbl);
+      const isLess = /^(?:show|see|read|view)\s+less$/i.test(txt) || /^(?:show|see|read|view)\s+less$/i.test(lbl);
+      const isDedicated = el.matches('button.dict-definition-expand-btn, button.dict-definition-see-more, .b_acf_answer_expansion_control button.acf-button-standard__btn, .b_acf_expansion_control button.acf-button-standard__btn, [data-compactexpansionid] button.acf-button-standard__btn');
+      if (!isMore && !isLess && !isDedicated) return;
+      if ((isMore || isDedicated) && !isLess && el.getAttribute('aria-expanded') !== 'true') {
+        if (el.dataset.nbAutoExpanded !== '1') {
+          el.dataset.nbAutoExpanded = '1';
+          try { el.click(); } catch {}
+          setTimeout(() => hideCtl(el), 120);
+        } else {
+          hideCtl(el);
+        }
+      } else if (isLess || el.getAttribute('aria-expanded') === 'true') {
+        hideCtl(el);
+      }
+    });
+  };
   /* Rewrite ALL of Bing's dynamic warm-brown/mud-charcoal Fluent CSS variables across root & AI widgets */
   const rewriteBrownVars = () => {
     const root = document.documentElement;
