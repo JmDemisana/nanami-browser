@@ -832,6 +832,7 @@ private fun upsertSavedPassword(
 private const val ANDROID_AUTOFILL_INIT_JS = """
 (() => {
   if (window.__nanamiAutofill) return;
+  let enabled = true;
   let accounts = [];
   let lastFocused = null;
   let popupHost = null;
@@ -986,6 +987,7 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
   };
 
   const maybeCapture = () => {
+    if (!enabled) return;
     const all = collectInputs(document);
     for (const inp of all) {
       if (isPasswordInput(inp) && inp.value && inp.value.length >= 2) captured.pass = inp.value;
@@ -1011,7 +1013,7 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
   document.addEventListener('focusin', (e) => {
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
     if (el && el.tagName === 'INPUT') {
-      if (isEligibleTrigger(el)) { lastFocused = el; if (accounts.length > 0) renderPopup(el); }
+      if (isEligibleTrigger(el)) { lastFocused = el; if (enabled && accounts.length > 0) renderPopup(el); }
       else hidePopup();
     }
   }, true);
@@ -1019,7 +1021,7 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
   document.addEventListener('click', (e) => {
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
     if (el && el.tagName === 'INPUT' && isEligibleTrigger(el)) {
-      lastFocused = el; if (accounts.length > 0) renderPopup(el); return;
+      lastFocused = el; if (enabled && accounts.length > 0) renderPopup(el); return;
     }
     if (popupHost && el && !popupHost.contains(el)) hidePopup();
     const btn = el && el.closest ? el.closest('button, input[type="submit"], [role="button"]') : null;
@@ -1035,11 +1037,15 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
   window.addEventListener('scroll', hidePopup, true);
 
   window.__nanamiAutofill = {
+    setEnabled(flag) {
+      enabled = !!flag;
+      if (!enabled) hidePopup();
+    },
     setAccounts(list) {
       accounts = Array.isArray(list) ? list : [];
-      if (accounts.length > 0 && document.activeElement && isEligibleTrigger(document.activeElement)) {
+      if (enabled && accounts.length > 0 && document.activeElement && isEligibleTrigger(document.activeElement)) {
         lastFocused = document.activeElement; renderPopup(lastFocused);
-      } else if (!accounts.length) hidePopup();
+      } else if (!enabled || !accounts.length) hidePopup();
     },
     fill(u, p) {
       hidePopup();
@@ -1640,6 +1646,7 @@ fun NanamiBrowserScreen(
     var editingScript by remember { mutableStateOf<UserScriptItem?>(null) }
 
     var savedPasswords by remember { mutableStateOf(loadPasswordsFromPrefs(context)) }
+    var useOsAutofill by remember { mutableStateOf(prefs.getBoolean("autofill_use_os", false)) }
     var passwordsRevealed by remember { mutableStateOf(false) }
     var passwordSearch by remember { mutableStateOf("") }
     var passwordSyncMode by remember { mutableStateOf(false) }
@@ -1692,8 +1699,16 @@ fun NanamiBrowserScreen(
 
     fun pushAutofillForPage(wv: WebView?, url: String?, creds: List<SavedPasswordItem> = savedPasswords) {
         pageAutofillCreds.clear()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && wv != null) {
+            wv.importantForAutofill = if (useOsAutofill) View.IMPORTANT_FOR_AUTOFILL_YES else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
         if (wv == null || url.isNullOrBlank() || isStartPage || isShowingErrorPage) return
         if (!(url.startsWith("http://") || url.startsWith("https://"))) return
+        if (useOsAutofill) {
+            wv.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
+            wv.evaluateJavascript("if (window.__nanamiAutofill) { window.__nanamiAutofill.setEnabled(false); window.__nanamiAutofill.setAccounts([]); }", null)
+            return
+        }
         val matched = creds.filter { credentialMatchesPageUrl(it, url) }
         pageAutofillCreds.addAll(matched)
         val arrJson = buildString {
@@ -1708,7 +1723,7 @@ fun NanamiBrowserScreen(
             append(']')
         }
         wv.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
-        wv.evaluateJavascript("if (window.__nanamiAutofill) window.__nanamiAutofill.setAccounts($arrJson);", null)
+        wv.evaluateJavascript("if (window.__nanamiAutofill) { window.__nanamiAutofill.setEnabled(true); window.__nanamiAutofill.setAccounts($arrJson); }", null)
     }
 
     val csvImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -2046,6 +2061,9 @@ fun NanamiBrowserScreen(
                         )
                         val wv = BackgroundPlayWebView(ctx).apply {
                             setBackgroundColor(android.graphics.Color.BLACK)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                importantForAutofill = if (useOsAutofill) View.IMPORTANT_FOR_AUTOFILL_YES else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                            }
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
@@ -2083,6 +2101,7 @@ fun NanamiBrowserScreen(
 
                                     @JavascriptInterface
                                     fun captureLogin(url: String?, title: String?, username: String?, password: String?) {
+                                        if (useOsAutofill) return
                                         val u = url.orEmpty().trim()
                                         val p = password.orEmpty()
                                         if (u.isBlank() || p.length < 2) return
@@ -2468,6 +2487,10 @@ fun NanamiBrowserScreen(
                     },
                     update = { container ->
                         container.enabledDetection = !isTablet
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            (container.getChildAt(0) as? WebView)?.importantForAutofill =
+                                if (useOsAutofill) View.IMPORTANT_FOR_AUTOFILL_YES else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                        }
                     }
                 )
                 val smoothProgress by animateFloatAsState(
@@ -3231,6 +3254,29 @@ fun NanamiBrowserScreen(
                                 Text("${savedPasswords.size} saved login(s)", color = TextMuted, fontSize = 11.sp)
                             }
                             OneUiSwitch(checked = passwordsRevealed, onCheckedChange = toggleReveal)
+                        }
+
+                        // Mutually exclusive Autofill provider choice (one off when the other is on)
+                        val selectAutofillMode: (Boolean) -> Unit = { useOs ->
+                            if (useOsAutofill != useOs) {
+                                useOsAutofill = useOs
+                                prefs.edit().putBoolean("autofill_use_os", useOs).apply()
+                                pushAutofillForPage(webViewRef, currentUrl, savedPasswords)
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AutofillModeOptionRow(
+                                selected = !useOsAutofill,
+                                title = "In-app Password Autofill",
+                                subtitle = null,
+                                onClick = { selectAutofillMode(false) }
+                            )
+                            AutofillModeOptionRow(
+                                selected = useOsAutofill,
+                                title = "OS & External Password Autofill",
+                                subtitle = "For accounts with passkeys",
+                                onClick = { selectAutofillMode(true) }
+                            )
                         }
 
                         if (passwordsRevealed) {
@@ -5175,6 +5221,61 @@ private fun AndroidDownloadCard(
                         Text("Delete file", color = Color(0xFFFF6B6B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutofillModeOptionRow(
+    selected: Boolean,
+    title: String,
+    subtitle: String?,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) MasterOnBg else CardBg)
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(RoundedCornerShape(50))
+                .border(2.dp, if (selected) OneUiBlue else Color(0xFF4A4E5C), RoundedCornerShape(50)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(OneUiBlue)
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (selected) OneUiBlue else TextPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = TextMuted,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

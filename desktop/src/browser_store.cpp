@@ -951,6 +951,14 @@ void SaveSidebarOnRight(bool onRight) {
     WritePrivateProfileStringW(L"Browser", L"SidebarRight", onRight ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool LoadOsAutofillEnabled() {
+    return GetPrivateProfileIntW(L"Browser", L"AutofillModeOs", 0, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveOsAutofillEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Browser", L"AutofillModeOs", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
 namespace {
 
 std::wstring SearchEnginesFilePath() {

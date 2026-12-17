@@ -395,6 +395,7 @@ public:
         m_youtubeAdblockEnabled = LoadYouTubeAdblockEnabled();
         m_translateTargetLang = LoadTranslateTargetLang();
         m_sidebarOnRight = LoadSidebarOnRight();
+        m_useOsAutofill = LoadOsAutofillEnabled();
         LoadPausedDomainsIntoCore(m_core);
         ApplyActiveSearchEngine();
 
@@ -582,6 +583,12 @@ public:
             [this]() { PromptImportPasswordsCsv(); },
             [this]() { PromptExportPasswordsCsv(); },
             [this]() { PushAutofillAccountsForCurrentPage(); },
+            [this](bool useOsAutofill) {
+                m_useOsAutofill = useOsAutofill;
+                SaveOsAutofillEnabled(useOsAutofill);
+                ApplyAutofillSettingsToWebView();
+                PushAutofillAccountsForCurrentPage();
+            },
             [this]() { FocusWebView(); }
         );
         m_passwords->Create(m_hInstance, m_hwnd);
@@ -792,10 +799,30 @@ private:
         CloseClipboard();
     }
 
+    void ApplyAutofillSettingsToWebView() {
+        if (!m_webview) return;
+        ICoreWebView2Settings* settings = nullptr;
+        if (SUCCEEDED(m_webview->get_Settings(&settings)) && settings) {
+            ICoreWebView2Settings4* settings4 = nullptr;
+            if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings4))) && settings4) {
+                BOOL osOn = m_useOsAutofill ? TRUE : FALSE;
+                settings4->put_IsGeneralAutofillEnabled(osOn);
+                settings4->put_IsPasswordAutosaveEnabled(osOn);
+                settings4->Release();
+            }
+            settings->Release();
+        }
+    }
+
     void PushAutofillAccountsForCurrentPage() {
         m_pageAutofillCreds.clear();
         if (!m_webview || m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return;
         if (m_currentUrl.rfind(L"http://", 0) != 0 && m_currentUrl.rfind(L"https://", 0) != 0) return;
+
+        if (m_useOsAutofill) {
+            m_webview->ExecuteScript(L"if (window.__nanamiAutofill) { window.__nanamiAutofill.setEnabled(false); window.__nanamiAutofill.setAccounts([]); }", nullptr);
+            return;
+        }
 
         auto allCreds = LoadSavedCredentials();
         for (const auto& c : allCreds) {
@@ -804,7 +831,7 @@ private:
             }
         }
 
-        std::wstring js = L"if (window.__nanamiAutofill) window.__nanamiAutofill.setAccounts([";
+        std::wstring js = L"if (window.__nanamiAutofill) { window.__nanamiAutofill.setEnabled(true); window.__nanamiAutofill.setAccounts([";
         for (size_t i = 0; i < m_pageAutofillCreds.size(); ++i) {
             if (i > 0) js += L",";
             const auto& c = m_pageAutofillCreds[i];
@@ -813,7 +840,7 @@ private:
                   L",site:'" + EscapeJsString(site) +
                   L"',user:'" + EscapeJsString(c.username) + L"'}";
         }
-        js += L"]);";
+        js += L"]); }";
         m_webview->ExecuteScript(js.c_str(), nullptr);
     }
 
@@ -852,6 +879,7 @@ private:
     }
 
     void HandleCapturedLoginPrompt(const std::wstring& payload) {
+        if (m_useOsAutofill) return;
         size_t t1 = payload.find(L'\t');
         if (t1 == std::wstring::npos) return;
         size_t t2 = payload.find(L'\t', t1 + 1);
@@ -1662,8 +1690,9 @@ private:
             settings->put_AreDefaultScriptDialogsEnabled(FALSE);
             ICoreWebView2Settings4* settings4 = nullptr;
             if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings4))) && settings4) {
-                // Disable Edge's slow built-in password prompt so Nanami's instant inline autofill handles logins
-                settings4->put_IsPasswordAutosaveEnabled(FALSE);
+                BOOL osOn = m_useOsAutofill ? TRUE : FALSE;
+                settings4->put_IsGeneralAutofillEnabled(osOn);
+                settings4->put_IsPasswordAutosaveEnabled(osOn);
                 settings4->Release();
             }
             settings->Release();
@@ -3317,7 +3346,7 @@ html:not(.nanami-has-kg) #rhs {
                 HideAllOverlays();
                 if (!toggleOff && m_passwords) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
-                    m_passwords->Show(RailWidth(), host, LoadSavedCredentials());
+                    m_passwords->Show(RailWidth(), host, LoadSavedCredentials(), m_useOsAutofill);
                 }
                 break;
             }
@@ -3930,6 +3959,7 @@ html:not(.nanami-has-kg) #rhs {
     bool m_isTranslated = false;
     bool m_youtubeAdblockEnabled = true;
     bool m_sidebarOnRight = false;
+    bool m_useOsAutofill = false;
     std::wstring m_translateTargetLang = L"en";
     bool m_isShowingErrorPage = false;
     bool m_isStartPage = true;

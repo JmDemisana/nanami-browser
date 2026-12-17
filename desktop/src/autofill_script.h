@@ -7,6 +7,7 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
 (() => {
   if (window.__nanamiAutofill) return;
 
+  let enabled = true;
   let accounts = [];
   let lastFocused = null;
   let popupHost = null;
@@ -230,6 +231,7 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
   };
 
   const maybeSendCaptured = () => {
+    if (!enabled) return;
     const all = collectInputs(document);
     for (const inp of all) {
       if (isPasswordInput(inp) && inp.value && inp.value.length >= 2) {
@@ -260,7 +262,7 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
       if (isEligibleTrigger(el)) {
         lastFocused = el;
         activeIdx = 0;
-        if (accounts.length > 0) renderPopup(el);
+        if (enabled && accounts.length > 0) renderPopup(el);
       } else {
         hidePopup();
       }
@@ -271,7 +273,7 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
     if (el && el.tagName === 'INPUT' && isEligibleTrigger(el)) {
       lastFocused = el;
-      if (accounts.length > 0) renderPopup(el);
+      if (enabled && accounts.length > 0) renderPopup(el);
       return;
     }
     if (popupHost && el && !popupHost.contains(el)) {
@@ -329,12 +331,16 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
   window.addEventListener('resize', hidePopup, true);
 
   window.__nanamiAutofill = {
+    setEnabled(flag) {
+      enabled = !!flag;
+      if (!enabled) hidePopup();
+    },
     setAccounts(list) {
       accounts = Array.isArray(list) ? list : [];
-      if (accounts.length > 0 && document.activeElement && isEligibleTrigger(document.activeElement)) {
+      if (enabled && accounts.length > 0 && document.activeElement && isEligibleTrigger(document.activeElement)) {
         lastFocused = document.activeElement;
         renderPopup(lastFocused);
-      } else if (!accounts.length) {
+      } else if (!enabled || !accounts.length) {
         hidePopup();
       }
     },

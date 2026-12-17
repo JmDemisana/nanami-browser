@@ -110,11 +110,11 @@ html, body {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Park Bing's legacy & sticky headers off-flow once BetterBing bar is mounted */
-html.nb-ready #b_header,
-html.nb-ready body.b_pinhead #b_header,
-html.nb-ready #b_header.sbi-header-pinned,
-html.nb-ready header:not(#nanami-bing-bar) {
+/* Park Bing's legacy & sticky headers off-flow ONLY on real result pages (never hide verification challenges!) */
+html.nb-ready:not(.nb-has-challenge) #b_header:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
+html.nb-ready:not(.nb-has-challenge) body.b_pinhead #b_header:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
+html.nb-ready:not(.nb-has-challenge) #b_header.sbi-header-pinned:not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)),
+html.nb-ready:not(.nb-has-challenge) header:not(#nanami-bing-bar):not(:has(.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget)) {
   position: fixed !important;
   top: -9999px !important;
   left: -9999px !important;
@@ -829,9 +829,34 @@ inline std::wstring GetBetterBingJs() {
     root.classList.toggle('nanami-bing-dark', !!isDark);
   };
 
+  const hasSearchBody = () => !!(
+    document.getElementById('b_content') ||
+    document.getElementById('vm_c') ||
+    document.getElementById('mmComponent_images_2') ||
+    document.querySelector('#b_results, .dgControl')
+  );
+
+  const isChallengePage = () => !!(
+    document.querySelector('.captcha, .cf-turnstile, .cf-turnstile-wrapper, #turnstile-widget, iframe[src*="challenges.cloudflare.com"], iframe[src*="/turing/"]') ||
+    (!hasSearchBody() && /please solve the challenge|one last step|complete the verification/i.test((document.body && document.body.innerText) || ''))
+  );
+
+  const teardownForChallenge = () => {
+    const root = document.documentElement;
+    if (root) {
+      root.classList.add('nb-has-challenge');
+      root.classList.remove('nb-ready');
+    }
+    try { document.getElementById('nanami-bing-bar')?.remove(); } catch {}
+    try { document.getElementById('nanami-better-bing-style')?.remove(); } catch {}
+    try { document.getElementById('nanami-bing-veil')?.remove(); } catch {}
+    window.__nanamiVeilDone = true;
+  };
+
   const ensureStyleAndVeil = () => {
     const root = document.documentElement;
     if (!root) return false;
+    if (isChallengePage()) { teardownForChallenge(); return true; }
     syncTheme();
     if (!document.getElementById('nanami-better-bing-style')) {
       const st = document.createElement('style');
@@ -1194,6 +1219,8 @@ inline std::wstring GetBetterBingJs() {
 
   const mountHeader = () => {
     if (!document.body) return;
+    if (isChallengePage()) { teardownForChallenge(); return; }
+    if (!hasSearchBody()) return;
     if (document.getElementById('nanami-bing-bar')) {
       syncRewardsAndAccount();
       syncTabs();
@@ -1274,13 +1301,18 @@ inline std::wstring GetBetterBingJs() {
   };
 
   const applyAll = () => {
+    if (isChallengePage()) { teardownForChallenge(); return; }
     ensureStyleAndVeil();
     mountHeader();
+    if (!hasSearchBody()) {
+      if (document.readyState === 'complete') teardownForChallenge();
+      return;
+    }
     syncKg();
     syncRewardsAndAccount();
     syncTabs();
     scrubHaze();
-    if (document.getElementById('nanami-bing-bar') && (document.getElementById('b_content') || document.getElementById('vm_c') || document.querySelector('main'))) {
+    if (document.getElementById('nanami-bing-bar')) {
       requestAnimationFrame(hideVeil);
     }
   };
@@ -1294,7 +1326,17 @@ inline std::wstring GetBetterBingJs() {
       let t = 0;
       new MutationObserver(() => {
         if (t) return;
-        t = setTimeout(() => { t = 0; syncTheme(); syncKg(); syncRewardsAndAccount(); syncTabs(); scrubHaze(); }, 250);
+        t = setTimeout(() => {
+          t = 0;
+          if (isChallengePage()) { teardownForChallenge(); return; }
+          if (!hasSearchBody()) return;
+          mountHeader();
+          syncTheme();
+          syncKg();
+          syncRewardsAndAccount();
+          syncTabs();
+          scrubHaze();
+        }, 250);
       }).observe(document.body, { childList: true, subtree: true });
     }
   };

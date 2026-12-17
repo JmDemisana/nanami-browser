@@ -15,6 +15,7 @@ public:
     using ImportCsvCallback = std::function<void()>;
     using ExportCsvCallback = std::function<void()>;
     using VaultChangedCallback = std::function<void()>;
+    using AutofillModeCallback = std::function<void(bool useOsAutofill)>;
     using DismissCallback = std::function<void()>;
 
     PasswordPanel(
@@ -23,13 +24,14 @@ public:
         ImportCsvCallback onImportCsv,
         ExportCsvCallback onExportCsv,
         VaultChangedCallback onVaultChanged,
+        AutofillModeCallback onAutofillModeChanged,
         DismissCallback onDismiss
     );
     ~PasswordPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
-    void Show(int railWidthPx, const std::wstring& currentHost, const std::vector<SavedCredential>& creds);
+    void Show(int railWidthPx, const std::wstring& currentHost, const std::vector<SavedCredential>& creds, bool useOsAutofill);
     void Refresh(const std::wstring& currentHost, const std::vector<SavedCredential>& creds);
     void Hide();
     bool IsVisible() const;
@@ -60,6 +62,7 @@ private:
     ImportCsvCallback m_onImportCsv;
     ExportCsvCallback m_onExportCsv;
     VaultChangedCallback m_onVaultChanged;
+    AutofillModeCallback m_onAutofillModeChanged;
     DismissCallback m_onDismiss;
 
     HWND m_owner = nullptr;
@@ -80,6 +83,7 @@ private:
     int m_hoveredSpecial = 0; // 1=close, 2=importCsv, 3=revealToggle, 4=syncBtn, 5=backBtn, 6=shareBtn, 7=pullBtn
     int m_scrollOffset = 0;
     bool m_revealed = false;
+    bool m_useOsAutofill = false;
     std::wstring m_authError;
 
     // Sync from other devices state
@@ -122,6 +126,8 @@ private:
     RECT m_closeRect{};
     RECT m_backRect{};
     RECT m_revealRect{};
+    RECT m_afInAppRect{};
+    RECT m_afOsRect{};
     RECT m_searchRect{};
     RECT m_syncBtnRect{};
     RECT m_importRect{};

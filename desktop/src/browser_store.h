@@ -49,6 +49,8 @@ bool LoadAgentBridgeEnabled();
 void SaveAgentBridgeEnabled(bool enabled);
 bool LoadSidebarOnRight();
 void SaveSidebarOnRight(bool onRight);
+bool LoadOsAutofillEnabled();
+void SaveOsAutofillEnabled(bool enabled);
 bool InstallAntigravitySkillForUser();
 
 // Configurable Search Engines (only Bing and Google as built-in defaults, plus custom user engines)
