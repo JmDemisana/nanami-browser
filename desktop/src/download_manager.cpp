@@ -242,9 +242,39 @@ DownloadManager::DownloadManager(NotifyCallback onChanged)
 
 DownloadManager::~DownloadManager() {
     m_shuttingDown = true;
-    std::lock_guard<std::mutex> lk(m_mutex);
-    for (auto& t : m_tasks) {
+    std::vector<std::shared_ptr<DownloadTask>> copy;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        copy = m_tasks;
+    }
+    for (auto& t : copy) {
         t->cancelRequested = true;
+        TerminateTaskChildTree(t);
+    }
+    for (int i = 0; i < 40 && m_activeThreads.load() > 0; ++i) {
+        Sleep(25);
+    }
+}
+
+void DownloadManager::TerminateTaskChildTree(const std::shared_ptr<DownloadTask>& task) {
+    if (!task) return;
+    HANDLE jobToClose = nullptr;
+    {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        jobToClose = task->hJob;
+        task->hJob = nullptr;
+    }
+    if (jobToClose) {
+        TerminateJobObject(jobToClose, 1);
+        CloseHandle(jobToClose);
+    }
+    DWORD pid = task->childPid.load();
+    if (pid != 0) {
+        HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+        if (hp) {
+            TerminateProcess(hp, 1);
+            CloseHandle(hp);
+        }
     }
 }
 
@@ -387,7 +417,12 @@ int DownloadManager::StartYouTubeDownload(
 }
 
 void DownloadManager::LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume) {
+    ++m_activeThreads;
     std::thread([this, task, isResume]() {
+        struct ActiveGuard {
+            std::atomic<int>& cnt;
+            ~ActiveGuard() { --cnt; }
+        } guard{ m_activeThreads };
         if (!task->ytFormat.empty()) {
             RunYouTubeTask(task);
         } else {
@@ -636,7 +671,7 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     std::wstring dlDir = GetDownloadsFolder();
     std::wstring outTemplate = dlDir + L"\\%(title).120B.%(ext)s";
 
-    std::wstring cmd = L"\"" + ytDlpPath + L"\" --no-playlist --newline --windows-filenames --encoding utf-8 ";
+    std::wstring cmd = L"\"" + ytDlpPath + L"\" --no-playlist --match-filter \"!is_live\" --newline --windows-filenames --encoding utf-8 ";
     if (!ffmpegPath.empty()) {
         size_t sl = ffmpegPath.find_last_of(L"\\/");
         std::wstring ffDir = (sl != std::wstring::npos) ? ffmpegPath.substr(0, sl) : toolsDir;
@@ -679,6 +714,13 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     }
     SetHandleInformation(hReadPipe, HANDLE_FLAG_INHERIT, 0);
 
+    HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+    if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -691,7 +733,8 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
     cmdBuf.push_back(L'\0');
 
-    if (!CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
+        if (hJob) CloseHandle(hJob);
         CloseHandle(hWritePipe);
         CloseHandle(hReadPipe);
         {
@@ -705,12 +748,23 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     }
     CloseHandle(hWritePipe);
     task->childPid = pi.dwProcessId;
+    if (hJob) {
+        if (!AssignProcessToJobObject(hJob, pi.hProcess)) {
+            CloseHandle(hJob);
+            hJob = nullptr;
+        } else {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            task->hJob = hJob;
+        }
+    }
+    ResumeThread(pi.hThread);
 
     std::string lineBuf;
     char readBuf[1024]{};
     DWORD bytesRead = 0;
     std::wstring lastErrLine;
     std::wstring finalFilePath;
+    bool liveRejected = false;
 
     auto processLine = [&](const std::string& rawLine) {
         std::string line = rawLine;
@@ -748,6 +802,9 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
                 task->savePath = fp;
                 if (!base.empty()) task->filename = base;
             }
+        } else if (line.find("does not pass filter") != std::string::npos && line.find("is_live") != std::string::npos) {
+            liveRejected = true;
+            lastErrLine = L"Cannot download an ongoing livestream";
         } else if (line.find("[ExtractAudio]") != std::string::npos || line.find("[Merger]") != std::string::npos || line.find("[Fixup") != std::string::npos) {
             task->status = static_cast<int>(DownloadStatus::Downloading);
             setDetail(task->ytFormat == L"mp3" ? L"Converting to MP3..." : L"Finalizing file...");
@@ -760,22 +817,32 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
 
     while (ReadFile(hReadPipe, readBuf, sizeof(readBuf), &bytesRead, nullptr) && bytesRead > 0) {
         if (task->cancelRequested.load() || m_shuttingDown.load()) {
-            TerminateProcess(pi.hProcess, 1);
+            TerminateTaskChildTree(task);
             break;
         }
         lineBuf.append(readBuf, bytesRead);
         size_t nl = 0;
-        while ((nl = lineBuf.find('\n')) != std::string::npos) {
+        while ((nl = lineBuf.find_first_of("\r\n")) != std::string::npos) {
             processLine(lineBuf.substr(0, nl));
             lineBuf.erase(0, nl + 1);
+        }
+        if (lineBuf.size() > 8192) {
+            lineBuf.erase(0, lineBuf.size() - 2048);
         }
     }
     if (!lineBuf.empty()) processLine(lineBuf);
 
-    WaitForSingleObject(pi.hProcess, 5000);
+    WaitForSingleObject(pi.hProcess, 4000);
     DWORD exitCode = 1;
     GetExitCodeProcess(pi.hProcess, &exitCode);
     task->childPid = 0;
+    HANDLE staleJob = nullptr;
+    {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        staleJob = task->hJob;
+        task->hJob = nullptr;
+    }
+    if (staleJob) CloseHandle(staleJob);
     CloseHandle(hReadPipe);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
@@ -785,7 +852,7 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
 
     if (task->cancelRequested.load() || m_shuttingDown.load()) {
         task->status = static_cast<int>(DownloadStatus::Canceled);
-    } else if (exitCode == 0 && !finalFilePath.empty() && GetFileAttributesW(finalFilePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    } else if (!liveRejected && exitCode == 0 && !finalFilePath.empty() && GetFileAttributesW(finalFilePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
         WIN32_FILE_ATTRIBUTE_DATA fad{};
         if (GetFileAttributesExW(finalFilePath.c_str(), GetFileExInfoStandard, &fad)) {
             int64_t fsz = (static_cast<int64_t>(fad.nFileSizeHigh) << 32) | static_cast<int64_t>(fad.nFileSizeLow);
@@ -1074,12 +1141,24 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume)
 }
 
 void DownloadManager::PauseDownload(int id) {
-    std::lock_guard<std::mutex> lk(m_mutex);
-    for (auto& t : m_tasks) {
-        if (t->id == id) {
-            t->pauseRequested = true;
-            break;
+    std::shared_ptr<DownloadTask> toKill;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id) {
+                if (!t->ytFormat.empty()) {
+                    t->cancelRequested = true;
+                    toKill = t;
+                } else {
+                    t->pauseRequested = true;
+                }
+                break;
+            }
         }
+    }
+    if (toKill) {
+        TerminateTaskChildTree(toKill);
+        NotifyChanged();
     }
 }
 
@@ -1109,26 +1188,23 @@ void DownloadManager::ResumeDownload(int id) {
 }
 
 void DownloadManager::CancelDownload(int id) {
-    std::lock_guard<std::mutex> lk(m_mutex);
-    for (auto& t : m_tasks) {
-        if (t->id == id) {
-            t->cancelRequested = true;
-            DWORD pid = t->childPid.load();
-            if (pid != 0) {
-                HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-                if (hp) {
-                    TerminateProcess(hp, 1);
-                    CloseHandle(hp);
+    std::shared_ptr<DownloadTask> toKill;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id) {
+                t->cancelRequested = true;
+                toKill = t;
+                if (static_cast<DownloadStatus>(t->status.load()) == DownloadStatus::Paused) {
+                    t->status = static_cast<int>(DownloadStatus::Canceled);
+                    DeleteFileW(t->savePath.c_str());
+                    SaveHistoryLocked();
                 }
+                break;
             }
-            if (static_cast<DownloadStatus>(t->status.load()) == DownloadStatus::Paused) {
-                t->status = static_cast<int>(DownloadStatus::Canceled);
-                DeleteFileW(t->savePath.c_str());
-                SaveHistoryLocked();
-            }
-            break;
         }
     }
+    if (toKill) TerminateTaskChildTree(toKill);
     NotifyChanged();
 }
 
@@ -1151,27 +1227,32 @@ void DownloadManager::RetryDownload(int id) {
 }
 
 void DownloadManager::RemoveDownload(int id) {
+    std::shared_ptr<DownloadTask> toKill;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         for (auto it = m_tasks.begin(); it != m_tasks.end(); ++it) {
             if ((*it)->id == id) {
                 (*it)->cancelRequested = true;
+                toKill = *it;
                 m_tasks.erase(it);
                 break;
             }
         }
         SaveHistoryLocked();
     }
+    if (toKill) TerminateTaskChildTree(toKill);
     NotifyChanged();
 }
 
 void DownloadManager::DeleteFileAndRemove(int id, bool permanent) {
     std::wstring pathToDelete;
+    std::shared_ptr<DownloadTask> toKill;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         for (auto it = m_tasks.begin(); it != m_tasks.end(); ++it) {
             if ((*it)->id == id) {
                 (*it)->cancelRequested = true;
+                toKill = *it;
                 pathToDelete = (*it)->savePath;
                 m_tasks.erase(it);
                 break;
@@ -1179,6 +1260,7 @@ void DownloadManager::DeleteFileAndRemove(int id, bool permanent) {
         }
         SaveHistoryLocked();
     }
+    if (toKill) TerminateTaskChildTree(toKill);
     if (!pathToDelete.empty() && GetFileAttributesW(pathToDelete.c_str()) != INVALID_FILE_ATTRIBUTES) {
         if (permanent) {
             DeleteFileW(pathToDelete.c_str());

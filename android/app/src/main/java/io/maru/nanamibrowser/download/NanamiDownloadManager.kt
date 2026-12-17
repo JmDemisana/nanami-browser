@@ -364,8 +364,10 @@ object NanamiDownloadManager {
                 task.statusDetail = "Fetching YouTube stream..."
                 publishSnapshots()
 
+                var liveRejected = false
                 val req = YoutubeDLRequest(task.url).apply {
                     addOption("--no-playlist")
+                    addOption("--match-filter", "!is_live")
                     addOption("-o", "${workDir.absolutePath}/%(title).100B.%(ext)s")
                     when (task.ytFormat) {
                         "mp4" -> {
@@ -388,6 +390,10 @@ object NanamiDownloadManager {
 
                 YoutubeDL.getInstance().execute(req, pid) { progress, _, line ->
                     if (task.cancelRequested.get()) return@execute
+                    if (line.contains("does not pass filter") && line.contains("is_live")) {
+                        liveRejected = true
+                        return@execute
+                    }
                     task.status = AndroidDownloadStatus.Downloading
                     if (progress >= 0f) {
                         val clamped = progress.coerceIn(0f, 100f)
@@ -412,7 +418,11 @@ object NanamiDownloadManager {
                     ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
                     ?.maxByOrNull { it.length() }
 
-                if (outCandidate == null || !outCandidate.exists() || outCandidate.length() <= 0L) {
+                if (liveRejected) {
+                    task.errorMessage = "Cannot download an ongoing livestream"
+                    task.statusDetail = ""
+                    task.status = AndroidDownloadStatus.Failed
+                } else if (outCandidate == null || !outCandidate.exists() || outCandidate.length() <= 0L) {
                     task.errorMessage = "No media file produced by yt-dlp"
                     task.statusDetail = ""
                     task.status = AndroidDownloadStatus.Failed

@@ -1649,7 +1649,7 @@ bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {
         if (!ps) return false;
         std::string script =
             "Start-Sleep -Milliseconds 600\n"
-            "Get-Process -Name NanamiBrowser -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+            "Get-Process -Name NanamiBrowser,yt-dlp,ffmpeg -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\n"
             "Start-Sleep -Milliseconds 300\n"
             "$extract = '" + WideToUtf8(stageDir) + "\\extracted'\n"
             "Expand-Archive -Path '" + WideToUtf8(zipPath) + "' -DestinationPath $extract -Force\n"

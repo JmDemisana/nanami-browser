@@ -99,6 +99,14 @@ private:
         std::atomic<int64_t> downloadedBytes{ 0 };
         std::atomic<double> speedBytesPerSec{ 0.0 };
         std::atomic<DWORD> childPid{ 0 };
+        HANDLE hJob = nullptr;
+
+        ~DownloadTask() {
+            if (hJob) {
+                CloseHandle(hJob);
+                hJob = nullptr;
+            }
+        }
 
         std::mutex metaMutex;
         std::wstring statusDetail;
@@ -108,6 +116,7 @@ private:
 
     void LoadHistory();
     void SaveHistoryLocked() const;
+    void TerminateTaskChildTree(const std::shared_ptr<DownloadTask>& task);
     void LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume);
     void RunTask(std::shared_ptr<DownloadTask> task, bool isResume);
     void RunYouTubeTask(std::shared_ptr<DownloadTask> task);
@@ -118,4 +127,5 @@ private:
     std::vector<std::shared_ptr<DownloadTask>> m_tasks;
     int m_nextId = 1;
     std::atomic<bool> m_shuttingDown{ false };
+    std::atomic<int> m_activeThreads{ 0 };
 };
