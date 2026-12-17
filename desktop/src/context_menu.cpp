@@ -132,7 +132,9 @@ void ContextMenuPopup::Show(POINT screenPt, const std::vector<ContextMenuItem>& 
         if (y + h > mi.rcWork.bottom) y = (std::max)(static_cast<int>(mi.rcWork.top), y - h);
     }
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+    SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+    AnimateWindow(m_hwnd, 85, AW_BLEND);
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -141,7 +143,8 @@ void ContextMenuPopup::Show(POINT screenPt, const std::vector<ContextMenuItem>& 
 void ContextMenuPopup::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
-    ShowWindow(m_hwnd, SW_HIDE);
+    AnimateWindow(m_hwnd, 65, AW_HIDE | AW_BLEND);
+    if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     m_isHiding = false;
 }
 
@@ -271,6 +274,10 @@ LRESULT ContextMenuPopup::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
         case WM_ERASEBKGND:
             return 1;
+
+        case WM_PRINTCLIENT:
+            Paint(reinterpret_cast<HDC>(wParam));
+            return 0;
 
         case WM_PAINT: {
             PAINTSTRUCT ps{};

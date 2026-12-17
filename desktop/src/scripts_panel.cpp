@@ -555,7 +555,7 @@ void ScriptsPanel::Paint(HDC screenDc) {
         // Samsung One UI toggle slider
         int swX = row.rowRect.right - Scale(10) - swW;
         int swY = row.rowRect.top + ((row.rowRect.bottom - row.rowRect.top) - swH) / 2;
-        DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, s.enabled, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
+        DrawOneUiToggleAnimated(m_hwnd, hdc, static_cast<uint64_t>(std::hash<std::wstring>{}(s.id)), { swX, swY, swX + swW, swY + swH }, s.enabled, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
     }
 
     if (m_scripts.empty()) {

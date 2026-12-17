@@ -169,7 +169,7 @@ void ShieldPanel::ComputeLayout() {
 }
 
 void ShieldPanel::DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const {
-    DrawOneUiToggle(hdc, trackRc, isOn, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
+    DrawOneUiToggleAnimated(m_hwnd, hdc, static_cast<uint64_t>(trackRc.top), trackRc, isOn, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
 }
 
 void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, int blockedOnPage, int totalRules, bool updating) {

@@ -101,6 +101,7 @@ std::wstring FindBestDomainAutocomplete(const std::wstring& typed);
 std::vector<SavedCredential> LoadSavedCredentials();
 bool SaveAllCredentials(const std::vector<SavedCredential>& creds);
 int ImportCredentialsFromCsv(const std::wstring& csvPath);
+int ExportCredentialsToCsv(const std::wstring& csvPath);
 std::wstring SerializeCredentialsToTsv(const std::vector<SavedCredential>& creds);
 int MergeMissingCredentialsFromTsv(const std::wstring& tsv, int* outSkipped = nullptr);
 // Returns true if saved or updated; false if identical entry already existed

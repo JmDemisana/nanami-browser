@@ -96,7 +96,8 @@ public:
 
         SetWindowPos(m_hwnd, HWND_TOP, pt.x, pt.y, popW, popH, SWP_NOACTIVATE);
         ComputeLayout();
-        ShowWindow(m_hwnd, SW_SHOW);
+        AnimateWindow(m_hwnd, 95, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+        if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
         SetForegroundWindow(m_hwnd);
         SetFocus(m_hwnd);
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -105,7 +106,8 @@ public:
     void Hide() {
         if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
         m_isHiding = true;
-        ShowWindow(m_hwnd, SW_HIDE);
+        AnimateWindow(m_hwnd, 75, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
+        if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
         if (m_onDismiss) m_onDismiss();
         m_isHiding = false;
     }
@@ -308,6 +310,10 @@ private:
 
             case WM_ERASEBKGND:
                 return 1;
+
+            case WM_PRINTCLIENT:
+                Paint(reinterpret_cast<HDC>(wParam));
+                return 0;
 
             case WM_PAINT: {
                 PAINTSTRUCT ps{};

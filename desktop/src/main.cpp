@@ -53,6 +53,7 @@ constexpr UINT WM_APP_UPDATE_READY = WM_APP + 6;
 constexpr UINT WM_APP_HIRES_ICON = WM_APP + 7;
 constexpr UINT WM_APP_DOWNLOADS_CHANGED = WM_APP + 8;
 constexpr UINT_PTR kNavLongPressTimerId = 4101;
+constexpr UINT_PTR kLoadingAnimTimerId = 4102;
 
 struct TranslateBatchResult {
     int batchId = 0;
@@ -579,6 +580,7 @@ public:
                 HandleCredentialAction(cred, copyOnly);
             },
             [this]() { PromptImportPasswordsCsv(); },
+            [this]() { PromptExportPasswordsCsv(); },
             [this]() { PushAutofillAccountsForCurrentPage(); },
             [this]() { FocusWebView(); }
         );
@@ -1044,7 +1046,7 @@ private:
         ofn.lpstrFile = fileBuf;
         ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-        ofn.lpstrTitle = L"Import Passwords CSV (Samsung Internet / Chrome / Edge)";
+        ofn.lpstrTitle = L"Import from other browsers (CSV)";
 
         if (GetOpenFileNameW(&ofn)) {
             int imported = ImportCredentialsFromCsv(fileBuf);
@@ -1054,6 +1056,35 @@ private:
                     RailWidth(),
                     L"Passwords imported",
                     L"Saved " + std::to_wstring(imported) + L" login(s).",
+                    L"OK",
+                    L"",
+                    [this](bool) { FocusWebView(); }
+                );
+            }
+        }
+    }
+
+    void PromptExportPasswordsCsv() {
+        wchar_t fileBuf[MAX_PATH] = L"nanami-passwords.csv";
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = m_hwnd;
+        ofn.lpstrFilter = L"CSV Files (*.csv)\0*.csv\0All Files (*.*)\0*.*\0";
+        ofn.lpstrDefExt = L"csv";
+        ofn.lpstrFile = fileBuf;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        ofn.lpstrTitle = L"Export to other browsers (CSV)";
+
+        if (GetSaveFileNameW(&ofn)) {
+            int exported = ExportCredentialsToCsv(fileBuf);
+            if (m_prompt) {
+                m_prompt->Show(
+                    RailWidth(),
+                    exported >= 0 ? L"Passwords exported" : L"Export failed",
+                    exported >= 0
+                        ? (L"Exported " + std::to_wstring(exported) + L" login(s) in standard browser CSV format.")
+                        : L"Could not write the CSV file to that location.",
                     L"OK",
                     L"",
                     [this](bool) { FocusWebView(); }
@@ -2238,6 +2269,8 @@ html:not(.nanami-has-kg) #rhs {
             ICoreWebView2NavigationStartingEventArgs*
         >([this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
             m_isLoading = true;
+            m_loadingPhase = 0.0f;
+            SetTimer(m_hwnd, kLoadingAnimTimerId, 30, nullptr);
             m_blockedOnPage = 0;
             m_isTranslated = false;
             LPWSTR uri = nullptr;
@@ -2262,6 +2295,7 @@ html:not(.nanami-has-kg) #rhs {
             ICoreWebView2NavigationCompletedEventArgs*
         >([this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
             m_isLoading = false;
+            KillTimer(m_hwnd, kLoadingAnimTimerId);
             BOOL isSuccess = TRUE;
             COREWEBVIEW2_WEB_ERROR_STATUS errStatus = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
             if (args) {
@@ -2276,8 +2310,14 @@ html:not(.nanami-has-kg) #rhs {
                 return S_OK;
             }
 
+            std::wstring rawSource;
+            LPWSTR rawUri = nullptr;
+            if (m_webview && SUCCEEDED(m_webview->get_Source(&rawUri)) && rawUri) {
+                rawSource = rawUri;
+                CoTaskMemFree(rawUri);
+            }
             SyncNavigationState();
-            if (isSuccess && (m_currentUrl.rfind(L"http://", 0) == 0 || m_currentUrl.rfind(L"https://", 0) == 0)) {
+            if (isSuccess && (rawSource.rfind(L"http://", 0) == 0 || rawSource.rfind(L"https://", 0) == 0)) {
                 m_isShowingErrorPage = false;
             }
             RefreshWindowFavicon();
@@ -2342,6 +2382,20 @@ html:not(.nanami-has-kg) #rhs {
         });
         m_webview->add_DocumentTitleChanged(titleChanged, &token);
         titleChanged->Release();
+
+        auto* fsChanged = MakeCallback<
+            ICoreWebView2ContainsFullScreenElementChangedEventHandler,
+            ICoreWebView2*,
+            IUnknown*
+        >([this](ICoreWebView2* sender, IUnknown*) -> HRESULT {
+            BOOL containsFs = FALSE;
+            if (sender && SUCCEEDED(sender->get_ContainsFullScreenElement(&containsFs))) {
+                SetWindowFullscreen(containsFs == TRUE);
+            }
+            return S_OK;
+        });
+        m_webview->add_ContainsFullScreenElementChanged(fsChanged, &token);
+        fsChanged->Release();
 
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview15))) && m_webview15) {
             auto* favChanged = MakeCallback<
@@ -2559,7 +2613,7 @@ html:not(.nanami-has-kg) #rhs {
     }
 
     void RefreshWindowFavicon() {
-        if (m_isStartPage) {
+        if (m_isStartPage || m_isShowingErrorPage) {
             RestoreDefaultWindowIcon();
             return;
         }
@@ -2570,9 +2624,9 @@ html:not(.nanami-has-kg) #rhs {
             HRESULT,
             IStream*
         >([this](HRESULT hr, IStream* stream) -> HRESULT {
-            if (m_isStartPage || FAILED(hr) || !stream) {
+            if (m_isStartPage || m_isShowingErrorPage || FAILED(hr) || !stream) {
                 RestoreDefaultWindowIcon();
-                TryUpgradeFaviconFromPage();
+                if (!m_isStartPage && !m_isShowingErrorPage) TryUpgradeFaviconFromPage();
                 return S_OK;
             }
             LARGE_INTEGER zero{};
@@ -2987,10 +3041,47 @@ html:not(.nanami-has-kg) #rhs {
         }
     }
 
-    void ToggleHideRail() {
-        m_hideRail = !m_hideRail;
+    void SetWindowFullscreen(bool enable) {
+        if (m_isFullscreen == enable || !m_hwnd) return;
+        if (enable) {
+            HideAllOverlays();
+            m_preFsPlacement.length = sizeof(WINDOWPLACEMENT);
+            GetWindowPlacement(m_hwnd, &m_preFsPlacement);
+            m_preFsStyle = static_cast<DWORD>(GetWindowLongPtrW(m_hwnd, GWL_STYLE));
+            m_preFsHideRail = m_hideRail;
+            m_isFullscreen = true;
+            m_hideRail = true;
+
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(mon, &mi);
+
+            SetWindowLongPtrW(m_hwnd, GWL_STYLE, static_cast<LONG_PTR>(m_preFsStyle & ~WS_OVERLAPPEDWINDOW));
+            SetWindowPos(
+                m_hwnd,
+                HWND_TOP,
+                mi.rcMonitor.left,
+                mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+            );
+        } else {
+            m_isFullscreen = false;
+            m_hideRail = m_preFsHideRail;
+            SetWindowLongPtrW(m_hwnd, GWL_STYLE, static_cast<LONG_PTR>(m_preFsStyle ? m_preFsStyle : WS_OVERLAPPEDWINDOW));
+            if (m_preFsPlacement.length == sizeof(WINDOWPLACEMENT)) {
+                SetWindowPlacement(m_hwnd, &m_preFsPlacement);
+            }
+            SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
         ResizeWebView();
         InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+
+    void ToggleHideRail() {
+        SetWindowFullscreen(!m_isFullscreen);
     }
 
     void OpenSpotlight() {
@@ -3281,6 +3372,17 @@ html:not(.nanami-has-kg) #rhs {
 
             RECT divRc = m_sidebarOnRight ? RECT{ 0, 0, 1, h } : RECT{ railW, 0, railW + 1, h };
             FillRect(mem, &divRc, m_divBrush);
+            if (m_isLoading && h > 40) {
+                int barH = (std::max)(Scale(54), h / 4);
+                int travel = h + barH;
+                int barTop = static_cast<int>(m_loadingPhase * static_cast<float>(travel)) - barH;
+                int x0 = m_sidebarOnRight ? 0 : (railW - Scale(2));
+                int x1 = m_sidebarOnRight ? Scale(2) : (railW + 1);
+                RECT glowRc{ x0, (std::max)(0, barTop), x1, (std::min)(h, barTop + barH) };
+                if (glowRc.bottom > glowRc.top) {
+                    FillSmoothRoundRect(mem, glowRc, static_cast<float>(Scale(2)), kAccentFg);
+                }
+            }
 
             SetBkMode(mem, TRANSPARENT);
             HGDIOBJ oldPen = SelectObject(mem, GetStockObject(NULL_PEN));
@@ -3474,6 +3576,16 @@ html:not(.nanami-has-kg) #rhs {
                     }
                     return 0;
                 }
+                if (wParam == kLoadingAnimTimerId) {
+                    if (!m_isLoading) {
+                        KillTimer(hwnd, kLoadingAnimTimerId);
+                    } else {
+                        m_loadingPhase += 0.032f;
+                        if (m_loadingPhase >= 1.0f) m_loadingPhase -= 1.0f;
+                        InvalidateRailOnly();
+                    }
+                    return 0;
+                }
                 break;
             }
 
@@ -3654,7 +3766,7 @@ html:not(.nanami-has-kg) #rhs {
             case WM_APP_HIRES_ICON: {
                 auto* payload = reinterpret_cast<HiResIconPayload*>(lParam);
                 if (payload) {
-                    if (!m_isStartPage && m_currentUrl == payload->pageUrl && m_wicFactory && !payload->bytes.empty()) {
+                    if (!m_isStartPage && !m_isShowingErrorPage && m_currentUrl == payload->pageUrl && m_wicFactory && !payload->bytes.empty()) {
                         IStream* memStream = SHCreateMemStream(
                             reinterpret_cast<const BYTE*>(payload->bytes.data()),
                             static_cast<UINT>(payload->bytes.size())
@@ -3692,12 +3804,12 @@ html:not(.nanami-has-kg) #rhs {
             }
 
             case WM_CLOSE:
-                SaveWindowState(hwnd);
+                if (!m_isFullscreen) SaveWindowState(hwnd);
                 DestroyWindow(hwnd);
                 return 0;
 
             case WM_EXITSIZEMOVE:
-                SaveWindowState(hwnd);
+                if (!m_isFullscreen) SaveWindowState(hwnd);
                 return 0;
 
             case WM_ERASEBKGND:
@@ -3712,7 +3824,7 @@ html:not(.nanami-has-kg) #rhs {
             }
 
             case WM_DESTROY:
-                SaveWindowState(hwnd);
+                if (!m_isFullscreen) SaveWindowState(hwnd);
                 if (m_agentBridge) m_agentBridge->Stop();
                 if (m_prompt) m_prompt->DismissCancel();
                 PostQuitMessage(0);
@@ -3802,9 +3914,14 @@ html:not(.nanami-has-kg) #rhs {
     bool m_isShowingErrorPage = false;
     bool m_isStartPage = true;
     bool m_isLoading = false;
+    float m_loadingPhase = 0.0f;
     bool m_canGoBack = false;
     bool m_canGoForward = false;
     bool m_hideRail = false;
+    bool m_isFullscreen = false;
+    bool m_preFsHideRail = false;
+    DWORD m_preFsStyle = WS_OVERLAPPEDWINDOW;
+    WINDOWPLACEMENT m_preFsPlacement{};
     bool m_trackingMouse = false;
     RailAction m_hoveredAction = RailAction::None;
     std::vector<RailItem> m_railItems;

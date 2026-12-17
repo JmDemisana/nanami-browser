@@ -105,6 +105,10 @@ html, body {
   color: var(--nb-muted) !important;
 }
 @keyframes nb-spin { to { transform: rotate(360deg); } }
+@keyframes nb-card-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 
 /* Park Bing's legacy header off-flow once BetterBing bar is mounted */
 html.nb-ready #b_header,
@@ -542,11 +546,13 @@ html.nb-mode-web #b_context > li {
   padding: 16px 20px !important;
   margin: 0 0 12px 0 !important;
   overflow: hidden !important;
-  transition: border-color 0.15s ease, background 0.15s ease !important;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation: nb-card-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both !important;
 }
 html.nb-mode-web #b_results > li.b_algo:hover {
   border-color: var(--nb-border-hover) !important;
   background: var(--nb-surface-hover) !important;
+  transform: translateY(-1.5px) !important;
 }
 html.nb-mode-web #b_results > li.b_pag {
   width: 100% !important;

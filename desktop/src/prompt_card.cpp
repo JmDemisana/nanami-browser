@@ -182,7 +182,8 @@ void PromptCard::Show(
     m_hoveredBtn = 0;
 
     Reposition(railWidthPx);
-    ShowWindow(m_hwnd, SW_SHOW);
+    AnimateWindow(m_hwnd, 115, AW_SLIDE | AW_VER_NEGATIVE);
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -200,7 +201,8 @@ void PromptCard::DismissCancel() {
 
 void PromptCard::Resolve(bool accepted) {
     if (m_hwnd && IsWindowVisible(m_hwnd)) {
-        ShowWindow(m_hwnd, SW_HIDE);
+        AnimateWindow(m_hwnd, 85, AW_HIDE | AW_SLIDE | AW_VER_POSITIVE);
+        if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     }
     if (m_onDecision) {
         auto cb = std::move(m_onDecision);
@@ -334,6 +336,10 @@ LRESULT PromptCard::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
         case WM_ERASEBKGND:
             return 1;
+
+        case WM_PRINTCLIENT:
+            Paint(reinterpret_cast<HDC>(wParam));
+            return 0;
 
         case WM_PAINT: {
             PAINTSTRUCT ps{};

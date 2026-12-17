@@ -400,7 +400,7 @@ void SettingsPanel::ComputeLayout() {
     m_rows.push_back({
         SettingsItemId::InstallRotator,
         L"Install latest rotator",
-        m_buildLabel,
+        L"Install latest testing build",
         true, 1, false, false,
         { pad, g1Top + rowH * 5, w - pad, g1Top + rowH * 6 }
     });
@@ -550,7 +550,7 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
             int swH = Scale(22);
             int swX = row.rect.right - Scale(14) - swW;
             int swY = row.rect.top + ((row.rect.bottom - row.rect.top) - swH) / 2;
-            DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, onState, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
+            DrawOneUiToggleAnimated(m_hwnd, hdc, static_cast<uint64_t>(row.id), { swX, swY, swX + swW, swY + swH }, onState, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
         } else {
             RECT chevRc{ row.rect.right - Scale(28), row.rect.top, row.rect.right - Scale(10), row.rect.bottom };
             SelectObject(hdc, m_smallIconFont);

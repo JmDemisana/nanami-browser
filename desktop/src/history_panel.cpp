@@ -341,7 +341,7 @@ void HistoryPanel::Paint(HDC screenDc) {
         int swH = Scale(22);
         int swX = m_actionBtnRect.right - Scale(12) - swW;
         int swY = m_actionBtnRect.top + ((m_actionBtnRect.bottom - m_actionBtnRect.top) - swH) / 2;
-        DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, m_lanSyncEnabled, kAccentFg, kSwitchOff, kThumbWhite, Scale(3));
+        DrawOneUiToggleAnimated(m_hwnd, hdc, 1, { swX, swY, swX + swW, swY + swH }, m_lanSyncEnabled, kAccentFg, kSwitchOff, kThumbWhite, Scale(3));
     }
 
     SelectObject(hdc, oldFont);

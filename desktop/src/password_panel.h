@@ -13,6 +13,7 @@ class PasswordPanel {
 public:
     using FillCallback = std::function<void(const SavedCredential& cred, bool copyOnly)>;
     using ImportCsvCallback = std::function<void()>;
+    using ExportCsvCallback = std::function<void()>;
     using VaultChangedCallback = std::function<void()>;
     using DismissCallback = std::function<void()>;
 
@@ -20,6 +21,7 @@ public:
         const CoreBridge& core,
         FillCallback onFill,
         ImportCsvCallback onImportCsv,
+        ExportCsvCallback onExportCsv,
         VaultChangedCallback onVaultChanged,
         DismissCallback onDismiss
     );
@@ -56,6 +58,7 @@ private:
     const CoreBridge& m_core;
     FillCallback m_onFill;
     ImportCsvCallback m_onImportCsv;
+    ExportCsvCallback m_onExportCsv;
     VaultChangedCallback m_onVaultChanged;
     DismissCallback m_onDismiss;
 
@@ -122,6 +125,7 @@ private:
     RECT m_searchRect{};
     RECT m_syncBtnRect{};
     RECT m_importRect{};
+    RECT m_exportRect{};
     RECT m_shareCardRect{};
     RECT m_shareActionRect{};
     RECT m_syncTab0Rect{};

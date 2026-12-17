@@ -220,7 +220,8 @@ void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll) {
     SetWindowTextW(m_edit, text.c_str());
     UpdatePreviewAndSuggestions();
 
-    ShowWindow(m_hwnd, SW_SHOW);
+    AnimateWindow(m_hwnd, 105, AW_BLEND);
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_edit);
     if (selectAll) {
@@ -255,7 +256,8 @@ void SpotlightWindow::Hide() {
     KillTimer(m_hwnd, kBingDebounceTimerId);
     ++m_querySeq;
     m_lastHideTick = GetTickCount64();
-    ShowWindow(m_hwnd, SW_HIDE);
+    AnimateWindow(m_hwnd, 80, AW_HIDE | AW_BLEND);
+    if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
 }
@@ -568,6 +570,10 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_ERASEBKGND:
             return 1;
+
+        case WM_PRINTCLIENT:
+            Paint(reinterpret_cast<HDC>(wParam));
+            return 0;
 
         case WM_PAINT: {
             PAINTSTRUCT ps{};

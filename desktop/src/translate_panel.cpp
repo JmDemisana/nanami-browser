@@ -284,7 +284,7 @@ void TranslatePanel::Paint(HDC screenDc) {
 
     int mSwX = m_masterRect.right - Scale(14) - swW;
     int mSwY = m_masterRect.top + ((m_masterRect.bottom - m_masterRect.top) - swH) / 2;
-    DrawOneUiToggle(hdc, { mSwX, mSwY, mSwX + swW, mSwY + swH }, m_translated, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
+    DrawOneUiToggleAnimated(m_hwnd, hdc, 1, { mSwX, mSwY, mSwX + swW, mSwY + swH }, m_translated, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
 
     // Per-site Auto-Translate card
     COLORREF aBg = m_hoveredSpecial == 3 ? kCardHover : kCardBg;
@@ -302,7 +302,7 @@ void TranslatePanel::Paint(HDC screenDc) {
 
     int aSwX = m_autoSiteRect.right - Scale(14) - swW;
     int aSwY = m_autoSiteRect.top + ((m_autoSiteRect.bottom - m_autoSiteRect.top) - swH) / 2;
-    DrawOneUiToggle(hdc, { aSwX, aSwY, aSwX + swW, aSwY + swH }, m_autoSite, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
+    DrawOneUiToggleAnimated(m_hwnd, hdc, 2, { aSwX, aSwY, aSwX + swW, aSwY + swH }, m_autoSite, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
 
     // Section title
     SelectObject(hdc, m_sectionFont);

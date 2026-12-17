@@ -40,13 +40,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -91,6 +97,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -677,6 +684,27 @@ private fun importPasswordsCsvFromUri(context: Context, uri: Uri, existing: List
     }
     savePasswordsToPrefs(context, mutable)
     return mutable to added
+}
+
+private fun escapeCsvCell(raw: String): String {
+    if (!raw.contains(',') && !raw.contains('"') && !raw.contains('\n') && !raw.contains('\r')) return raw
+    return "\"" + raw.replace("\"", "\"\"") + "\""
+}
+
+private fun exportPasswordsCsvToUri(context: Context, uri: Uri, list: List<SavedPasswordItem>): Int {
+    return runCatching {
+        context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { out ->
+            out.write("name,url,username,password\r\n")
+            list.forEach { item ->
+                out.write(
+                    listOf(item.siteName, item.url, item.username, item.password)
+                        .joinToString(",") { escapeCsvCell(it) }
+                )
+                out.write("\r\n")
+            }
+        }
+        list.size
+    }.getOrDefault(-1)
 }
 
 private fun extractRegistrableDomain(urlOrHost: String): String {
@@ -1554,6 +1582,7 @@ fun NanamiBrowserScreen(
     var isShowingErrorPage by remember { mutableStateOf(false) }
     var isStartPage by remember { mutableStateOf(initialUrl.isNullOrBlank()) }
     var isLoading by remember { mutableStateOf(false) }
+    var loadProgress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
 
@@ -1585,7 +1614,7 @@ fun NanamiBrowserScreen(
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var stableStatus by remember { mutableStateOf("Install latest stable release") }
     var pendingStableUrl by remember { mutableStateOf<String?>(null) }
-    var rotatorStatus by remember { mutableStateOf(BuildConfig.BUILD_LABEL) }
+    var rotatorStatus by remember { mutableStateOf("Install latest testing build") }
     var pendingRotatorUrl by remember { mutableStateOf<String?>(null) }
 
     var historyList by remember { mutableStateOf(loadHistoryFromPrefs(context)) }
@@ -1670,6 +1699,14 @@ fun NanamiBrowserScreen(
             savedPasswords = updated
             pushAutofillForPage(webViewRef, currentUrl, updated)
             Toast.makeText(context, "Imported $added login(s)", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val csvExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null && passwordsRevealed) {
+            val exported = exportPasswordsCsvToUri(context, uri, savedPasswords)
+            val msg = if (exported >= 0) "Exported $exported login(s)" else "Could not export passwords"
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2340,6 +2377,7 @@ fun NanamiBrowserScreen(
 
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress.coerceIn(0, 100)
                                     isLoading = newProgress in 1..99
                                 }
 
@@ -2396,6 +2434,24 @@ fun NanamiBrowserScreen(
                         container.enabledDetection = !isTablet
                     }
                 )
+                val smoothProgress by animateFloatAsState(
+                    targetValue = (loadProgress / 100f).coerceIn(0.06f, 1f),
+                    animationSpec = tween(160),
+                    label = "pageProgress"
+                )
+                AnimatedVisibility(
+                    visible = isLoading && !isStartPage,
+                    enter = fadeIn(tween(110)),
+                    exit = fadeOut(tween(220)),
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                ) {
+                    LinearProgressIndicator(
+                        progress = { smoothProgress },
+                        modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                        color = OneUiBlue,
+                        trackColor = Color.Transparent
+                    )
+                }
             }
             if (isTablet && sidebarOnRight) {
                 Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(RailDivider))
@@ -2436,8 +2492,13 @@ fun NanamiBrowserScreen(
         if (!isTablet) {
             AnimatedVisibility(
                 visible = mobileRailOpen,
-                enter = fadeIn() + scaleIn(initialScale = 0.94f),
-                exit = fadeOut() + scaleOut(targetScale = 0.94f)
+                enter = fadeIn(tween(150)) + slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                ) { it / 6 } + scaleIn(
+                    initialScale = 0.94f,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                ),
+                exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 8 } + scaleOut(targetScale = 0.95f, animationSpec = tween(120))
             ) {
                 MobileGridMenuOverlay(
                     currentHost = if (isStartPage) "" else NanamiCore.formatHost(currentUrl),
@@ -2501,8 +2562,11 @@ fun NanamiBrowserScreen(
 
         AnimatedVisibility(
             visible = spotlightVisible,
-            enter = fadeIn() + scaleIn(initialScale = 0.96f),
-            exit = fadeOut() + scaleOut(targetScale = 0.96f)
+            enter = fadeIn(tween(130)) + scaleIn(
+                initialScale = 0.94f,
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
+            ),
+            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.96f, animationSpec = tween(100))
         ) {
             SpotlightOverlay(
                 initialUrl = if (isStartPage) "" else currentUrl,
@@ -3199,16 +3263,36 @@ fun NanamiBrowserScreen(
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val hostHint = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
-                            DrawerTabChip("+ Add", false, Modifier.weight(1f)) {
-                                editingPassword = SavedPasswordItem(UUID.randomUUID().toString(), hostHint, currentUrl, "", "")
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val hostHint = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
+                                DrawerTabChip("+ Add", false, Modifier.weight(1f)) {
+                                    editingPassword = SavedPasswordItem(UUID.randomUUID().toString(), hostHint, currentUrl, "", "")
+                                }
+                                DrawerTabChip("Sync", true, Modifier.weight(1f)) {
+                                    passwordSyncMode = true
+                                }
                             }
-                            DrawerTabChip("Sync", true, Modifier.weight(1f)) {
-                                passwordSyncMode = true
-                            }
-                            DrawerTabChip("CSV", false, Modifier.weight(1f)) {
+                            DrawerTabChip("Import from other browsers", false, Modifier.fillMaxWidth()) {
                                 csvImportLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (passwordsRevealed) CardBg else CardBg.copy(alpha = 0.45f))
+                                    .clickable(enabled = passwordsRevealed) {
+                                        csvExportLauncher.launch("nanami-passwords.csv")
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (passwordsRevealed) "Export to other browsers" else "Export to other browsers (locked)",
+                                    color = if (passwordsRevealed) TextPrimary else TextMuted.copy(alpha = 0.55f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
@@ -3894,7 +3978,15 @@ fun NanamiBrowserScreen(
         }
 
         // Samsung One UI Multi-Page Back / Forward History Jump Panel (triggered by long-pressing Back/Forward)
-        navJumpTitle?.let { headerTitle ->
+        AnimatedVisibility(
+            visible = navJumpTitle != null,
+            enter = fadeIn(tween(140)) + scaleIn(
+                initialScale = 0.92f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+            ),
+            exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.94f, animationSpec = tween(110))
+        ) {
+            val headerTitle = navJumpTitle ?: ""
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -3992,57 +4084,69 @@ fun NanamiBrowserScreen(
         }
 
         // Samsung One UI Confirmation Dialog (protects destructive delete/clear actions from accidental taps)
-        pendingConfirm?.let { confirm ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                        pendingConfirm = null
-                    }
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
+        var lastConfirm by remember { mutableStateOf<ConfirmActionState?>(null) }
+        if (pendingConfirm != null) lastConfirm = pendingConfirm
+        AnimatedVisibility(
+            visible = pendingConfirm != null,
+            enter = fadeIn(tween(130)) + scaleIn(
+                initialScale = 0.90f,
+                animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMedium)
+            ),
+            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.93f, animationSpec = tween(100))
+        ) {
+            val confirm = pendingConfirm ?: lastConfirm
+            if (confirm != null) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 380.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(PanelBg)
-                        .border(1.dp, CardBorder, RoundedCornerShape(22.dp))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(confirm.title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text(confirm.message, color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(CardBg)
-                                .clickable { pendingConfirm = null },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("Cancel", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            pendingConfirm = null
                         }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (confirm.isDestructive) Color(0xFFD94141) else OneUiBlue)
-                                .clickable {
-                                    val action = confirm.onConfirm
-                                    pendingConfirm = null
-                                    action()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(confirm.confirmLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 380.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(PanelBg)
+                            .border(1.dp, CardBorder, RoundedCornerShape(22.dp))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(confirm.title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(confirm.message, color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(CardBg)
+                                    .clickable { pendingConfirm = null },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Cancel", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (confirm.isDestructive) Color(0xFFD94141) else OneUiBlue)
+                                    .clickable {
+                                        val action = confirm.onConfirm
+                                        pendingConfirm = null
+                                        action()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(confirm.confirmLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -4387,7 +4491,22 @@ private fun MobileGridTile(
 
 @Composable
 private fun OneUiSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    // Sleek compact One UI pill toggle matching Windows desktop panel proportions (40x22dp)
+    // Smooth Samsung One UI animated pill toggle (40x22dp) with spring thumb glide & subtle mid-slide stretch
+    val progress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "oneUiSwitchThumb"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) OneUiBlue else Color(0xFF4A4E5C),
+        animationSpec = tween(175),
+        label = "oneUiSwitchTrack"
+    )
+    val midStretch = (1f - kotlin.math.abs(progress - 0.5f) * 2f).coerceIn(0f, 1f)
+    val thumbWidth = (16f + midStretch * 3.5f).dp
+    val maxTravel = 40f - 6f - (16f + midStretch * 3.5f)
+    val offsetX = (maxTravel * progress.coerceIn(0f, 1f)).dp
+
     Box(
         modifier = Modifier
             .height(34.dp)
@@ -4403,13 +4522,15 @@ private fun OneUiSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
                 .width(40.dp)
                 .height(22.dp)
                 .clip(RoundedCornerShape(50))
-                .background(if (checked) OneUiBlue else Color(0xFF4A4E5C))
+                .background(trackColor)
                 .padding(3.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+            contentAlignment = Alignment.CenterStart
         ) {
             Box(
                 modifier = Modifier
-                    .size(16.dp)
+                    .offset(x = offsetX)
+                    .width(thumbWidth)
+                    .height(16.dp)
                     .clip(RoundedCornerShape(50))
                     .background(Color(0xFFFAFBFF))
             )
@@ -4671,7 +4792,9 @@ private fun AnimatedVisibilityScope.SlideoutShell(railOffsetDp: Int, onRight: Bo
         Row(
             modifier = Modifier
                 .animateEnterExit(
-                    enter = slideInHorizontally(animationSpec = tween(170)) { if (onRight) it else -it },
+                    enter = slideInHorizontally(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium)
+                    ) { if (onRight) it else -it },
                     exit = slideOutHorizontally(animationSpec = tween(150)) { if (onRight) it else -it }
                 )
                 .width(296.dp)

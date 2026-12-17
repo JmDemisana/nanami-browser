@@ -172,12 +172,14 @@ PasswordPanel::PasswordPanel(
     const CoreBridge& core,
     FillCallback onFill,
     ImportCsvCallback onImportCsv,
+    ExportCsvCallback onExportCsv,
     VaultChangedCallback onVaultChanged,
     DismissCallback onDismiss
 )
     : m_core(core),
       m_onFill(std::move(onFill)),
       m_onImportCsv(std::move(onImportCsv)),
+      m_onExportCsv(std::move(onExportCsv)),
       m_onVaultChanged(std::move(onVaultChanged)),
       m_onDismiss(std::move(onDismiss)) {}
 
@@ -462,14 +464,16 @@ void PasswordPanel::ComputeLayout() {
     m_revealRect = { pad, Scale(56), w - pad, Scale(100) };
     m_searchRect = { pad, Scale(108), w - pad, Scale(142) };
 
-    int btnGap = Scale(8);
-    int halfW = (w - pad * 2 - btnGap) / 2;
-    m_syncBtnRect = { pad, h - Scale(46), pad + halfW, h - Scale(12) };
-    m_importRect = { pad + halfW + btnGap, h - Scale(46), w - pad, h - Scale(12) };
+    int btnH = Scale(32);
+    int btnGap = Scale(6);
+    int expBottom = h - Scale(12);
+    m_exportRect = { pad, expBottom - btnH, w - pad, expBottom };
+    m_importRect = { pad, m_exportRect.top - btnGap - btnH, w - pad, m_exportRect.top - btnGap };
+    m_syncBtnRect = { pad, m_importRect.top - btnGap - btnH, w - pad, m_importRect.top - btnGap };
 
     m_itemRects.clear();
     int listTop = m_revealed ? Scale(152) : Scale(112);
-    int listBottom = h - Scale(58);
+    int listBottom = m_syncBtnRect.top - Scale(10);
     int rowH = Scale(52);
     int gap = Scale(6);
 
@@ -487,21 +491,13 @@ void PasswordPanel::ComputeLayout() {
     m_syncTab1Rect = { pad + tabW + Scale(6), Scale(54), w - pad, Scale(84) };
 
     if (m_syncTab == 0) {
-        // Tab 0: Send to phone (Public Wi-Fi safe outbound TCP) + optional Share card
-        m_addrBoxRect = { pad, Scale(138), w - pad, Scale(172) };
+        // Tab 0: Send to phone (Public Wi-Fi safe outbound TCP only; Windows Firewall friendly)
+        m_addrBoxRect = { pad, Scale(154), w - pad, Scale(188) };
         int codeW = Scale(116);
-        m_codeBoxRect = { pad, Scale(180), pad + codeW, Scale(214) };
-        m_pullBtnRect = { pad + codeW + Scale(8), Scale(180), w - pad, Scale(214) };
-
-        bool shareActive = m_core.VaultShareIsActive() && !m_shareCode.empty();
-        int shareCardH = shareActive ? Scale(122) : Scale(90);
-        m_shareCardRect = { pad, Scale(242), w - pad, Scale(242) + shareCardH };
-        m_shareActionRect = {
-            m_shareCardRect.left + Scale(12),
-            m_shareCardRect.bottom - Scale(36),
-            m_shareCardRect.right - Scale(12),
-            m_shareCardRect.bottom - Scale(10)
-        };
+        m_codeBoxRect = { pad, Scale(216), pad + codeW, Scale(250) };
+        m_pullBtnRect = { pad + codeW + Scale(8), Scale(216), w - pad, Scale(250) };
+        m_shareCardRect = { 0, 0, 0, 0 };
+        m_shareActionRect = { 0, 0, 0, 0 };
         m_peerRects.clear();
     } else {
         // Tab 1: Pull missing from nearby device (auto-discovered or manual IP:port)
@@ -798,70 +794,35 @@ void PasswordPanel::PaintSyncView(HDC hdc, int w, int h) {
     DrawTextW(hdc, L"Pull from device", -1, &t1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (m_syncTab == 0) {
-        // Public Wi-Fi safe outbound push to phone
+        // Public Wi-Fi safe outbound push to phone (works through Windows Firewall)
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, kTextMuted);
         RECT hintRc{ Scale(16), Scale(92), w - Scale(16), Scale(132) };
         DrawTextW(
             hdc,
-            L"On your phone: open Passwords > Sync > Receive from PC, then enter the address & 6-digit code below:",
+            L"On your phone: open Passwords > Sync > Receive from PC, then enter the phone address & 6-digit code below:",
             -1, &hintRc, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX
         );
 
+        RECT addrLbl{ Scale(16), Scale(136), w - Scale(16), Scale(152) };
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextPrimary);
+        DrawTextW(hdc, L"Phone address (IP:port)", -1, &addrLbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
         FillSmoothRoundRect(hdc, m_addrBoxRect, static_cast<float>(Scale(10)), kRowBg);
-        if (m_addrInput.empty()) {
-            RECT ph{ m_addrBoxRect.left + Scale(12), m_addrBoxRect.top, m_addrBoxRect.right - Scale(10), m_addrBoxRect.bottom };
-            DrawTextW(hdc, L"Phone address (e.g. 192.168.8.199:51234)", -1, &ph, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        }
+
+        RECT codeLbl{ Scale(16), Scale(198), w - Scale(16), Scale(214) };
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextPrimary);
+        DrawTextW(hdc, L"6-digit code from phone", -1, &codeLbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         FillSmoothRoundRect(hdc, m_codeBoxRect, static_cast<float>(Scale(10)), kRowBg);
-        if (m_codeInput.empty()) {
-            RECT ph = m_codeBoxRect;
-            DrawTextW(hdc, L"6-digit code", -1, &ph, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        }
 
         FillSmoothRoundRect(hdc, m_pullBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 7 ? kRowHover : kAccentPill);
         SelectObject(hdc, m_titleFont);
         SetTextColor(hdc, kAccentFg);
         RECT pushTxt = m_pullBtnRect;
         DrawTextW(hdc, m_pushing ? L"Sending..." : L"Send missing", -1, &pushTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-        // Optional Private Wi-Fi share card below
-        bool shareActive = m_core.VaultShareIsActive() && !m_shareCode.empty();
-        FillSmoothRoundRect(hdc, m_shareCardRect, static_cast<float>(Scale(16)), shareActive ? kAccentPill : kRowBg);
-        RECT shTitle{ m_shareCardRect.left + Scale(14), m_shareCardRect.top + Scale(10), m_shareCardRect.right - Scale(14), m_shareCardRect.top + Scale(28) };
-        SelectObject(hdc, m_titleFont);
-        SetTextColor(hdc, kTextPrimary);
-        DrawTextW(hdc, L"Or broadcast on Private Wi-Fi", -1, &shTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-        if (shareActive) {
-            RECT codeRc{ m_shareCardRect.left + Scale(14), m_shareCardRect.top + Scale(30), m_shareCardRect.right - Scale(14), m_shareCardRect.top + Scale(64) };
-            SelectObject(hdc, m_codeFont);
-            SetTextColor(hdc, kAccentFg);
-            std::wstring formatted = FormatSixDigitCode(m_shareCode);
-            DrawTextW(hdc, formatted.c_str(), -1, &codeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-            RECT subRc{ m_shareCardRect.left + Scale(14), m_shareCardRect.top + Scale(64), m_shareCardRect.right - Scale(14), m_shareCardRect.top + Scale(82) };
-            SelectObject(hdc, m_subFont);
-            SetTextColor(hdc, kTextMuted);
-            std::wstring sub = std::to_wstring(m_shareCount) + L" logins  •  Expires in 3 min";
-            DrawTextW(hdc, sub.c_str(), -1, &subRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        } else {
-            RECT subRc{ m_shareCardRect.left + Scale(14), m_shareCardRect.top + Scale(28), m_shareCardRect.right - Scale(14), m_shareCardRect.top + Scale(48) };
-            SelectObject(hdc, m_subFont);
-            SetTextColor(hdc, kTextMuted);
-            const wchar_t* subText = m_authenticating ? L"Verifying Windows Hello..." : L"Let another device pull directly";
-            DrawTextW(hdc, subText, -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        }
-
-        COLORREF shBtnCol = shareActive
-            ? (m_hoveredSpecial == 6 ? kRowHover : kRowBg)
-            : (m_hoveredSpecial == 6 ? kRowHover : kAccentPill);
-        FillSmoothRoundRect(hdc, m_shareActionRect, static_cast<float>(Scale(10)), shBtnCol);
-        SelectObject(hdc, m_titleFont);
-        SetTextColor(hdc, shareActive ? kRedFg : kAccentFg);
-        RECT shBtnTxt = m_shareActionRect;
-        DrawTextW(hdc, shareActive ? L"Stop sharing" : L"Start sharing", -1, &shBtnTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     } else {
         // Tab 1: Pull missing from another sharing device
         SelectObject(hdc, m_subFont);
@@ -980,7 +941,7 @@ void PasswordPanel::Paint(HDC screenDc) {
     int swH = Scale(22);
     int swX = m_revealRect.right - Scale(12) - swW;
     int swY = m_revealRect.top + ((m_revealRect.bottom - m_revealRect.top) - swH) / 2;
-    DrawOneUiToggle(hdc, { swX, swY, swX + swW, swY + swH }, m_revealed, kAccentFg, kSwitchOff, kThumbWhite, Scale(3));
+    DrawOneUiToggleAnimated(m_hwnd, hdc, 1, { swX, swY, swX + swW, swY + swH }, m_revealed, kAccentFg, kSwitchOff, kThumbWhite, Scale(3));
 
     // Rounded search box frame when revealed
     if (m_revealed) {
@@ -994,7 +955,7 @@ void PasswordPanel::Paint(HDC screenDc) {
     }
 
     int listTop = m_revealed ? Scale(150) : Scale(110);
-    int listBottom = h - Scale(58);
+    int listBottom = m_syncBtnRect.top - Scale(10);
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, 0, listTop, w - 1, listBottom);
 
@@ -1050,17 +1011,23 @@ void PasswordPanel::Paint(HDC screenDc) {
 
     RestoreDC(hdc, saved);
 
-    // Footer: [Sync devices] [Import CSV]
-    FillSmoothRoundRect(hdc, m_syncBtnRect, static_cast<float>(Scale(14)), m_hoveredSpecial == 4 ? kRowHover : kAccentPill);
+    // Footer: [Sync devices] / [Import from other browsers] / [Export to other browsers (unlocked only)]
+    FillSmoothRoundRect(hdc, m_syncBtnRect, static_cast<float>(Scale(12)), m_hoveredSpecial == 4 ? kRowHover : kAccentPill);
     SelectObject(hdc, m_titleFont);
     SetTextColor(hdc, kAccentFg);
     RECT syncCopy = m_syncBtnRect;
     DrawTextW(hdc, L"Sync devices", -1, &syncCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    FillSmoothRoundRect(hdc, m_importRect, static_cast<float>(Scale(14)), m_hoveredSpecial == 2 ? kRowHover : kRowBg);
+    FillSmoothRoundRect(hdc, m_importRect, static_cast<float>(Scale(12)), m_hoveredSpecial == 2 ? kRowHover : kRowBg);
     SetTextColor(hdc, kTextPrimary);
     RECT impCopy = m_importRect;
-    DrawTextW(hdc, L"Import CSV", -1, &impCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(hdc, L"Import from other browsers", -1, &impCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    COLORREF expBg = !m_revealed ? RGB(0x13, 0x15, 0x1B) : (m_hoveredSpecial == 8 ? kRowHover : kRowBg);
+    FillSmoothRoundRect(hdc, m_exportRect, static_cast<float>(Scale(12)), expBg);
+    SetTextColor(hdc, m_revealed ? kTextPrimary : RGB(0x5A, 0x60, 0x70));
+    RECT expCopy = m_exportRect;
+    DrawTextW(hdc, m_revealed ? L"Export to other browsers" : L"Export to other browsers (locked)", -1, &expCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
@@ -1087,6 +1054,36 @@ LRESULT CALLBACK PasswordPanel::ChildEditProc(
     if (msg == WM_MOUSEWHEEL && self) {
         SendMessageW(self->m_hwnd, WM_MOUSEWHEEL, wParam, lParam);
         return 0;
+    }
+    if (msg == WM_PAINT && self) {
+        LRESULT res = DefSubclassProc(hwnd, msg, wParam, lParam);
+        if (GetWindowTextLengthW(hwnd) == 0) {
+            const wchar_t* ph = nullptr;
+            UINT align = DT_LEFT;
+            if (uIdSubclass == 1) {
+                ph = L"Search saved logins...";
+            } else if (uIdSubclass == 2) {
+                ph = L"6-digit code";
+                align = DT_CENTER;
+            } else if (uIdSubclass == 3) {
+                ph = L"e.g. 192.168.1.5:48210";
+            }
+            if (ph) {
+                HDC hdc = GetDC(hwnd);
+                if (hdc) {
+                    RECT rc{};
+                    GetClientRect(hwnd, &rc);
+                    if (align == DT_LEFT) rc.left += self->Scale(2);
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, RGB(0x78, 0x80, 0x94));
+                    HGDIOBJ oldF = SelectObject(hdc, self->m_subFont ? self->m_subFont : self->m_searchFont);
+                    DrawTextW(hdc, ph, -1, &rc, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    SelectObject(hdc, oldF);
+                    ReleaseDC(hwnd, hdc);
+                }
+            }
+        }
+        return res;
     }
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
@@ -1329,13 +1326,12 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 }
             } else {
                 if (inRect(m_importRect)) newSpec = 2;
+                else if (inRect(m_exportRect) && m_revealed) newSpec = 8;
                 else if (inRect(m_revealRect)) newSpec = 3;
                 else if (inRect(m_syncBtnRect)) newSpec = 4;
                 else if (m_revealed) {
-                    RECT rc{};
-                    GetClientRect(hwnd, &rc);
                     int listTop = Scale(150);
-                    int listBottom = (rc.bottom - rc.top) - Scale(58);
+                    int listBottom = m_syncBtnRect.top - Scale(10);
                     if (y >= listTop && y <= listBottom) {
                         for (size_t i = 0; i < m_itemRects.size(); ++i) {
                             if (inRect(m_itemRects[i])) {
@@ -1454,11 +1450,12 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             } else if (inRect(m_importRect)) {
                 Hide();
                 if (m_onImportCsv) m_onImportCsv();
+            } else if (inRect(m_exportRect) && m_revealed) {
+                Hide();
+                if (m_onExportCsv) m_onExportCsv();
             } else if (m_revealed) {
-                RECT rc{};
-                GetClientRect(hwnd, &rc);
                 int listTop = Scale(150);
-                int listBottom = (rc.bottom - rc.top) - Scale(58);
+                int listBottom = m_syncBtnRect.top - Scale(10);
                 if (y >= listTop && y <= listBottom) {
                     for (size_t i = 0; i < m_itemRects.size() && i < m_filteredCreds.size(); ++i) {
                         if (inRect(m_itemRects[i])) {

@@ -545,6 +545,42 @@ int ImportCredentialsFromCsv(const std::wstring& csvPath) {
     return added;
 }
 
+static std::string EscapeCsvFieldUtf8(const std::string& s) {
+    bool needQuote = false;
+    for (char ch : s) {
+        if (ch == ',' || ch == '"' || ch == '\r' || ch == '\n') {
+            needQuote = true;
+            break;
+        }
+    }
+    if (!needQuote) return s;
+    std::string out;
+    out.reserve(s.size() + 4);
+    out.push_back('"');
+    for (char ch : s) {
+        if (ch == '"') out.push_back('"');
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
+}
+
+int ExportCredentialsToCsv(const std::wstring& csvPath) {
+    auto creds = LoadSavedCredentials();
+    std::ofstream ofs(csvPath, std::ios::binary | std::ios::trunc);
+    if (!ofs) return -1;
+    ofs << "name,url,username,password\r\n";
+    int count = 0;
+    for (const auto& c : creds) {
+        ofs << EscapeCsvFieldUtf8(WideToUtf8(c.siteName)) << ","
+            << EscapeCsvFieldUtf8(WideToUtf8(c.url)) << ","
+            << EscapeCsvFieldUtf8(WideToUtf8(c.username)) << ","
+            << EscapeCsvFieldUtf8(WideToUtf8(c.password)) << "\r\n";
+        ++count;
+    }
+    return count;
+}
+
 std::wstring ExtractRegistrableDomain(const std::wstring& urlOrHost) {
     std::wstring s = urlOrHost;
     for (auto& ch : s) ch = static_cast<wchar_t>(towlower(ch));
