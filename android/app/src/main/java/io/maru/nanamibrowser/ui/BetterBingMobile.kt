@@ -312,6 +312,18 @@ html.nb-mode-images .iuscp, html.nb-mode-videos .mc_vtvc {
   border-radius: 12px !important;
   overflow: hidden !important;
 }
+html.nb-mode-videos .dg_u,
+html.nb-mode-videos .mmgrid > div,
+html.nb-mode-videos .vr_c {
+  padding: 6px !important;
+  box-sizing: border-box !important;
+}
+html.nb-mode-videos .mc_vtvc {
+  margin-bottom: 12px !important;
+}
+html.nb-mode-videos .mc_vtvc_meta {
+  padding: 10px 12px !important;
+}
 `;
 
   const syncTheme = () => {
