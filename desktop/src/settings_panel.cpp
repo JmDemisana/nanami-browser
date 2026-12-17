@@ -181,10 +181,10 @@ bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
         m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kUrlEditId)), hInstance, nullptr
     );
     if (m_nameEdit) {
-        SendMessageW(m_nameEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Engine name (e.g. DuckDuckGo)"));
+        SetWindowSubclass(m_nameEdit, SettingsPanel::ChildEditProc, 1, reinterpret_cast<DWORD_PTR>(this));
     }
     if (m_urlEdit) {
-        SendMessageW(m_urlEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"https://example.com/search?q=%s"));
+        SetWindowSubclass(m_urlEdit, SettingsPanel::ChildEditProc, 2, reinterpret_cast<DWORD_PTR>(this));
     }
 
     RebuildResources();
@@ -268,27 +268,35 @@ void SettingsPanel::ComputeLayout() {
     m_backRect = { Scale(10), Scale(12), Scale(10) + closeSz, Scale(12) + closeSz };
 
     if (m_searchEngineMode) {
-        int addCardH = Scale(194);
-        int addTop = (std::max)(Scale(210), h - addCardH - pad);
+        int addCardH = Scale(216);
+        int addTop = (std::max)(Scale(200), h - addCardH - pad);
         m_addCardRect = { pad, addTop, w - pad, addTop + addCardH };
 
         int editPadX = pad + Scale(12);
         int editW = (w - pad) - editPadX - Scale(12);
-        int editH = Scale(26);
-        int nameTop = addTop + Scale(30);
-        int urlTop = nameTop + editH + Scale(8);
-        if (m_nameEdit) MoveWindow(m_nameEdit, editPadX, nameTop, editW, editH, TRUE);
-        if (m_urlEdit) MoveWindow(m_urlEdit, editPadX, urlTop, editW, editH, TRUE);
+        int boxH = Scale(34);
+        int innerH = Scale(18);
+        int innerPadX = Scale(10);
+        int nameTop = addTop + Scale(32);
+        int urlTop = nameTop + boxH + Scale(8);
+        m_nameBoxRect = { editPadX, nameTop, editPadX + editW, nameTop + boxH };
+        m_urlBoxRect = { editPadX, urlTop, editPadX + editW, urlTop + boxH };
+        if (m_nameEdit) {
+            MoveWindow(m_nameEdit, m_nameBoxRect.left + innerPadX, m_nameBoxRect.top + (boxH - innerH) / 2, (std::max)(Scale(40), editW - innerPadX * 2), innerH, TRUE);
+        }
+        if (m_urlEdit) {
+            MoveWindow(m_urlEdit, m_urlBoxRect.left + innerPadX, m_urlBoxRect.top + (boxH - innerH) / 2, (std::max)(Scale(40), editW - innerPadX * 2), innerH, TRUE);
+        }
 
-        int acRowTop = urlTop + editH + Scale(10);
+        int acRowTop = urlTop + boxH + Scale(10);
         int pillGap = Scale(6);
         int pillW = (editW - Scale(82) - pillGap) / 2;
         int pillX = editPadX + Scale(82);
-        m_newAcBingRect = { pillX, acRowTop, pillX + pillW, acRowTop + Scale(24) };
-        m_newAcGoogleRect = { pillX + pillW + pillGap, acRowTop, editPadX + editW, acRowTop + Scale(24) };
+        m_newAcBingRect = { pillX, acRowTop, pillX + pillW, acRowTop + Scale(26) };
+        m_newAcGoogleRect = { pillX + pillW + pillGap, acRowTop, editPadX + editW, acRowTop + Scale(26) };
 
-        int btnTop = acRowTop + Scale(32);
-        m_addBtnRect = { editPadX, btnTop, editPadX + editW, btnTop + Scale(32) };
+        int btnTop = acRowTop + Scale(34);
+        m_addBtnRect = { editPadX, btnTop, editPadX + editW, btnTop + Scale(34) };
 
         int listBottom = addTop - Scale(10);
         if (m_activeIsCustom) {
@@ -683,8 +691,18 @@ void SettingsPanel::PaintSearchEngines(HDC hdc, int w, int h) {
     FillSmoothRoundRect(hdc, m_addCardRect, static_cast<float>(Scale(16)), kCardBg);
     SelectObject(hdc, m_sectionFont);
     SetTextColor(hdc, kTextPrimary);
-    RECT addTitle{ m_addCardRect.left + Scale(12), m_addCardRect.top + Scale(8), m_addCardRect.right - Scale(12), m_addCardRect.top + Scale(24) };
+    RECT addTitle{ m_addCardRect.left + Scale(12), m_addCardRect.top + Scale(10), m_addCardRect.right - Scale(12), m_addCardRect.top + Scale(26) };
     DrawTextW(hdc, L"Add custom engine", -1, &addTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    // Polished rounded One UI input pill frames around Name and URL text boxes
+    auto drawInputPill = [&](const RECT& box, HWND editHwnd) {
+        bool focused = (editHwnd && GetFocus() == editHwnd);
+        RECT borderRc{ box.left - 1, box.top - 1, box.right + 1, box.bottom + 1 };
+        FillSmoothRoundRect(hdc, borderRc, static_cast<float>(Scale(11)), focused ? kOneUiBlue : kDividerCol);
+        FillSmoothRoundRect(hdc, box, static_cast<float>(Scale(10)), kEditBg);
+    };
+    drawInputPill(m_nameBoxRect, m_nameEdit);
+    drawInputPill(m_urlBoxRect, m_urlEdit);
 
     SelectObject(hdc, m_subFont);
     SetTextColor(hdc, kTextMuted);
@@ -734,6 +752,43 @@ void SettingsPanel::Paint(HDC screenDc) {
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
     m_buf.End(screenDc, w, h);
+}
+
+LRESULT CALLBACK SettingsPanel::ChildEditProc(
+    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData
+) {
+    auto* self = reinterpret_cast<SettingsPanel*>(dwRefData);
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        if (self && self->m_hwnd) InvalidateRect(self->m_hwnd, nullptr, FALSE);
+    }
+    if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && self) {
+        self->SetSearchEngineMode(false);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && wParam == VK_RETURN && self) {
+        if (uIdSubclass == 1 && self->m_urlEdit) SetFocus(self->m_urlEdit);
+        else self->HandleAddCustomEngine();
+        return 0;
+    }
+    if (msg == WM_PAINT && self) {
+        LRESULT res = DefSubclassProc(hwnd, msg, wParam, lParam);
+        if (GetWindowTextLengthW(hwnd) == 0) {
+            const wchar_t* ph = (uIdSubclass == 1) ? L"Engine name (e.g. DuckDuckGo)" : L"https://example.com/search?q=%s";
+            HDC hdc = GetDC(hwnd);
+            if (hdc) {
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, RGB(0x76, 0x7E, 0x92));
+                HGDIOBJ oldF = SelectObject(hdc, self->m_subFont ? self->m_subFont : self->m_editFont);
+                DrawTextW(hdc, ph, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                SelectObject(hdc, oldF);
+                ReleaseDC(hwnd, hdc);
+            }
+        }
+        return res;
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 LRESULT CALLBACK SettingsPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -895,6 +950,14 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     ReloadEngines();
                     if (m_onSearchEngineChanged) m_onSearchEngineChanged();
                     InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (inRect(m_nameBoxRect) && m_nameEdit) {
+                    SetFocus(m_nameEdit);
+                    return 0;
+                }
+                if (inRect(m_urlBoxRect) && m_urlEdit) {
+                    SetFocus(m_urlEdit);
                     return 0;
                 }
                 if (inRect(m_addBtnRect)) {

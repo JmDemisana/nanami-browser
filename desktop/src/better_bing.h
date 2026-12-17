@@ -110,8 +110,10 @@ html, body {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Park Bing's legacy header off-flow once BetterBing bar is mounted */
+/* Park Bing's legacy & sticky headers off-flow once BetterBing bar is mounted */
 html.nb-ready #b_header,
+html.nb-ready body.b_pinhead #b_header,
+html.nb-ready #b_header.sbi-header-pinned,
 html.nb-ready header:not(#nanami-bing-bar) {
   position: fixed !important;
   top: -9999px !important;
@@ -130,7 +132,7 @@ html.nb-ready header:not(#nanami-bing-bar) {
 #nanami-bing-bar {
   position: sticky !important;
   top: 0 !important;
-  z-index: 99990 !important;
+  z-index: 900 !important;
   width: 100% !important;
   box-sizing: border-box !important;
   background: var(--nb-bar) !important;
@@ -367,9 +369,9 @@ html.nb-mode-videos .nb-inner {
 .nb-tab:hover { color: var(--nb-text) !important; background: var(--nb-surface-2) !important; }
 .nb-tab.active { color: var(--nb-accent) !important; font-weight: 600 !important; background: var(--nb-accent-soft) !important; }
 
-/* Strip Bing ads, Related Searches, nags & clutter completely */
+/* Strip Bing ads, Related Searches, Feedback buttons, nags & clutter completely */
 .b_ad, .b_adTop, .b_adBottom, .b_adLastChild,
-#b_fdbk, .fdbk_thmb, .b_msg, #bnp_container, .bnp_cookie_banner,
+#b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, .b_msg, #bnp_container, .bnp_cookie_banner,
 .b_scopebar_promo, #qs_searchBoxOuter,
 .b_rs, .br-card, .richrswrapper, .rsExplr, .nb-hide-rs,
 #b_results > li:has(.b_rs),
@@ -610,21 +612,21 @@ html.nb-mode-web #b_results img, html.nb-mode-web #b_context img { max-width: 10
 #b_results .b_vlist2col > ul { width: 100% !important; margin: 0 !important; padding: 0 !important; }
 
 /* Optimized Bing Images UI (both classic /images/search and vNext /images/vnext/search) */
+/* Let Bing's full-width masonry measure cleanly with zero right-edge clipping */
 html.nb-mode-images #b_content,
 html.nb-mode-images #mmComponent_images_2,
 html.nb-mode-images .dgControl,
 html.nb-mode-images main {
   width: 100% !important;
-  max-width: 1380px !important;
+  max-width: 100% !important;
   min-width: 0 !important;
-  margin-left: auto !important;
-  margin-right: auto !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
   background: var(--nb-bg) !important;
   box-sizing: border-box !important;
 }
-html.nb-mode-images #b_content,
-html.nb-mode-images main {
-  padding: 12px 20px 36px !important;
+html.nb-mode-images #b_content {
+  padding: 10px 20px 36px !important;
 }
 html.nb-mode-images .imgpt,
 html.nb-mode-images .iuscp,
@@ -649,12 +651,15 @@ html.nb-mode-images #rfPane {
 html.nb-mode-videos #b_content,
 html.nb-mode-videos #vm_c {
   width: 100% !important;
-  max-width: 1380px !important;
+  max-width: 100% !important;
   min-width: 0 !important;
-  margin: 0 auto !important;
-  padding: 12px 20px 36px !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
   background: var(--nb-bg) !important;
   box-sizing: border-box !important;
+}
+html.nb-mode-videos #b_content {
+  padding: 12px 24px 36px !important;
 }
 html.nb-mode-videos #vm_c { padding: 0 !important; }
 html.nb-mode-videos .mc_vtvc,
@@ -664,6 +669,10 @@ html.nb-mode-videos .dg_u .mc_vtvc {
   border-radius: 14px !important;
   overflow: hidden !important;
   transition: border-color 0.15s ease !important;
+}
+html.nb-mode-videos .mc_vtvc_meta,
+html.nb-mode-videos .mc_vtvc_meta_block {
+  background: transparent !important;
 }
 html.nb-mode-videos .mc_vtvc:hover { border-color: var(--nb-border-hover) !important; }
 html.nb-mode-videos .ftrH,
@@ -864,17 +873,49 @@ inline std::wstring GetBetterBingJs() {
 
   const isWarmBingBrownOrMud = (r, g, b) => {
     if (isOwnPalette(r, g, b)) return false;
-    return r >= 16 && r <= 68 && g >= 14 && g <= 64 && b >= 12 && b <= 60 &&
-           Math.abs(r - g) <= 8 && Math.abs(g - b) <= 8 && (r >= b);
+    return r >= 16 && r <= 78 && g >= 14 && g <= 74 && b >= 12 && b <= 70 &&
+           Math.abs(r - g) <= 10 && Math.abs(g - b) <= 10 && (r >= b);
+  };
+
+  const parseHexOrRgb = (val) => {
+    const s = (val || '').trim();
+    const hm = s.match(/^#([0-9a-f]{6})$/i);
+    if (hm) {
+      return [parseInt(hm[1].slice(0, 2), 16), parseInt(hm[1].slice(2, 4), 16), parseInt(hm[1].slice(4, 6), 16)];
+    }
+    const rm = s.match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/);
+    if (rm) return [+rm[1], +rm[2], +rm[3]];
+    return null;
+  };
+
+  /* Rewrite ALL of Bing's dynamic warm-brown Fluent CSS variables (--ksd, --trr, --rcr, etc.) to cool obsidian */
+  const rewriteBrownVars = () => {
+    const root = document.documentElement;
+    if (!root || !root.classList.contains('nanami-bing-dark')) return;
+    const targets = [root, document.body].filter(Boolean);
+    for (const el of targets) {
+      const cs = getComputedStyle(el);
+      for (let i = 0; i < cs.length; i++) {
+        const name = cs[i];
+        if (!name.startsWith('--') || name.startsWith('--nb-')) continue;
+        const rgb = parseHexOrRgb(cs.getPropertyValue(name));
+        if (!rgb) continue;
+        const [r, g, b] = rgb;
+        if (!isWarmBingBrownOrMud(r, g, b)) continue;
+        const repl = r <= 32 ? '#0d0e12' : (r <= 46 ? '#15171f' : '#1c1f2a');
+        el.style.setProperty(name, repl, 'important');
+      }
+    }
   };
 
   const hasWarmGradient = (bgi) =>
     bgi && bgi.includes('gradient') &&
-    /rgb\(\s*(1[6-9]|[2-6]\d)\s*,|rgba\(\s*(1[6-9]|[2-6]\d)\s*,|#1[6-9a-f]|#[234][0-9a-f]/i.test(bgi);
+    /rgb\(\s*(1[6-9]|[2-7]\d)\s*,|rgba\(\s*(1[6-9]|[2-7]\d)\s*,|#1[6-9a-f]|#[234][0-9a-f]/i.test(bgi);
 
   const scrubHaze = () => {
     const root = document.documentElement;
     if (!root || !root.classList.contains('nanami-bing-dark')) return;
+    rewriteBrownVars();
     const containers = document.querySelectorAll('#b_topw, #b_content, #vm_c, #mmComponent_images_2, main');
     for (const c of containers) {
       const nodes = c.querySelectorAll('div, section, span, aside, article, ul, li, a, button');
@@ -950,13 +991,20 @@ inline std::wstring GetBetterBingJs() {
     if (!acctBtn || !acctMenu) return;
 
     const idh = document.getElementById('id_h');
-    const avatarEl = document.querySelector('#id_p, #id_h img.id_avatar, #id_a img, img[alt*="profile" i]');
-    const avatarSrc = (avatarEl && avatarEl.src && !avatarEl.src.startsWith('data:image/gif')) ? avatarEl.src : '';
-    const signOutA = idh ? [...idh.querySelectorAll('a')].find(a => /sign\s*out/i.test(a.textContent || '') || (a.href || '').includes('/signout')) : null;
+    const idS = document.getElementById('id_s');
+    const idSVisible = !!(idS && (idS.textContent || '').trim() && getComputedStyle(idS).display !== 'none');
+    const avatarEl = document.querySelector('#id_p, #id_h img.id_avatar, #id_a img');
+    const rawAvSrc = (avatarEl && avatarEl.src) ? avatarEl.src.trim() : '';
+    const avatarVisible = !!(avatarEl && getComputedStyle(avatarEl).display !== 'none');
+    const avatarSrc = (rawAvSrc.startsWith('http://') || rawAvSrc.startsWith('https://')) && avatarVisible ? rawAvSrc : '';
+    const signOutA = idh ? [...idh.querySelectorAll('a')].find(a => a.href && (/\/fd\/auth\/signout/i.test(a.href) || /sign\s*out/i.test(a.textContent || '')) && !a.href.startsWith('javascript:')) : null;
     const manageA = idh ? [...idh.querySelectorAll('a')].find(a => /manage\s*account/i.test(a.textContent || '')) : null;
     const emailA = idh ? [...idh.querySelectorAll('a, span, div')].find(e => /@/.test(e.textContent || '') && (e.textContent || '').trim().length < 64) : null;
-    const acctName = ((document.getElementById('id_n')?.textContent || (emailA ? emailA.textContent : '')) || '').trim();
-    const signedIn = !!(avatarSrc || signOutA || acctName);
+    const idNEl = document.getElementById('id_n');
+    const idNText = (idNEl && getComputedStyle(idNEl).display !== 'none') ? (idNEl.textContent || '').trim() : '';
+    const acctName = (idNText || (emailA ? (emailA.textContent || '').trim() : '')).trim();
+    const hasRwPts = !!(txtEl && (txtEl.textContent || '').trim().length > 0);
+    const signedIn = !idSVisible && !!(avatarSrc || signOutA || acctName || hasRwPts);
 
     const sig = signedIn ? ('in|' + avatarSrc + '|' + acctName) : 'out';
     if (acctBtn.dataset.sig === sig) return;

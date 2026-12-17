@@ -63,6 +63,7 @@ private:
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK ChildEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     void RebuildResources();
@@ -144,6 +145,8 @@ private:
     RECT m_activeAcBingRect{};
     RECT m_activeAcGoogleRect{};
     RECT m_addCardRect{};
+    RECT m_nameBoxRect{};
+    RECT m_urlBoxRect{};
     RECT m_newAcBingRect{};
     RECT m_newAcGoogleRect{};
     RECT m_addBtnRect{};

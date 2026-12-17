@@ -114,7 +114,7 @@ html, body {
 #nanami-bing-bar {
   position: sticky !important;
   top: 0 !important;
-  z-index: 99990 !important;
+  z-index: 900 !important;
   width: 100% !important;
   box-sizing: border-box !important;
   background: var(--nb-bar) !important;
@@ -266,7 +266,8 @@ html, body {
   font-weight: 600 !important;
   background: var(--nb-accent-soft) !important;
 }
-.b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .nb-hide-rs, #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
+.b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .nb-hide-rs, #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
+html.nb-img-viewer-open #nanami-bing-bar { display: none !important; }
 #b_context, #b_context > li, #b_context > li.b_ans { position: static !important; top: auto !important; }
 .nb-no-pseudo-bg::before, .nb-no-pseudo-bg::after { background: transparent !important; background-image: none !important; }
 html.nanami-bing-dark .tptt, html.nanami-bing-dark .b_attribution { background: transparent !important; }
@@ -313,15 +314,31 @@ html.nb-mode-images .iuscp, html.nb-mode-videos .mc_vtvc {
 }
 html.nb-mode-videos .dg_u,
 html.nb-mode-videos .mmgrid > div,
-html.nb-mode-videos .vr_c {
+html.nb-mode-videos .vr_c,
+html.nb-mode-videos li {
   padding: 6px !important;
   box-sizing: border-box !important;
+  border: 0 !important;
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+html.nb-mode-videos hr,
+html.nb-mode-videos .b_divider,
+html.nb-mode-videos .dg_u::before,
+html.nb-mode-videos .dg_u::after,
+html.nb-mode-videos .vr_c::before,
+html.nb-mode-videos .vr_c::after {
+  display: none !important;
+  border: 0 !important;
 }
 html.nb-mode-videos .mc_vtvc {
   margin-bottom: 12px !important;
 }
 html.nb-mode-videos .mc_vtvc_meta {
   padding: 10px 12px !important;
+  background: transparent !important;
 }
 `;
 
@@ -352,15 +369,43 @@ html.nb-mode-videos .mc_vtvc_meta {
   };
 
   const isOwn = (r, g, b) => (r===13&&g===14&&b===18) || (r===21&&g===23&&b===31) || (r===28&&g===31&&b===42);
-  const isMud = (r, g, b) => !isOwn(r,g,b) && r >= 16 && r <= 68 && g >= 14 && g <= 64 && b >= 12 && b <= 60 && Math.abs(r - g) <= 8 && Math.abs(g - b) <= 8 && r >= b;
-  const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[6-9]|[2-6]\d)\s*,|rgba\(\s*(1[6-9]|[2-6]\d)\s*,|#1[6-9a-f]|#[234][0-9a-f]/i.test(s);
+  const isMud = (r, g, b) => !isOwn(r,g,b) && r >= 16 && r <= 78 && g >= 14 && g <= 74 && b >= 12 && b <= 70 && Math.abs(r - g) <= 10 && Math.abs(g - b) <= 10 && r >= b;
+  const parseHexOrRgb = (val) => {
+    const s = (val || '').trim();
+    const hm = s.match(/^#([0-9a-f]{6})$/i);
+    if (hm) return [parseInt(hm[1].slice(0,2),16), parseInt(hm[1].slice(2,4),16), parseInt(hm[1].slice(4,6),16)];
+    const rm = s.match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/);
+    return rm ? [+rm[1], +rm[2], +rm[3]] : null;
+  };
+  const rewriteBrownVars = () => {
+    if (!root.classList.contains('nanami-bing-dark')) return;
+    [root, document.body].filter(Boolean).forEach((el) => {
+      const cs = getComputedStyle(el);
+      for (let i = 0; i < cs.length; i++) {
+        const name = cs[i];
+        if (!name.startsWith('--') || name.startsWith('--nb-')) continue;
+        const rgb = parseHexOrRgb(cs.getPropertyValue(name));
+        if (!rgb || !isMud(rgb[0], rgb[1], rgb[2])) continue;
+        el.style.setProperty(name, rgb[0] <= 32 ? '#0d0e12' : (rgb[0] <= 46 ? '#15171f' : '#1c1f2a'), 'important');
+      }
+    });
+  };
+  const syncImageViewerState = () => {
+    if (!isImages) return;
+    const params = new URLSearchParams(location.search);
+    const hasOverlay = params.get('view') === 'detailV2' || !!document.querySelector('#OverlayIFrame, .overlay_container[style*="block"], .img_viewer_open, [aria-modal="true"]');
+    root.classList.toggle('nb-img-viewer-open', hasOverlay);
+  };
+  const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[6-9]|[2-7]\d)\s*,|rgba\(\s*(1[6-9]|[2-7]\d)\s*,|#1[6-9a-f]|#[234][0-9a-f]/i.test(s);
   const scrubHaze = () => {
+    syncImageViewerState();
     document.querySelectorAll('#b_results > li, #b_context > li').forEach((li) => {
       if (li.querySelector('.b_rs, .br-card, .richrswrapper, .rsExplr')) li.classList.add('nb-hide-rs');
       const h = li.querySelector('h2, h3, .b_title, .br-title');
       if (h && /^related searches\b/i.test((h.textContent || '').trim())) li.classList.add('nb-hide-rs');
     });
     if (!root.classList.contains('nanami-bing-dark')) return;
+    rewriteBrownVars();
     document.querySelectorAll('#b_topw div, #b_topw span, #b_topw a, #b_topw button, #b_content div, #b_content section, #b_content a, #b_content button').forEach((el) => {
       if (el.dataset.nbScrubbed === '1' || el.closest('#nanami-bing-bar') || el.closest('.mc_vtvc_th, .b_vidAns, .cico, .imgpt, .iuscp, .vr_th, figure')) return;
       const cs = getComputedStyle(el);
@@ -398,12 +443,16 @@ html.nb-mode-videos .mc_vtvc_meta {
     const acctBtn = document.getElementById('nanami-bing-account');
     const acctMenu = document.getElementById('nanami-bing-acct-menu');
     if (acctBtn && acctMenu) {
+      const idS = document.getElementById('id_s');
+      const idSVis = !!(idS && (idS.textContent || '').trim() && getComputedStyle(idS).display !== 'none');
       const av = document.querySelector('#id_p, #id_h img.id_avatar, #id_a img, #mHeader img.id_avatar');
-      const avSrc = (av && av.src && !av.src.startsWith('data:image/gif')) ? av.src : '';
+      const rawAv = (av && av.src) ? av.src.trim() : '';
+      const avVis = !!(av && getComputedStyle(av).display !== 'none');
+      const avSrc = (rawAv.startsWith('http://') || rawAv.startsWith('https://')) && avVis ? rawAv : '';
       const hdrScope = document.querySelectorAll('#id_h a, #id_d a, #b_header a, #mHeader a, #HBContent a');
       const signOutA = [...hdrScope].find(a => a.href && (/\/fd\/auth\/signout/i.test(a.href) || /sign\s*out/i.test(a.textContent || '')) && !a.href.startsWith('javascript:'));
       const hasRwPoints = !!((document.getElementById('nanami-bing-rewards-txt')?.textContent || '').trim());
-      const signedIn = !!(avSrc || signOutA || hasRwPoints);
+      const signedIn = !idSVis && !!(avSrc || signOutA || hasRwPoints);
       const sig = signedIn ? ('in|' + avSrc) : 'out';
       if (acctBtn.dataset.sig !== sig) {
         acctBtn.dataset.sig = sig;
@@ -515,5 +564,12 @@ html.nb-mode-videos .mc_vtvc_meta {
   setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); resetTop(); }, 180);
   setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); resetTop(); }, 500);
   setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); }, 1100);
+  if (document.body) {
+    let moTimer = 0;
+    new MutationObserver(() => {
+      if (moTimer) return;
+      moTimer = setTimeout(() => { moTimer = 0; syncImageViewerState(); scrubHaze(); syncMeta(); }, 220);
+    }).observe(document.body, { childList: true, subtree: true });
+  }
 })();
 """
