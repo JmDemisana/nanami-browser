@@ -28,12 +28,14 @@ internal const val ANDROID_BETTER_BING_VEIL_JS = """
   if (!/(^|\.)bing\.com$/.test(host)) return;
   if (!(path === '/search' || path.startsWith('/search/') || path.startsWith('/images/search') || path.startsWith('/videos/search') || (path === '/videos' && location.search.includes('q=')))) return;
   if (document.getElementById('nanami-bing-bar') || document.getElementById('nanami-bing-veil')) return;
+  const hostNode = document.body || document.documentElement;
+  if (!hostNode) return;
   const dark = !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches;
   const v = document.createElement('div');
   v.id = 'nanami-bing-veil';
   v.style.cssText = 'position:fixed;inset:0;z-index:2147483640;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:' + (dark ? '#0d0e12' : '#f4f6fa') + ';color:' + (dark ? '#98a0b3' : '#5b6475') + ';font:600 14px/1.2 system-ui,-apple-system,sans-serif;transition:opacity 0.18s ease;';
   v.innerHTML = '<div style="width:28px;height:28px;border-radius:50%;border:3px solid rgba(128,140,168,0.22);border-top-color:#4d9bff;animation:nbSpin 0.72s linear infinite;"></div><div>Working on it...</div><style>@keyframes nbSpin{to{transform:rotate(360deg)}}</style>';
-  (document.body || document.documentElement).appendChild(v);
+  hostNode.appendChild(v);
   setTimeout(() => { try { document.getElementById('nanami-bing-veil')?.remove(); } catch {} }, 1800);
 })();
 """
@@ -48,9 +50,9 @@ internal const val ANDROID_BETTER_BING_JS = """
   const isImages = path.startsWith('/images/search');
   const isVideos = path.startsWith('/videos/search') || (path === '/videos' && location.search.includes('q='));
   if (!isWeb && !isImages && !isVideos) return;
-  window.__nanamiBetterBingMobile = true;
-
   const root = document.documentElement;
+  if (!root || !document.body) return;
+  window.__nanamiBetterBingMobile = true;
   root.classList.add(isImages ? 'nb-mode-images' : (isVideos ? 'nb-mode-videos' : 'nb-mode-web'));
 
   const CSS_TEXT = `

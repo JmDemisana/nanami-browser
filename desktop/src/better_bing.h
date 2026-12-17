@@ -109,8 +109,8 @@ html, body {
   to { transform: rotate(360deg); }
 }
 
-/* Park Bing's legacy header off-flow so #sb_form, #id_rc, and #id_h stay live */
-#b_header {
+/* Park Bing's legacy header off-flow once BetterBing bar is mounted */
+html.nb-ready #b_header {
   position: fixed !important;
   top: -9999px !important;
   left: -9999px !important;
@@ -776,10 +776,12 @@ inline std::wstring GetBetterBingJs() {
   window.__nanamiBetterBing = true;
 
   const CSS_TEXT = __NANAMI_BB_CSS__;
-  const root = document.documentElement;
-  root.classList.add(isImages ? 'nb-mode-images' : (isVideos ? 'nb-mode-videos' : 'nb-mode-web'));
+  const modeClass = isImages ? 'nb-mode-images' : (isVideos ? 'nb-mode-videos' : 'nb-mode-web');
 
   const syncTheme = () => {
+    const root = document.documentElement;
+    if (!root) return;
+    root.classList.add(modeClass);
     const b = document.body;
     const bodyDark = (b && b.classList.contains('b_dark')) || root.classList.contains('b_dark');
     const bodyLight = b && (b.classList.contains('b_light') || b.classList.contains('b_white'));
@@ -788,6 +790,8 @@ inline std::wstring GetBetterBingJs() {
   };
 
   const ensureStyleAndVeil = () => {
+    const root = document.documentElement;
+    if (!root) return false;
     syncTheme();
     if (!document.getElementById('nanami-better-bing-style')) {
       const st = document.createElement('style');
@@ -801,6 +805,7 @@ inline std::wstring GetBetterBingJs() {
       veil.innerHTML = '<div class="nb-veil-spinner"></div><div class="nb-veil-label">Working on it...</div>';
       (document.body || root).appendChild(veil);
     }
+    return true;
   };
 
   const hideVeil = () => {
@@ -812,11 +817,17 @@ inline std::wstring GetBetterBingJs() {
     setTimeout(() => { try { veil.remove(); } catch {} }, 220);
   };
 
-  ensureStyleAndVeil();
+  if (!ensureStyleAndVeil()) {
+    const bootObs = new MutationObserver(() => {
+      if (ensureStyleAndVeil()) bootObs.disconnect();
+    });
+    bootObs.observe(document, { childList: true });
+  }
   setTimeout(hideVeil, 1600);
 
   const syncKg = () => {
-    if (!isWeb) return;
+    const root = document.documentElement;
+    if (!isWeb || !root) return;
     const side = document.getElementById('b_context');
     let hasKg = false;
     if (side) {
@@ -855,7 +866,8 @@ inline std::wstring GetBetterBingJs() {
   /* Eliminate Bing's warm-grey gradient haze & mismatched dark grey wrappers everywhere */
   const isBingMudGrey = (r, g, b) => r >= 16 && r <= 48 && Math.abs(r - g) <= 6 && Math.abs(g - b) <= 6;
   const scrubHaze = () => {
-    if (!root.classList.contains('nanami-bing-dark')) return;
+    const root = document.documentElement;
+    if (!root || !root.classList.contains('nanami-bing-dark')) return;
     const containers = document.querySelectorAll('#b_topw, #b_content, #vm_c, #mmComponent_images_2');
     for (const c of containers) {
       const nodes = c.querySelectorAll('div, section, span, aside, article, ul, li');
@@ -1050,6 +1062,7 @@ inline std::wstring GetBetterBingJs() {
       '</div>';
 
     document.body.insertBefore(bar, document.body.firstChild);
+    if (document.documentElement) document.documentElement.classList.add('nb-ready');
 
     const form = document.getElementById('nanami-bing-form');
     const input = document.getElementById('nanami-bing-input');
@@ -1146,18 +1159,24 @@ inline std::wstring GetBetterBingJs() {
     }
   };
 
-  document.addEventListener('DOMContentLoaded', () => {
+  const onReady = () => {
     applyAll();
     setTimeout(applyAll, 300);
     setTimeout(applyAll, 1000);
-    if (document.body) {
+    if (document.body && !window.__nanamiBetterBingObs) {
+      window.__nanamiBetterBingObs = true;
       let t = 0;
       new MutationObserver(() => {
         if (t) return;
         t = setTimeout(() => { t = 0; syncTheme(); syncKg(); syncRewardsAndAccount(); syncTabs(); scrubHaze(); }, 250);
       }).observe(document.body, { childList: true, subtree: true });
     }
-  }, { once: true });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', onReady, { once: true });
+  } else {
+    onReady();
+  }
 })();
 )JS";
     return js;
