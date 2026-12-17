@@ -294,13 +294,20 @@ jobs:
           ls -lh release-assets/
 
           NOTES="Channel: **${CHANNEL}** — **${BUILD_LABEL}** (buildCode \`${BUILD_CODE}\`, commit \`${SHORT_SHA}\`)."
+          if [ "${CHANNEL}" = "rotator" ]; then
+            RELEASE_FLAGS=(--prerelease --latest=false)
+          else
+            RELEASE_FLAGS=(--prerelease=false --latest)
+          fi
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release edit "${RELEASE_TAG}" \
               --title "Nanami Browser (${BUILD_LABEL})" \
-              --notes "${NOTES}"
+              --notes "${NOTES}" \
+              "${RELEASE_FLAGS[@]}"
             gh release upload "${RELEASE_TAG}" release-assets/* --clobber
           else
             gh release create "${RELEASE_TAG}" release-assets/* \
               --title "Nanami Browser (${BUILD_LABEL})" \
-              --notes "${NOTES}"
+              --notes "${NOTES}" \
+              "${RELEASE_FLAGS[@]}"
           fi
