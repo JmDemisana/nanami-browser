@@ -1488,13 +1488,14 @@ private fun buildNanamiErrorPageHtml(
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no" />
 <title>$safeTitle</title>
 <style>
   html, body {
     margin: 0; min-height: 100%; background: #0d0e12; color: #f5f6fa;
     font-family: system-ui, -apple-system, sans-serif;
     display: flex; align-items: center; justify-content: center; user-select: none;
+    touch-action: pan-y;
   }
   .wrap { max-width: 420px; width: 100%; padding: 28px 22px; text-align: center; }
   .nami-img { width: 164px; height: 164px; object-fit: contain; margin-bottom: 16px; }
@@ -1534,7 +1535,7 @@ private fun buildStartPageHtml(isTablet: Boolean): String {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no" />
 <title>Nanami Browser</title>
 <style>
   html, body {
@@ -1542,6 +1543,7 @@ private fun buildStartPageHtml(isTablet: Boolean): String {
     font-family: system-ui, -apple-system, sans-serif;
     display: flex; align-items: center; justify-content: center;
     padding: 0 24px; text-align: center; user-select: none;
+    touch-action: manipulation; overflow: hidden;
   }
   p { margin: 0; font-size: 15px; color: #ffffff; opacity: 0.90; }
 </style>
@@ -1683,6 +1685,14 @@ fun NanamiBrowserScreen(
         }
     }
 
+    fun setWebViewZoomAllowed(wv: WebView?, allow: Boolean) {
+        wv?.settings?.apply {
+            setSupportZoom(allow)
+            builtInZoomControls = allow
+            displayZoomControls = false
+        }
+    }
+
     fun loadStartPage(wv: WebView?) {
         isStartPage = true
         isShowingErrorPage = false
@@ -1690,6 +1700,7 @@ fun NanamiBrowserScreen(
         currentUrl = ""
         blockedOnPage = 0
         onTitleChanged("Nanami Browser")
+        setWebViewZoomAllowed(wv, false)
         wv?.loadDataWithBaseURL("about:blank", buildStartPageHtml(isTablet), "text/html", "UTF-8", null)
     }
 
@@ -1709,6 +1720,7 @@ fun NanamiBrowserScreen(
     fun navigate(url: String) {
         isStartPage = false
         isShowingErrorPage = false
+        setWebViewZoomAllowed(webViewRef, true)
         currentUrl = url
         blockedOnPage = 0
         mobileRailOpen = false
@@ -2134,6 +2146,7 @@ fun NanamiBrowserScreen(
                                     val html = buildNanamiErrorPageHtml(isSignal, title, detail, codeLabel, failed)
                                     lastErrorHtml = html
                                     view?.stopLoading()
+                                    setWebViewZoomAllowed(view, false)
                                     view?.post {
                                         view.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
                                     }
@@ -2159,6 +2172,7 @@ fun NanamiBrowserScreen(
                                         )
                                         lastErrorHtml = html
                                         view?.stopLoading()
+                                        setWebViewZoomAllowed(view, false)
                                         view?.post {
                                             view.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
                                         }
@@ -2196,6 +2210,7 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
                                         isShowingErrorPage = false
+                                        setWebViewZoomAllowed(view, true)
                                         view?.evaluateJavascript(ANDROID_RESPONSIVE_SEARCH_JS, null)
                                     }
                                     if (!isStartPage && !isShowingErrorPage && !url.isNullOrBlank() && !url.startsWith("file:///android_asset/")) {
