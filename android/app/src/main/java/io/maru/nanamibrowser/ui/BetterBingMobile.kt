@@ -432,33 +432,95 @@ html.nb-mode-videos .mc_vtvc_meta {
     });
   };
 
+  const hbMeta = { fetched: false, loaded: false, signedIn: false, avatar: '', name: '', rwPoints: '', signInHref: '', signOutHref: '' };
+  const isHiddenAttr = (el) => {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.classList && cur.classList.contains('b_hide')) return true;
+      const st = (cur.getAttribute && cur.getAttribute('style')) || '';
+      if (/display\s*:\s*none/i.test(st)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+  const resolveBingUrl = (raw) => {
+    const s = (raw || '').trim();
+    if (!s || s.startsWith('javascript:') || s.startsWith('data:')) return '';
+    try { return new URL(s, location.origin).href; } catch { return ''; }
+  };
+  const fetchMobileHamburgerMeta = () => {
+    if (hbMeta.fetched) return;
+    const fly = document.getElementById('HBFlyoutTop');
+    const mh = document.getElementById('mHamburger');
+    if (!fly && !mh) return;
+    hbMeta.fetched = true;
+    const iid = (fly && fly.getAttribute('_iid')) || 'SERP.6000';
+    const ig = (window._G && window._G.IG) ? ('&IG=' + encodeURIComponent(window._G.IG)) : '';
+    const imgFlag = isImages ? '&src=img' : '';
+    const ep = '/Identity/Hamburger?n=1&IID=' + encodeURIComponent(iid) + ig + imgFlag + '&ru=' + encodeURIComponent(location.href);
+    fetch(ep, { credentials: 'include' })
+      .then(r => r.ok ? r.text() : '')
+      .then(html => {
+        if (!html || html.length < 40) return;
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const hbS = doc.getElementById('hb_s');
+        const hbSVis = !!(hbS && (hbS.textContent || '').trim() && !isHiddenAttr(hbS));
+        const hbN = doc.getElementById('hb_n');
+        const hbName = (hbN && !isHiddenAttr(hbN)) ? (hbN.textContent || '').trim() : '';
+        const hbImg = doc.querySelector('#hb_p img, img.hb_pimg');
+        const hbRaw = (hbImg && !isHiddenAttr(hbImg)) ? ((hbImg.getAttribute('src') || '').trim()) : '';
+        const hbAv = (hbRaw && !hbRaw.startsWith('data:') && !/anon_200px/i.test(hbRaw)) ? resolveBingUrl(hbRaw) : '';
+        const flyRc = doc.getElementById('fly_id_rc') || doc.getElementById('id_rc') || doc.querySelector('.points-container');
+        const rwM = ((flyRc ? flyRc.textContent : '') || '').match(/\d[\d,]*/);
+        const siA = doc.querySelector('#HBSignIn a[href*="/fd/auth/signin"], a[href*="/fd/auth/signin"]');
+        const soA = [...doc.querySelectorAll('a[href]')].find(a =>
+          (/\/fd\/auth\/signout/i.test(a.getAttribute('href') || '') || /sign\s*out/i.test(a.textContent || '')) &&
+          !(a.getAttribute('href') || '').trim().startsWith('javascript:')
+        );
+        hbMeta.rwPoints = (rwM && rwM[0]) ? rwM[0] : '';
+        hbMeta.avatar = hbAv;
+        hbMeta.name = hbName;
+        hbMeta.signInHref = siA ? resolveBingUrl(siA.getAttribute('href')) : '';
+        hbMeta.signOutHref = soA ? resolveBingUrl(soA.getAttribute('href')) : '';
+        hbMeta.signedIn = !hbSVis && !!(hbName || hbAv || hbMeta.signOutHref || hbMeta.rwPoints);
+        hbMeta.loaded = true;
+        syncMeta();
+      })
+      .catch(() => {});
+  };
+
   const syncMeta = () => {
+    fetchMobileHamburgerMeta();
     const rwPill = document.getElementById('nanami-bing-rewards');
     const rwTxt = document.getElementById('nanami-bing-rewards-txt');
     if (rwPill && rwTxt) {
-      const rc = document.getElementById('id_rc') || document.getElementById('rh_rwm') || document.querySelector('.points-container') || document.getElementById('id_rh_w');
+      const rc = document.getElementById('id_rc') || document.getElementById('rh_rwm') || document.getElementById('fly_id_rc') || document.querySelector('.points-container') || document.getElementById('id_rh_w');
       const m = ((rc ? rc.textContent : '') || '').match(/\d[\d,]*/);
-      if (m && m[0]) { rwTxt.textContent = m[0]; rwPill.classList.add('show'); }
+      const pts = (m && m[0]) ? m[0] : hbMeta.rwPoints;
+      if (pts) { rwTxt.textContent = pts; rwPill.classList.add('show'); }
+      else { rwTxt.textContent = ''; rwPill.classList.remove('show'); }
     }
     const acctBtn = document.getElementById('nanami-bing-account');
     const acctMenu = document.getElementById('nanami-bing-acct-menu');
     if (acctBtn && acctMenu) {
       const idS = document.getElementById('id_s');
       const idSVis = !!(idS && (idS.textContent || '').trim() && getComputedStyle(idS).display !== 'none');
-      const av = document.querySelector('#id_p, #id_h img.id_avatar, #id_a img, #mHeader img.id_avatar');
+      const av = document.querySelector('#id_p, #id_h img.id_avatar, #id_a img, #mHeader img.id_avatar, #hb_p img.hb_pimg');
       const rawAv = (av && av.src) ? av.src.trim() : '';
       const avVis = !!(av && getComputedStyle(av).display !== 'none');
-      const avSrc = (rawAv.startsWith('http://') || rawAv.startsWith('https://')) && avVis ? rawAv : '';
+      const domAvSrc = (rawAv.startsWith('http://') || rawAv.startsWith('https://')) && avVis && !/anon_200px/i.test(rawAv) ? rawAv : '';
+      const avSrc = domAvSrc || hbMeta.avatar;
       const hdrScope = document.querySelectorAll('#id_h a, #id_d a, #b_header a, #mHeader a, #HBContent a');
       const signOutA = [...hdrScope].find(a => a.href && (/\/fd\/auth\/signout/i.test(a.href) || /sign\s*out/i.test(a.textContent || '')) && !a.href.startsWith('javascript:'));
       const hasRwPoints = !!((document.getElementById('nanami-bing-rewards-txt')?.textContent || '').trim());
-      const signedIn = !idSVis && !!(avSrc || signOutA || hasRwPoints);
-      const sig = signedIn ? ('in|' + avSrc) : 'out';
+      const signedIn = !idSVis && !!(avSrc || signOutA || hasRwPoints || (hbMeta.loaded && hbMeta.signedIn));
+      const acctName = hbMeta.name || '';
+      const sig = signedIn ? ('in|' + avSrc + '|' + acctName) : 'out';
       if (acctBtn.dataset.sig !== sig) {
         acctBtn.dataset.sig = sig;
         if (signedIn) {
           if (avSrc) { acctBtn.classList.add('has-avatar'); acctBtn.innerHTML = '<img alt="Account"/>'; acctBtn.querySelector('img').src = avSrc; }
-          else { acctBtn.classList.remove('has-avatar'); acctBtn.textContent = 'Account'; }
+          else { acctBtn.classList.remove('has-avatar'); acctBtn.textContent = acctName ? acctName.slice(0, 12) : 'Account'; }
           acctMenu.innerHTML =
             '<a class="nb-acct-item" href="https://rewards.bing.com/">Microsoft Rewards</a>' +
             '<a class="nb-acct-item" href="https://account.microsoft.com/">Manage account</a>' +
@@ -468,6 +530,7 @@ html.nb-mode-videos .mc_vtvc_meta {
             soBtn.addEventListener('click', (ev) => {
               ev.preventDefault();
               acctMenu.classList.remove('open');
+              if (hbMeta.signOutHref) { location.href = hbMeta.signOutHref; return; }
               const findSo = () => [...document.querySelectorAll('#id_h a, #id_d a, #b_header a, #mHeader a, #HBContent a')].find(x =>
                 x.href && (/\/fd\/auth\/signout/i.test(x.href) || /sign\s*out/i.test(x.textContent || '')) && !x.href.startsWith('javascript:')
               );
@@ -549,7 +612,7 @@ html.nb-mode-videos .mc_vtvc_meta {
     acctBtn.addEventListener('click', e => {
       e.stopPropagation();
       if ((acctBtn.dataset.sig || '').startsWith('in|')) acctMenu.classList.toggle('open');
-      else location.href = 'https://www.bing.com/fd/auth/signin/v2?action=interactive&return_url=' + encodeURIComponent(location.href);
+      else location.href = hbMeta.signInHref || ('https://www.bing.com/fd/auth/signin/v2?action=interactive&provider=windows_live_id&src=EXPLICIT&device=mobile&return_url=' + encodeURIComponent(location.href));
     });
     document.addEventListener('click', e => { if (!acctMenu.contains(e.target) && e.target !== acctBtn) acctMenu.classList.remove('open'); });
   }

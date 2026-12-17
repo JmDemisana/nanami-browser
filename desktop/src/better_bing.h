@@ -1143,7 +1143,10 @@ inline std::wstring GetBetterBingJs() {
       if ((acctBtn.dataset.sig || '').startsWith('in|')) {
         acctMenu.classList.toggle('open');
       } else {
-        location.href = 'https://www.bing.com/fd/auth/signin/v2?action=interactive&return_url=' + encodeURIComponent(location.href);
+        const nativeSi = [...document.querySelectorAll('#id_h a[href], #b_header a[href]')].find(a =>
+          /\/fd\/auth\/signin/i.test(a.href || '') && !(a.href || '').startsWith('javascript:')
+        );
+        location.href = nativeSi ? nativeSi.href : ('https://www.bing.com/fd/auth/signin/v2?action=interactive&provider=windows_live_id&src=EXPLICIT&return_url=' + encodeURIComponent(location.href));
       }
     });
     document.addEventListener('click', (e) => {

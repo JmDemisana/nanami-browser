@@ -229,6 +229,23 @@ private fun isGoogleAuthUrl(url: String?): Boolean {
         host == "consent.google.com"
 }
 
+private fun isMicrosoftAuthUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase().orEmpty()
+    val path = uri.path?.lowercase().orEmpty()
+    if (host.isBlank()) return false
+    return host == "login.microsoftonline.com" ||
+        host == "login.live.com" ||
+        host == "account.live.com" ||
+        host == "account.microsoft.com" ||
+        host == "login.microsoft.com" ||
+        host.endsWith(".msauth.net") ||
+        host.endsWith(".msftauth.net") ||
+        ((host == "bing.com" || host.endsWith(".bing.com")) &&
+            (path.startsWith("/fd/auth/") || path.startsWith("/identity/")))
+}
+
 private data class UserScriptItem(
     val id: String,
     val name: String,
@@ -2119,7 +2136,8 @@ fun NanamiBrowserScreen(
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString() ?: return null
                                     if (request.isForMainFrame) return null
-                                    if (isGoogleAuthUrl(currentUrl) || isGoogleAuthUrl(reqUrl)) return null
+                                    if (isGoogleAuthUrl(currentUrl) || isGoogleAuthUrl(reqUrl) ||
+                                        isMicrosoftAuthUrl(currentUrl) || isMicrosoftAuthUrl(reqUrl)) return null
                                     if (!youtubeAdblockEnabled && isYouTubeUrlMobile(currentUrl)) return null
                                     if (NanamiCore.adblockShouldBlock(reqUrl, currentUrl, 0)) {
                                         blockedOnPage += 1

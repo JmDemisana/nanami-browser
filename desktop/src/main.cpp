@@ -1413,6 +1413,21 @@ private:
         return dom == L"youtube.com" || dom == L"youtu.be";
     }
 
+    bool IsAuthBypassUrl(const std::wstring& url) const {
+        if (url.empty()) return false;
+        std::wstring lower = url;
+        for (auto& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
+        return lower.find(L"://accounts.google.") != std::wstring::npos ||
+               lower.find(L"://login.microsoftonline.com") != std::wstring::npos ||
+               lower.find(L"://login.live.com") != std::wstring::npos ||
+               lower.find(L"://account.live.com") != std::wstring::npos ||
+               lower.find(L"://account.microsoft.com") != std::wstring::npos ||
+               lower.find(L".msauth.net/") != std::wstring::npos ||
+               lower.find(L".msftauth.net/") != std::wstring::npos ||
+               lower.find(L"bing.com/fd/auth/") != std::wstring::npos ||
+               lower.find(L"bing.com/identity/") != std::wstring::npos;
+    }
+
     bool ShouldBlockYouTubeNow() const {
         return m_youtubeAdblockEnabled && !m_core.AdblockIsSitePaused(L"youtube.com");
     }
@@ -1690,7 +1705,8 @@ private:
                 }
 
                 bool skipYt = !m_youtubeAdblockEnabled && IsYouTubeUrl(pageUrl);
-                bool shouldBlock = !skipYt && (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
+                bool skipAuth = IsAuthBypassUrl(pageUrl) || IsAuthBypassUrl(url);
+                bool shouldBlock = !skipYt && !skipAuth && (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
                 if (shouldBlock) {
                     std::wstring params = L"{\"requestId\":\"" + reqId + L"\",\"errorReason\":\"BlockedByClient\"}";
                     sender->CallDevToolsProtocolMethod(L"Fetch.failRequest", params.c_str(), nullptr);
