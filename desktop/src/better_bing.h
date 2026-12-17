@@ -1169,16 +1169,28 @@ inline std::wstring GetBetterBingJs() {
   /* Auto-expand AI Overview & inline "Show more" / "See more" blocks and hide Show more/less controls safely */
   const autoExpandShowMore = () => {
     const scope = document.querySelectorAll(
-      '#b_topw button, #b_topw [role="button"], #b_topw a,' +
-      '#b_pole button, #b_pole [role="button"], #b_pole a,' +
-      '#b_results button, #b_results [role="button"], #b_results a,' +
-      '#b_context button, #b_context [role="button"], #b_context a'
+      '#b_topw button, #b_topw [role="button"], #b_topw a, #b_topw [aria-expanded],' +
+      '#b_topw [class*="see_more" i], #b_topw [class*="show_more" i], #b_topw [class*="seemore" i], #b_topw [class*="showmore" i], #b_topw [class*="expand-btn" i], #b_topw [class*="expand_btn" i],' +
+      '#b_pole button, #b_pole [role="button"], #b_pole a, #b_pole [aria-expanded],' +
+      '#b_pole [class*="see_more" i], #b_pole [class*="show_more" i], #b_pole [class*="seemore" i], #b_pole [class*="showmore" i], #b_pole [class*="expand-btn" i], #b_pole [class*="expand_btn" i],' +
+      '#b_results button, #b_results [role="button"], #b_results a, #b_results [aria-expanded],' +
+      '#b_results [class*="see_more" i], #b_results [class*="show_more" i], #b_results [class*="seemore" i], #b_results [class*="showmore" i], #b_results [class*="expand-btn" i], #b_results [class*="expand_btn" i],' +
+      '#b_context button, #b_context [role="button"], #b_context a, #b_context [aria-expanded],' +
+      '#b_context [class*="see_more" i], #b_context [class*="show_more" i], #b_context [class*="seemore" i], #b_context [class*="showmore" i], #b_context [class*="expand-btn" i], #b_context [class*="expand_btn" i]'
     );
+    const moreRe = /^(?:show|see|read|view)\s+more(?:\s+(?:definitions|text|content|details))?[\s\u25B2\u25B4\u25BC\u25BE\u203A\u2026›>▾⌄↓↑▴⌃.]*$/i;
+    const lessRe = /^(?:show|see|read|view)\s+less(?:\s+(?:definitions|text|content|details))?[\s\u25B2\u25B4\u25BC\u25BE\u203A\u2026›>▾⌄↓↑▴⌃.]*$/i;
     const isPureButtonWrap = (el) => {
       if (!el) return false;
-      if (el.querySelector('img, p, article, table, ul, ol, h1, h2, h3, h4, iframe, video, .cht_txt_obs, #b_wpt_container')) return false;
+      if (el.querySelector('p, article, table, ul, ol, h1, h2, h3, h4, iframe, video, .cht_txt_obs, #b_wpt_container')) return false;
+      const imgs = el.querySelectorAll('img');
+      for (let i = 0; i < imgs.length; i++) {
+        const im = imgs[i];
+        const r = im.getBoundingClientRect ? im.getBoundingClientRect() : { width: 0, height: 0 };
+        if (Math.max(im.naturalWidth || 0, r.width || 0, r.height || 0) > 40) return false;
+      }
       const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
-      return t.length <= 28;
+      return t.length <= 36;
     };
     const hideCtl = (node) => {
       if (!isPureButtonWrap(node)) return;
@@ -1192,11 +1204,13 @@ inline std::wstring GetBetterBingJs() {
     const isExpandedNow = (el) => {
       const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
       const l = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
-      return el.getAttribute('aria-expanded') === 'true' ||
-        /^(?:show|see|read|view)\s+less$/i.test(t) ||
-        /^(?:show|see|read|view)\s+less$/i.test(l) ||
-        !!el.closest('[data-expanded="true"]');
+      if (el.getAttribute('aria-expanded') === 'true' || lessRe.test(t) || lessRe.test(l)) return true;
+      if (el.closest('[data-expanded="true"], .b_expanded, .expanded')) return true;
+      const cht = el.closest('#ca_main, .answer_container, .cht_root, .cht_txt_cont')?.querySelector('.cht_txt_obs');
+      if (cht && cht.scrollHeight <= cht.clientHeight + 4 && cht.clientHeight > 60) return true;
+      return false;
     };
+    const now = Date.now();
     scope.forEach((el) => {
       if (el.closest('#nanami-bing-bar, [aria-modal="true"], [role="dialog"], .b_pag, .b_ac_overlay, .acf-accordion-item, .nb-hide-expand, .nb-hide-rs')) return;
       if (el.tagName !== 'BUTTON' && el.closest('button')) return;
@@ -1206,19 +1220,41 @@ inline std::wstring GetBetterBingJs() {
       }
       const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
       const lbl = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
-      const isMore = /^(?:show|see|read|view)\s+more$/i.test(txt) || /^(?:show|see|read|view)\s+more$/i.test(lbl);
-      const isLess = /^(?:show|see|read|view)\s+less$/i.test(txt) || /^(?:show|see|read|view)\s+less$/i.test(lbl);
+      const isMore = moreRe.test(txt) || moreRe.test(lbl);
+      const isLess = lessRe.test(txt) || lessRe.test(lbl);
       const isDedicated = el.matches('button.dict-definition-expand-btn, button.dict-definition-see-more, .b_acf_answer_expansion_control button.acf-button-standard__btn, .b_acf_expansion_control button.acf-button-standard__btn, [data-compactexpansionid] button.acf-button-standard__btn');
       if (!isMore && !isLess && !isDedicated) return;
-      if (isLess || isExpandedNow(el)) {
+      const innerBtn = [...el.querySelectorAll('button, [role="button"]')].find((b) => {
+        const bt = (b.textContent || '').replace(/\s+/g, ' ').trim();
+        return moreRe.test(bt) || lessRe.test(bt);
+      });
+      if (innerBtn) return;
+      if (el.dataset.nbExpDone === '1') {
         hideCtl(el);
-      } else if (isMore || isDedicated) {
+        return;
+      }
+      if (isLess || isExpandedNow(el)) {
+        el.dataset.nbExpDone = '1';
+        hideCtl(el);
+        return;
+      }
+      if (isMore || isDedicated) {
+        const lastTry = +(el.dataset.nbLastTry || 0);
+        if (now - lastTry < 350) return;
         const tries = +(el.dataset.nbExpTries || 0);
-        if (tries < 4) {
-          el.dataset.nbExpTries = String(tries + 1);
-          try { el.click(); } catch {}
-          setTimeout(() => { if (isExpandedNow(el)) hideCtl(el); }, 150);
-        }
+        if (tries >= 3) return;
+        el.dataset.nbExpTries = String(tries + 1);
+        el.dataset.nbLastTry = String(now);
+        const card = el.closest('li, .answer_container, #ca_main, .b_dictans, .b_ans, .b_top, #b_topw') || el.parentElement;
+        const prevH = card ? Math.round(card.getBoundingClientRect().height) : 0;
+        try { el.click(); } catch {}
+        setTimeout(() => {
+          const curH = card ? Math.round(card.getBoundingClientRect().height) : 0;
+          if (!el.isConnected || isExpandedNow(el) || curH > prevH + 20) {
+            el.dataset.nbExpDone = '1';
+            hideCtl(el);
+          }
+        }, 180);
       }
     });
   };
