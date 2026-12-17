@@ -4,12 +4,12 @@
 
 namespace nanami {
 
-// BetterBing v2: Full BetterFacebook-style UI overhaul for Bing All, Web, Images, and Videos.
+// BetterBing v3: Full BetterFacebook-style UI overhaul for Bing All, Web, Images (classic + vNext), and Videos.
 // - Preserves 100% real Bing #sb_form submission and Microsoft Rewards credit.
-// - Shows ONLY All, Web, Images, and Videos tabs; hides everything else.
-// - Shows Microsoft Rewards pill + Account/Sign-in menu right in the header.
-// - Eliminates Bing's dark-grey fade haze everywhere (AI Overview, Dictionary, Wiki, carousels).
-// - Displays a smooth "Working on it..." veil until the overhauled UI is ready.
+// - Shows ONLY All, Web, Images, and Videos tabs (clean deterministic URLs).
+// - Removes Related Searches completely and centers the search bar + results cleanly.
+// - Eliminates all warm brown boxes, pseudo-element fade hazes, and video hover preview overflow.
+// - Shows Microsoft Rewards + Account/Sign-in menu and a smooth "Working on it..." transition veil.
 inline std::wstring GetBetterBingCss() {
     std::wstring css = LR"CSS(
 :root {
@@ -49,7 +49,6 @@ html.nanami-bing-dark .b_dark {
   --nb-gold: #fbbf24;
   --nb-gold-bg: rgba(251, 191, 36, 0.13);
   --nb-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
-  /* Align Bing's internal dark theme variables so zero warm-grey haze appears */
   --b_bg: #0d0e12 !important;
   --bg_pri: #0d0e12 !important;
   --bg-primary: #0d0e12 !important;
@@ -105,12 +104,11 @@ html, body {
   letter-spacing: 0.01em !important;
   color: var(--nb-muted) !important;
 }
-@keyframes nb-spin {
-  to { transform: rotate(360deg); }
-}
+@keyframes nb-spin { to { transform: rotate(360deg); } }
 
 /* Park Bing's legacy header off-flow once BetterBing bar is mounted */
-html.nb-ready #b_header {
+html.nb-ready #b_header,
+html.nb-ready header:not(#nanami-bing-bar) {
   position: fixed !important;
   top: -9999px !important;
   left: -9999px !important;
@@ -124,7 +122,7 @@ html.nb-ready #b_header {
   border: 0 !important;
 }
 
-/* BetterBing Sticky One UI Header */
+/* BetterBing Sticky One UI Header (aligned with centered search column) */
 #nanami-bing-bar {
   position: sticky !important;
   top: 0 !important;
@@ -140,10 +138,15 @@ html.nb-ready #b_header {
 }
 #nanami-bing-bar * { box-sizing: border-box !important; }
 .nb-inner {
-  max-width: 1340px !important;
+  max-width: 980px !important;
   width: 100% !important;
   margin: 0 auto !important;
   padding: 12px 24px 0 !important;
+}
+html.nb-mode-web.nanami-has-kg .nb-inner,
+html.nb-mode-images .nb-inner,
+html.nb-mode-videos .nb-inner {
+  max-width: 1340px !important;
 }
 .nb-top-row {
   display: flex !important;
@@ -165,96 +168,37 @@ html.nb-ready #b_header {
   text-decoration: none !important;
   transition: border-color 0.16s ease, transform 0.16s ease !important;
 }
-.nb-brand:hover {
-  border-color: var(--nb-border-hover) !important;
-  transform: translateY(-1px) !important;
-}
-.nb-search-wrap {
-  position: relative !important;
-  flex: 1 1 0% !important;
-  min-width: 0 !important;
-  max-width: 720px !important;
-}
-.nb-search-box {
+.nb-brand:hover { border-color: var(--nb-border-hover) !important; transform: translateY(-1px) !important; }
+.nb-hint-pill {
   display: flex !important;
   align-items: center !important;
+  justify-content: center !important;
   gap: 8px !important;
-  width: 100% !important;
-  height: 44px !important;
-  padding: 0 6px 0 14px !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  min-height: 40px !important;
+  padding: 6px 16px !important;
   border-radius: 999px !important;
   background: var(--nb-surface) !important;
   border: 1px solid var(--nb-border) !important;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease !important;
-}
-.nb-search-box:focus-within {
-  border-color: var(--nb-accent) !important;
-  box-shadow: 0 0 0 3px var(--nb-accent-soft) !important;
-}
-.nb-search-ico {
-  width: 17px !important;
-  height: 17px !important;
   color: var(--nb-muted) !important;
-  flex: 0 0 auto !important;
-}
-#nanami-bing-input {
-  flex: 1 1 0% !important;
-  min-width: 0 !important;
-  width: 100% !important;
-  height: 100% !important;
-  border: 0 !important;
-  outline: 0 !important;
-  background: transparent !important;
-  color: var(--nb-text) !important;
-  font-size: 14.5px !important;
-  font-family: inherit !important;
-  padding: 0 !important;
-  margin: 0 !important;
-}
-#nanami-bing-input::placeholder { color: var(--nb-muted) !important; }
-.nb-clear-btn {
-  display: none !important;
-  align-items: center !important;
-  justify-content: center !important;
-  width: 28px !important;
-  height: 28px !important;
-  border-radius: 50% !important;
-  border: 0 !important;
-  background: transparent !important;
-  color: var(--nb-muted) !important;
-  cursor: pointer !important;
-  font-size: 17px !important;
-  line-height: 1 !important;
-  flex: 0 0 auto !important;
-  padding: 0 !important;
-}
-.nb-clear-btn.show { display: inline-flex !important; }
-.nb-clear-btn:hover { background: var(--nb-surface-2) !important; color: var(--nb-text) !important; }
-.nb-go-btn {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  gap: 6px !important;
-  height: 32px !important;
-  padding: 0 14px !important;
-  border-radius: 999px !important;
-  border: 0 !important;
-  background: var(--nb-accent) !important;
-  color: #ffffff !important;
   font-size: 13px !important;
-  font-weight: 600 !important;
-  font-family: inherit !important;
-  cursor: pointer !important;
-  flex: 0 0 auto !important;
-  transition: filter 0.14s ease !important;
+  font-weight: 500 !important;
+  text-align: center !important;
+  line-height: 1.3 !important;
+  user-select: none !important;
 }
-.nb-go-btn:hover { filter: brightness(1.1) !important; }
+.nb-hint-ico { width: 15px !important; height: 15px !important; color: var(--nb-accent) !important; flex: 0 0 auto !important; }
+.nb-hint-txt {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
 .nb-actions {
   position: relative !important;
   display: flex !important;
   align-items: center !important;
   gap: 8px !important;
-  margin-left: auto !important;
   flex: 0 0 auto !important;
 }
 #nanami-bing-rewards {
@@ -310,21 +254,9 @@ html.nb-ready #b_header {
   white-space: nowrap !important;
   transition: border-color 0.14s ease, background 0.14s ease !important;
 }
-#nanami-bing-account.has-avatar {
-  padding: 0 5px !important;
-  width: 36px !important;
-}
-#nanami-bing-account:hover {
-  border-color: var(--nb-border-hover) !important;
-  background: var(--nb-surface-2) !important;
-}
-.nb-avatar-img {
-  width: 26px !important;
-  height: 26px !important;
-  border-radius: 50% !important;
-  object-fit: cover !important;
-  display: block !important;
-}
+#nanami-bing-account.has-avatar { padding: 0 5px !important; width: 36px !important; }
+#nanami-bing-account:hover { border-color: var(--nb-border-hover) !important; background: var(--nb-surface-2) !important; }
+.nb-avatar-img { width: 26px !important; height: 26px !important; border-radius: 50% !important; object-fit: cover !important; display: block !important; }
 #nanami-bing-acct-menu {
   display: none !important;
   position: absolute !important;
@@ -398,15 +330,13 @@ html.nb-ready #b_header {
   text-overflow: ellipsis !important;
   white-space: nowrap !important;
 }
-.nb-ac-item:hover, .nb-ac-item.active {
-  background: var(--nb-accent-soft) !important;
-  color: var(--nb-accent) !important;
-}
+.nb-ac-item:hover, .nb-ac-item.active { background: var(--nb-accent-soft) !important; color: var(--nb-accent) !important; }
 
-/* Scope Tabs Row (strictly All, Web, Images, Videos) */
+/* Scope Tabs Row (strictly All, Web, Images, Videos, centered) */
 #nanami-bing-tabs {
   display: flex !important;
   align-items: center !important;
+  justify-content: center !important;
   gap: 6px !important;
   margin-top: 8px !important;
   padding-bottom: 6px !important;
@@ -431,20 +361,78 @@ html.nb-ready #b_header {
   transition: color 0.14s ease, background 0.14s ease !important;
 }
 .nb-tab:hover { color: var(--nb-text) !important; background: var(--nb-surface-2) !important; }
-.nb-tab.active {
-  color: var(--nb-accent) !important;
-  font-weight: 600 !important;
-  background: var(--nb-accent-soft) !important;
-}
+.nb-tab.active { color: var(--nb-accent) !important; font-weight: 600 !important; background: var(--nb-accent-soft) !important; }
 
-/* Strip Bing ads, nags & clutter cleanly */
+/* Strip Bing ads, Related Searches, nags & clutter completely */
 .b_ad, .b_adTop, .b_adBottom, .b_adLastChild,
 #b_fdbk, .fdbk_thmb, .b_msg, #bnp_container, .bnp_cookie_banner,
-.b_scopebar_promo, #qs_searchBoxOuter {
+.b_scopebar_promo, #qs_searchBoxOuter,
+.b_rs, .br-card, .richrswrapper, .rsExplr, .nb-hide-rs,
+#b_results > li:has(.b_rs),
+#b_results > li:has(.richrswrapper),
+#b_context > li:has(.b_rs),
+#b_context > li:has(.richrswrapper),
+#b_topw:has(*)::after {
   display: none !important;
 }
 
-/* All / Web Search Canvas */
+/* Never let sidebar or Related Searches stick/float during scroll */
+#b_context, #b_context > li, #b_context > li.b_ans, #b_content > aside {
+  position: static !important;
+  top: auto !important;
+}
+
+/* Eliminate pseudo-element brown/grey fade overlays stamped by scrubHaze */
+.nb-no-pseudo-bg::before,
+.nb-no-pseudo-bg::after {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+/* Kill Bing's warm brown/mud-grey inline boxes (.tptt, .b_cards, .rc_vlCard, .wr_fav, .cr) */
+html.nanami-bing-dark .tptt,
+html.nanami-bing-dark .b_tpcn .tptt,
+html.nanami-bing-dark .b_attribution {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+html.nanami-bing-dark .wr_fav {
+  background: var(--nb-surface-2) !important;
+  border-radius: 50% !important;
+}
+html.nanami-bing-dark .b_cards,
+html.nanami-bing-dark .rc_vlCard,
+html.nanami-bing-dark .rc_vlCardNm,
+html.nanami-bing-dark .b_acf_card.b_acf_bckgnd,
+html.nanami-bing-dark .b_slideexp .slide,
+html.nanami-bing-dark .b_slideexp .b_cards,
+html.nanami-bing-dark .b_slideexp .cr {
+  background: var(--nb-surface-2) !important;
+  border: 1px solid var(--nb-border) !important;
+}
+
+/* Fix video hover preview overlap inside All ("Videos of ...") */
+#b_results .b_vidAns .mc_vtvc_th {
+  overflow: hidden !important;
+  border-radius: 10px !important;
+  flex-shrink: 0 !important;
+  transform: none !important;
+}
+#b_results .b_vidAns .mc_vtvc_th:hover,
+#b_results .b_vidAns .mc_vtvc:hover .mc_vtvc_th,
+#b_results .b_vidAns .mc_vtvc_htc,
+#b_results .b_vidAns .mc_vtvc_htb {
+  transform: none !important;
+  max-width: 100% !important;
+  left: 0 !important;
+  top: 0 !important;
+}
+#b_results .b_vidAns .mc_vtvc_htc {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+/* Centered All / Web Search Canvas */
 html.nb-mode-web #b_content:not(:has(#b_mcw)) {
   display: flex !important;
   flex-direction: row !important;
@@ -491,13 +479,7 @@ html.nb-mode-web #b_content:has(#b_mcw) {
   background: transparent !important;
 }
 html.nb-mode-web:not(.nanami-has-kg) #b_content:has(#b_mcw) { max-width: 980px !important; }
-html.nb-mode-web #b_content:has(#b_mcw) > main {
-  display: block !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-}
+html.nb-mode-web #b_content:has(#b_mcw) > main { display: block !important; width: 100% !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; }
 html.nb-mode-web #b_mcw {
   display: flex !important;
   flex-direction: row !important;
@@ -523,12 +505,10 @@ html.nb-mode-web #b_mcw {
 }
 html.nb-mode-web #b_mcw > aside { display: contents !important; }
 html.nb-mode-web #b_mcw > #b_results { flex: 1 1 520px !important; min-width: 0 !important; }
-html.nb-mode-web.nanami-has-kg #b_mcw #b_context {
-  flex: 0 0 360px !important;
-  width: 360px !important;
-  max-width: 360px !important;
-}
+html.nb-mode-web.nanami-has-kg #b_mcw #b_context { flex: 0 0 360px !important; width: 360px !important; max-width: 360px !important; }
+)CSS";
 
+    css += LR"CSS(
 #b_tween {
   position: static !important;
   width: 100% !important;
@@ -549,9 +529,7 @@ html.nb-mode-web.nanami-has-kg #b_mcw #b_context {
   list-style: none !important;
 }
 html:not(.nanami-has-kg) #b_context { display: none !important; }
-)CSS";
 
-    css += LR"CSS(
 /* One UI Cards for All / Web */
 html.nb-mode-web #b_results > li.b_algo,
 html.nb-mode-web #b_results > li.b_ans,
@@ -604,8 +582,7 @@ html.nb-mode-web #b_results > li.b_pag {
 #b_results .b_vidAns,
 #b_results .b_entityTP,
 #b_context .b_entityTP,
-#b_context .b_ans,
-#b_context .b_rs {
+#b_context .b_ans {
   width: 100% !important;
   min-width: 0 !important;
   max-width: 100% !important;
@@ -620,10 +597,7 @@ html.nb-mode-web #b_results > li p, html.nb-mode-web #b_results > li span, html.
 html.nb-mode-web #b_context > li p, html.nb-mode-web #b_context > li span, html.nb-mode-web #b_context > li a, html.nb-mode-web #b_context > li div {
   overflow-wrap: anywhere !important;
 }
-html.nb-mode-web #b_results img, html.nb-mode-web #b_context img {
-  max-width: 100% !important;
-  height: auto !important;
-}
+html.nb-mode-web #b_results img, html.nb-mode-web #b_context img { max-width: 100% !important; height: auto !important; }
 #b_results .b_vlist2col, #b_results .b_deepdesk {
   display: grid !important;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)) !important;
@@ -631,23 +605,22 @@ html.nb-mode-web #b_results img, html.nb-mode-web #b_context img {
 }
 #b_results .b_vlist2col > ul { width: 100% !important; margin: 0 !important; padding: 0 !important; }
 
-/* Optimized Bing Images UI (/images/search) */
+/* Optimized Bing Images UI (both classic /images/search and vNext /images/vnext/search) */
 html.nb-mode-images #b_content,
 html.nb-mode-images #mmComponent_images_2,
-html.nb-mode-images .dgControl {
+html.nb-mode-images .dgControl,
+html.nb-mode-images main {
   width: 100% !important;
-  max-width: 100vw !important;
+  max-width: 1380px !important;
   min-width: 0 !important;
-  margin-left: 0 !important;
-  margin-right: 0 !important;
-  padding-top: 8px !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
   background: var(--nb-bg) !important;
   box-sizing: border-box !important;
 }
-html.nb-mode-images #b_content {
-  max-width: 1440px !important;
-  margin: 0 auto !important;
-  padding: 12px 18px 36px !important;
+html.nb-mode-images #b_content,
+html.nb-mode-images main {
+  padding: 12px 20px 36px !important;
 }
 html.nb-mode-images .imgpt,
 html.nb-mode-images .iuscp,
@@ -672,10 +645,10 @@ html.nb-mode-images #rfPane {
 html.nb-mode-videos #b_content,
 html.nb-mode-videos #vm_c {
   width: 100% !important;
-  max-width: 1440px !important;
+  max-width: 1380px !important;
   min-width: 0 !important;
   margin: 0 auto !important;
-  padding: 12px 18px 36px !important;
+  padding: 12px 20px 36px !important;
   background: var(--nb-bg) !important;
   box-sizing: border-box !important;
 }
@@ -686,11 +659,9 @@ html.nb-mode-videos .dg_u .mc_vtvc {
   border: 1px solid var(--nb-border) !important;
   border-radius: 14px !important;
   overflow: hidden !important;
-  transition: border-color 0.15s ease, transform 0.15s ease !important;
+  transition: border-color 0.15s ease !important;
 }
-html.nb-mode-videos .mc_vtvc:hover {
-  border-color: var(--nb-border-hover) !important;
-}
+html.nb-mode-videos .mc_vtvc:hover { border-color: var(--nb-border-hover) !important; }
 html.nb-mode-videos .ftrH,
 html.nb-mode-videos #mm_v_fb,
 html.nb-mode-videos .vr_ftr {
@@ -700,13 +671,10 @@ html.nb-mode-videos .vr_ftr {
   scrollbar-width: none !important;
 }
 html.nb-mode-videos .dg_u,
-html.nb-mode-videos .mmgrid {
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
+html.nb-mode-videos .mmgrid { max-width: 100% !important; box-sizing: border-box !important; }
 
 #b_footer {
-  max-width: 1340px !important;
+  max-width: 980px !important;
   margin: 0 auto !important;
   background: transparent !important;
   border-top: 1px solid var(--nb-border) !important;
@@ -726,6 +694,7 @@ html.nb-mode-videos .mmgrid {
   html.nb-mode-web #b_content:not(:has(#b_mcw)),
   html.nb-mode-web #b_content:has(#b_mcw),
   html.nb-mode-images #b_content,
+  html.nb-mode-images main,
   html.nb-mode-videos #b_content {
     max-width: 100% !important;
     padding: 12px 12px 32px !important;
@@ -751,9 +720,8 @@ html.nb-mode-videos .mmgrid {
   .nb-inner { padding: 8px 10px 0 !important; }
   .nb-top-row { gap: 8px !important; }
   .nb-brand { display: none !important; }
-  .nb-search-box { height: 40px !important; padding: 0 5px 0 12px !important; }
-  .nb-go-btn { padding: 0 10px !important; }
-  .nb-go-label { display: none !important; }
+  .nb-hint-pill { padding: 6px 10px !important; font-size: 11.5px !important; }
+  .nb-hint-txt { white-space: normal !important; }
   #nanami-bing-rewards { padding: 0 9px !important; height: 34px !important; font-size: 12px !important; }
   #nanami-bing-account { height: 34px !important; font-size: 12px !important; }
   #b_results .b_vlist2col, #b_results .b_deepdesk { grid-template-columns: 1fr !important; }
@@ -770,7 +738,7 @@ inline std::wstring GetBetterBingJs() {
   const path = (location.pathname || '').toLowerCase();
   if (!/(^|\.)bing\.com$/.test(host)) return;
   const isWeb = path === '/search' || path.startsWith('/search/');
-  const isImages = path.startsWith('/images/search');
+  const isImages = path.startsWith('/images/search') || path.startsWith('/images/vnext/search') || (path.startsWith('/images/') && location.search.includes('q='));
   const isVideos = path.startsWith('/videos/search') || (path === '/videos' && location.search.includes('q='));
   if (!isWeb && !isImages && !isVideos) return;
   window.__nanamiBetterBing = true;
@@ -825,21 +793,41 @@ inline std::wstring GetBetterBingJs() {
   }
   setTimeout(hideVeil, 1600);
 
+  /* Remove Related Searches blocks everywhere (sidebar + bottom of results) */
+  const hideRelatedSearches = () => {
+    document.querySelectorAll('#b_results > li, #b_context > li').forEach((li) => {
+      if (li.classList.contains('nb-hide-rs')) return;
+      if (li.querySelector('.b_rs, .br-card, .richrswrapper, .rsExplr')) {
+        li.classList.add('nb-hide-rs');
+        return;
+      }
+      const h = li.querySelector('h2, h3, .b_title, .br-title');
+      if (h && /^related searches\b/i.test((h.textContent || '').trim())) {
+        li.classList.add('nb-hide-rs');
+      }
+    });
+  };
+
   const syncKg = () => {
     const root = document.documentElement;
     if (!isWeb || !root) return;
+    hideRelatedSearches();
     const side = document.getElementById('b_context');
     let hasKg = false;
     if (side) {
-      const txt = (side.textContent || '').trim();
-      const meaningful = side.querySelectorAll('li, .b_entityTP, .b_ans, .b_rs').length;
-      hasKg = txt.length > 35 && meaningful > 0;
+      const visibleItems = [...side.querySelectorAll(':scope > li')].filter(li => {
+        if (li.classList.contains('nb-hide-rs')) return false;
+        if (li.classList.contains('b_ad') || li.classList.contains('b_adTop')) return false;
+        const txt = (li.textContent || '').trim();
+        return txt.length > 45;
+      });
+      hasKg = visibleItems.length > 0;
     }
     root.classList.toggle('nanami-has-kg', hasKg);
   };
 
   const getCurrentQuery = () => {
-    const nativeInput = document.getElementById('sb_form_q');
+    const nativeInput = document.getElementById('sb_form_q') || document.querySelector('input[name="q"]');
     if (nativeInput && typeof nativeInput.value === 'string' && nativeInput.value.trim()) {
       return nativeInput.value;
     }
@@ -851,7 +839,7 @@ inline std::wstring GetBetterBingJs() {
     if (!q) return;
     const form = document.getElementById('sb_form');
     const nativeInput = document.getElementById('sb_form_q');
-    if (form && nativeInput) {
+    if (form && nativeInput && isWeb) {
       try {
         nativeInput.value = q;
         nativeInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -863,15 +851,30 @@ inline std::wstring GetBetterBingJs() {
     location.href = 'https://www.bing.com' + base + '?q=' + encodeURIComponent(q) + '&form=QBLH';
   };
 
-  /* Eliminate Bing's warm-grey gradient haze & mismatched dark grey wrappers everywhere */
-  const isBingMudGrey = (r, g, b) => r >= 16 && r <= 48 && Math.abs(r - g) <= 6 && Math.abs(g - b) <= 6;
+  /* Eliminate Bing's warm brown boxes, dark-grey gradients, and pseudo-element hazes everywhere */
+  const isOwnPalette = (r, g, b) =>
+    (r === 13 && g === 14 && b === 18) ||
+    (r === 21 && g === 23 && b === 31) ||
+    (r === 28 && g === 31 && b === 42) ||
+    (r === 26 && g === 29 && b === 40);
+
+  const isWarmBingBrownOrMud = (r, g, b) => {
+    if (isOwnPalette(r, g, b)) return false;
+    return r >= 16 && r <= 68 && g >= 14 && g <= 64 && b >= 12 && b <= 60 &&
+           Math.abs(r - g) <= 8 && Math.abs(g - b) <= 8 && (r >= b);
+  };
+
+  const hasWarmGradient = (bgi) =>
+    bgi && bgi.includes('gradient') &&
+    /rgb\(\s*(1[6-9]|[2-6]\d)\s*,|rgba\(\s*(1[6-9]|[2-6]\d)\s*,|#1[6-9a-f]|#[234][0-9a-f]/i.test(bgi);
+
   const scrubHaze = () => {
     const root = document.documentElement;
     if (!root || !root.classList.contains('nanami-bing-dark')) return;
-    const containers = document.querySelectorAll('#b_topw, #b_content, #vm_c, #mmComponent_images_2');
+    const containers = document.querySelectorAll('#b_topw, #b_content, #vm_c, #mmComponent_images_2, main');
     for (const c of containers) {
-      const nodes = c.querySelectorAll('div, section, span, aside, article, ul, li');
-      for (let i = 0; i < nodes.length && i < 650; i++) {
+      const nodes = c.querySelectorAll('div, section, span, aside, article, ul, li, a, button');
+      for (let i = 0; i < nodes.length && i < 900; i++) {
         const el = nodes[i];
         if (el.id === 'nanami-bing-bar' || el.closest('#nanami-bing-bar')) continue;
         if (el.dataset.nbScrubbed === '1') continue;
@@ -880,8 +883,15 @@ inline std::wstring GetBetterBingJs() {
         const targetHex = insideCard ? '#15171f' : '#0d0e12';
         const targetRgba0 = insideCard ? 'rgba(21, 23, 31, 0)' : 'rgba(13, 14, 18, 0)';
 
+        const bef = getComputedStyle(el, '::before');
+        const aft = getComputedStyle(el, '::after');
+        if (hasWarmGradient(bef.backgroundImage) || hasWarmGradient(aft.backgroundImage)) {
+          el.classList.add('nb-no-pseudo-bg');
+          el.dataset.nbScrubbed = '1';
+        }
+
         const bgi = cs.backgroundImage || '';
-        if (bgi.includes('gradient') && /rgb\(\s*(1[6-9]|[234]\d)\s*,|rgba\(\s*(1[6-9]|[234]\d)\s*,|#1[6-9a-f]|#2[0-9a-f]/i.test(bgi)) {
+        if (hasWarmGradient(bgi)) {
           const isHoriz = /to\s+(left|right)|90deg|270deg/i.test(bgi);
           el.style.setProperty(
             'background-image',
@@ -893,15 +903,21 @@ inline std::wstring GetBetterBingJs() {
           el.dataset.nbScrubbed = '1';
           continue;
         }
+
         const bgc = cs.backgroundColor || '';
         const m = bgc.match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
         if (m) {
           const r = +m[1], g = +m[2], b = +m[3], a = m[4] === undefined ? 1 : +m[4];
-          if (a >= 0.45 && isBingMudGrey(r, g, b) && !el.matches('button, input, a, .b_algo, .b_ans, .mc_vtvc, [role="button"]')) {
-            if (a < 0.99 || (el.closest('#b_topw') && !el.closest('a, button'))) {
-              el.style.setProperty('background-color', targetHex, 'important');
-              el.dataset.nbScrubbed = '1';
-            }
+          if (a >= 0.15 && isWarmBingBrownOrMud(r, g, b)) {
+            if (el.matches('.b_algo, .b_ans, .mc_vtvc')) continue;
+            const isChipOrCard = el.matches('a, button, [role="button"], .b_cards, .slide, .cr, .wr_fav');
+            const isTinyText = el.matches('.tptt, span, cite, p, h2, h3');
+            el.style.setProperty(
+              'background-color',
+              isTinyText ? 'transparent' : (isChipOrCard ? '#1c1f2a' : targetHex),
+              'important'
+            );
+            el.dataset.nbScrubbed = '1';
           }
         }
       }
@@ -929,7 +945,7 @@ inline std::wstring GetBetterBingJs() {
     if (!acctBtn || !acctMenu) return;
 
     const idh = document.getElementById('id_h');
-    const avatarEl = document.querySelector('#id_p, #id_h img.id_avatar, #id_a img');
+    const avatarEl = document.querySelector('#id_p, #id_h img.id_avatar, #id_a img, img[alt*="profile" i]');
     const avatarSrc = (avatarEl && avatarEl.src && !avatarEl.src.startsWith('data:image/gif')) ? avatarEl.src : '';
     const signOutA = idh ? [...idh.querySelectorAll('a')].find(a => /sign\s*out/i.test(a.textContent || '') || (a.href || '').includes('/signout')) : null;
     const manageA = idh ? [...idh.querySelectorAll('a')].find(a => /manage\s*account/i.test(a.textContent || '')) : null;
@@ -976,29 +992,20 @@ inline std::wstring GetBetterBingJs() {
     }
   };
 
-  /* Strictly ONLY All, Web, Images, Videos tabs */
+  /* Strictly ONLY All, Web, Images, Videos tabs using clean deterministic URLs */
   const syncTabs = () => {
     const row = document.getElementById('nanami-bing-tabs');
     if (!row) return;
     const q = encodeURIComponent(getCurrentQuery());
-    const scraped = {};
-    document.querySelectorAll('#b_header .b_scopebar li a').forEach((a) => {
-      const lbl = (a.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-      const href = a.href || '';
-      if (!href || href.startsWith('javascript:')) return;
-      if (lbl === 'all' || lbl === 'web' || lbl === 'images' || lbl === 'videos') {
-        scraped[lbl] = href;
-      }
-    });
     const params = new URLSearchParams(location.search);
     const activeKey = isImages ? 'images' : (isVideos ? 'videos' : (params.get('webscp') === '1' ? 'web' : 'all'));
     const items = [
-      { key: 'all', label: 'All', href: scraped.all || ('https://www.bing.com/search?q=' + q + '&FORM=HDRSC1') },
-      { key: 'web', label: 'Web', href: scraped.web || ('https://www.bing.com/search?q=' + q + '&webscp=1&FORM=HDRWSC') },
-      { key: 'images', label: 'Images', href: scraped.images || ('https://www.bing.com/images/search?q=' + q + '&FORM=HDRSC3') },
-      { key: 'videos', label: 'Videos', href: scraped.videos || ('https://www.bing.com/videos/search?q=' + q + '&FORM=HDRSC4') }
+      { key: 'all', label: 'All', href: 'https://www.bing.com/search?q=' + q + '&FORM=HDRSC1' },
+      { key: 'web', label: 'Web', href: 'https://www.bing.com/search?q=' + q + '&webscp=1&FORM=HDRWSC' },
+      { key: 'images', label: 'Images', href: 'https://www.bing.com/images/search?q=' + q + '&FORM=HDRSC3' },
+      { key: 'videos', label: 'Videos', href: 'https://www.bing.com/videos/search?q=' + q + '&FORM=HDRSC4' }
     ];
-    const sig = activeKey + '|' + items.map(i => i.href).join('|');
+    const sig = activeKey + '|' + q;
     if (row.dataset.sig === sig) return;
     row.dataset.sig = sig;
     row.textContent = '';
@@ -1033,21 +1040,11 @@ inline std::wstring GetBetterBingJs() {
               '<rect x="11" y="11" width="8" height="8" rx="1.5" fill="#FFB900"/>' +
             '</svg>' +
           '</a>' +
-          '<div class="nb-search-wrap">' +
-            '<form class="nb-search-box" id="nanami-bing-form" autocomplete="off">' +
-              '<svg class="nb-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-                '<circle cx="11" cy="11" r="7.5"></circle><line x1="20" y1="20" x2="16.4" y2="16.4"></line>' +
-              '</svg>' +
-              '<input id="nanami-bing-input" type="text" placeholder="Search Bing..." autocomplete="off" spellcheck="false" />' +
-              '<button type="button" class="nb-clear-btn" id="nanami-bing-clear" title="Clear" aria-label="Clear">&#215;</button>' +
-              '<button type="submit" class="nb-go-btn" title="Search">' +
-                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-                  '<circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.5" y2="16.5"></line>' +
-                '</svg>' +
-                '<span class="nb-go-label">Search</span>' +
-              '</button>' +
-            '</form>' +
-            '<div id="nanami-bing-ac" role="listbox"></div>' +
+          '<div class="nb-hint-pill">' +
+            '<svg class="nb-hint-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+              '<circle cx="11" cy="11" r="7.5"></circle><line x1="20" y1="20" x2="16.4" y2="16.4"></line>' +
+            '</svg>' +
+            '<span class="nb-hint-txt">Search with Ctrl+Space, Ctrl+L, or the address button on the sidebar</span>' +
           '</div>' +
           '<div class="nb-actions">' +
             '<a id="nanami-bing-rewards" href="https://rewards.bing.com/" title="Microsoft Rewards">' +
@@ -1064,61 +1061,8 @@ inline std::wstring GetBetterBingJs() {
     document.body.insertBefore(bar, document.body.firstChild);
     if (document.documentElement) document.documentElement.classList.add('nb-ready');
 
-    const form = document.getElementById('nanami-bing-form');
-    const input = document.getElementById('nanami-bing-input');
-    const clearBtn = document.getElementById('nanami-bing-clear');
-    const acBox = document.getElementById('nanami-bing-ac');
     const acctBtn = document.getElementById('nanami-bing-account');
     const acctMenu = document.getElementById('nanami-bing-acct-menu');
-
-    const updateClear = () => clearBtn.classList.toggle('show', input.value.length > 0);
-    input.value = getCurrentQuery();
-    updateClear();
-
-    let acItems = [], acIdx = -1, acTimer = 0, acReqId = 0;
-    const closeAc = () => { acItems = []; acIdx = -1; acBox.classList.remove('open'); acBox.textContent = ''; };
-    const renderAc = () => {
-      acBox.textContent = '';
-      if (!acItems.length) { acBox.classList.remove('open'); return; }
-      acItems.forEach((s, idx) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'nb-ac-item' + (idx === acIdx ? ' active' : '');
-        btn.textContent = s;
-        btn.addEventListener('mousedown', (e) => { e.preventDefault(); input.value = s; closeAc(); submitRealBingSearch(s); });
-        acBox.appendChild(btn);
-      });
-      acBox.classList.add('open');
-    };
-    const fetchAc = (q) => {
-      const trimmed = q.trim();
-      if (!trimmed) { closeAc(); return; }
-      const rid = ++acReqId;
-      fetch('/osjson.aspx?query=' + encodeURIComponent(trimmed))
-        .then(r => r.ok ? r.json() : null)
-        .then(data => {
-          if (rid !== acReqId || document.activeElement !== input) return;
-          acItems = (Array.isArray(data) && Array.isArray(data[1])) ? data[1].slice(0, 7) : [];
-          acIdx = -1;
-          renderAc();
-        }).catch(() => {});
-    };
-
-    input.addEventListener('input', () => {
-      updateClear();
-      clearTimeout(acTimer);
-      acTimer = setTimeout(() => fetchAc(input.value), 100);
-    });
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' && acItems.length) {
-        e.preventDefault(); acIdx = (acIdx + 1) % acItems.length; input.value = acItems[acIdx]; updateClear(); renderAc();
-      } else if (e.key === 'ArrowUp' && acItems.length) {
-        e.preventDefault(); acIdx = (acIdx - 1 + acItems.length) % acItems.length; input.value = acItems[acIdx]; updateClear(); renderAc();
-      } else if (e.key === 'Escape') { closeAc(); input.blur(); }
-    });
-    input.addEventListener('blur', () => setTimeout(closeAc, 140));
-    clearBtn.addEventListener('click', () => { input.value = ''; updateClear(); closeAc(); input.focus(); });
-    form.addEventListener('submit', (e) => { e.preventDefault(); closeAc(); submitRealBingSearch(input.value); });
 
     acctBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1136,12 +1080,6 @@ inline std::wstring GetBetterBingJs() {
     document.addEventListener('click', (e) => {
       if (!acctMenu.contains(e.target) && e.target !== acctBtn) acctMenu.classList.remove('open');
     });
-    document.addEventListener('keydown', (e) => {
-      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
-      const t = e.target;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      e.preventDefault(); input.focus(); input.select();
-    });
 
     syncRewardsAndAccount();
     syncTabs();
@@ -1154,7 +1092,7 @@ inline std::wstring GetBetterBingJs() {
     syncRewardsAndAccount();
     syncTabs();
     scrubHaze();
-    if (document.getElementById('nanami-bing-bar') && (document.getElementById('b_content') || document.getElementById('vm_c'))) {
+    if (document.getElementById('nanami-bing-bar') && (document.getElementById('b_content') || document.getElementById('vm_c') || document.querySelector('main'))) {
       requestAnimationFrame(hideVeil);
     }
   };

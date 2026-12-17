@@ -11,6 +11,8 @@ internal fun isBetterBingUrl(url: String?): Boolean {
     return path == "/search" ||
         path.startsWith("/search/") ||
         path.startsWith("/images/search") ||
+        path.startsWith("/images/vnext/search") ||
+        (path.startsWith("/images/") && !uri.getQueryParameter("q").isNullOrBlank()) ||
         path.startsWith("/videos/search") ||
         (path == "/videos" && !uri.getQueryParameter("q").isNullOrBlank())
 }
@@ -26,7 +28,7 @@ internal const val ANDROID_BETTER_BING_VEIL_JS = """
   const host = (location.hostname || '').toLowerCase();
   const path = (location.pathname || '').toLowerCase();
   if (!/(^|\.)bing\.com$/.test(host)) return;
-  if (!(path === '/search' || path.startsWith('/search/') || path.startsWith('/images/search') || path.startsWith('/videos/search') || (path === '/videos' && location.search.includes('q=')))) return;
+  if (!(path === '/search' || path.startsWith('/search/') || path.startsWith('/images/search') || path.startsWith('/images/vnext/search') || (path.startsWith('/images/') && location.search.includes('q=')) || path.startsWith('/videos/search') || (path === '/videos' && location.search.includes('q=')))) return;
   if (document.getElementById('nanami-bing-bar') || document.getElementById('nanami-bing-veil')) return;
   const hostNode = document.body || document.documentElement;
   if (!hostNode) return;
@@ -47,7 +49,7 @@ internal const val ANDROID_BETTER_BING_JS = """
   const path = (location.pathname || '').toLowerCase();
   if (!/(^|\.)bing\.com$/.test(host)) return;
   const isWeb = path === '/search' || path.startsWith('/search/');
-  const isImages = path.startsWith('/images/search');
+  const isImages = path.startsWith('/images/search') || path.startsWith('/images/vnext/search') || (path.startsWith('/images/') && location.search.includes('q='));
   const isVideos = path.startsWith('/videos/search') || (path === '/videos' && location.search.includes('q='));
   if (!isWeb && !isImages && !isVideos) return;
   const root = document.documentElement;
@@ -130,58 +132,23 @@ html, body {
   gap: 8px !important;
   width: 100% !important;
 }
-.nb-m-wrap {
-  position: relative !important;
+.nb-m-hint {
   flex: 1 1 0% !important;
   min-width: 0 !important;
-}
-.nb-m-box {
   display: flex !important;
   align-items: center !important;
-  gap: 6px !important;
-  height: 42px !important;
-  padding: 0 6px 0 12px !important;
+  justify-content: center !important;
+  min-height: 36px !important;
+  padding: 5px 12px !important;
   border-radius: 999px !important;
   background: var(--nb-surface) !important;
   border: 1px solid var(--nb-border) !important;
-}
-.nb-m-box:focus-within { border-color: var(--nb-accent) !important; }
-#nanami-bing-input {
-  flex: 1 1 0% !important;
-  min-width: 0 !important;
-  width: 100% !important;
-  height: 100% !important;
-  border: 0 !important;
-  outline: 0 !important;
-  background: transparent !important;
-  color: var(--nb-text) !important;
-  font-size: 15px !important;
-  padding: 0 !important;
-}
-.nb-m-clear {
-  display: none !important;
-  align-items: center !important;
-  justify-content: center !important;
-  width: 28px !important;
-  height: 28px !important;
-  border-radius: 50% !important;
-  border: 0 !important;
-  background: transparent !important;
   color: var(--nb-muted) !important;
-  font-size: 18px !important;
-}
-.nb-m-clear.show { display: inline-flex !important; }
-.nb-m-go {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  width: 32px !important;
-  height: 32px !important;
-  border-radius: 50% !important;
-  border: 0 !important;
-  background: var(--nb-accent) !important;
-  color: #fff !important;
-  flex: 0 0 auto !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  text-align: center !important;
+  line-height: 1.25 !important;
+  user-select: none !important;
 }
 .nb-m-actions {
   position: relative !important;
@@ -274,6 +241,7 @@ html, body {
 #nanami-bing-tabs {
   display: flex !important;
   align-items: center !important;
+  justify-content: center !important;
   gap: 6px !important;
   margin-top: 8px !important;
   overflow-x: auto !important;
@@ -298,7 +266,13 @@ html, body {
   font-weight: 600 !important;
   background: var(--nb-accent-soft) !important;
 }
-.b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, .fdbk_thmb, #bnp_container { display: none !important; }
+.b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .nb-hide-rs, #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
+#b_context, #b_context > li, #b_context > li.b_ans { position: static !important; top: auto !important; }
+.nb-no-pseudo-bg::before, .nb-no-pseudo-bg::after { background: transparent !important; background-image: none !important; }
+html.nanami-bing-dark .tptt, html.nanami-bing-dark .b_attribution { background: transparent !important; }
+html.nanami-bing-dark .b_cards, html.nanami-bing-dark .rc_vlCard, html.nanami-bing-dark .wr_fav { background: var(--nb-surface-2) !important; }
+#b_results .b_vidAns .mc_vtvc_th { overflow: hidden !important; border-radius: 10px !important; transform: none !important; }
+#b_results .b_vidAns .mc_vtvc_htc { transform: none !important; max-width: 100% !important; width: 100% !important; left: 0 !important; top: 0 !important; }
 html.nb-mode-web #b_content {
   width: 100% !important;
   max-width: 100vw !important;
@@ -366,26 +340,37 @@ html.nb-mode-images .iuscp, html.nb-mode-videos .mc_vtvc {
     location.href = 'https://www.bing.com' + base + '?q=' + encodeURIComponent(q) + '&form=QBLH';
   };
 
-  const isMud = (r, g, b) => r >= 16 && r <= 48 && Math.abs(r - g) <= 6 && Math.abs(g - b) <= 6;
+  const isOwn = (r, g, b) => (r===13&&g===14&&b===18) || (r===21&&g===23&&b===31) || (r===28&&g===31&&b===42);
+  const isMud = (r, g, b) => !isOwn(r,g,b) && r >= 16 && r <= 68 && g >= 14 && g <= 64 && b >= 12 && b <= 60 && Math.abs(r - g) <= 8 && Math.abs(g - b) <= 8 && r >= b;
+  const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[6-9]|[2-6]\d)\s*,|rgba\(\s*(1[6-9]|[2-6]\d)\s*,|#1[6-9a-f]|#[234][0-9a-f]/i.test(s);
   const scrubHaze = () => {
+    document.querySelectorAll('#b_results > li, #b_context > li').forEach((li) => {
+      if (li.querySelector('.b_rs, .br-card, .richrswrapper, .rsExplr')) li.classList.add('nb-hide-rs');
+      const h = li.querySelector('h2, h3, .b_title, .br-title');
+      if (h && /^related searches\b/i.test((h.textContent || '').trim())) li.classList.add('nb-hide-rs');
+    });
     if (!root.classList.contains('nanami-bing-dark')) return;
-    document.querySelectorAll('#b_topw div, #b_topw span, #b_content div, #b_content section').forEach((el) => {
+    document.querySelectorAll('#b_topw div, #b_topw span, #b_topw a, #b_topw button, #b_content div, #b_content section, #b_content a, #b_content button').forEach((el) => {
       if (el.dataset.nbScrubbed === '1' || el.closest('#nanami-bing-bar')) return;
       const cs = getComputedStyle(el);
       const inCard = !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li');
       const hex = inCard ? '#15171f' : '#0d0e12';
       const rgba0 = inCard ? 'rgba(21,23,31,0)' : 'rgba(13,14,18,0)';
+      if (hasWarmGrad(getComputedStyle(el, '::before').backgroundImage) || hasWarmGrad(getComputedStyle(el, '::after').backgroundImage)) {
+        el.classList.add('nb-no-pseudo-bg');
+        el.dataset.nbScrubbed = '1';
+      }
       const bgi = cs.backgroundImage || '';
-      if (bgi.includes('gradient') && /rgb\(\s*(1[6-9]|[234]\d)\s*,|rgba\(\s*(1[6-9]|[234]\d)\s*,|#1[6-9a-f]|#2[0-9a-f]/i.test(bgi)) {
+      if (hasWarmGrad(bgi)) {
         el.style.setProperty('background-image', 'linear-gradient(to bottom, ' + rgba0 + ' 0%, ' + hex + ' 88%)', 'important');
         el.dataset.nbScrubbed = '1';
       } else {
         const m = (cs.backgroundColor || '').match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
-        if (m && (m[4] === undefined ? 1 : +m[4]) >= 0.45 && isMud(+m[1], +m[2], +m[3]) && !el.matches('button,input,a,.b_algo,.b_ans')) {
-          if (el.closest('#b_topw') || (m[4] !== undefined && +m[4] < 0.99)) {
-            el.style.setProperty('background-color', hex, 'important');
-            el.dataset.nbScrubbed = '1';
-          }
+        if (m && (m[4] === undefined ? 1 : +m[4]) >= 0.15 && isMud(+m[1], +m[2], +m[3]) && !el.matches('.b_algo,.b_ans')) {
+          const isChip = el.matches('a, button, [role="button"], .b_cards, .slide, .wr_fav');
+          const isTiny = el.matches('.tptt, span, cite');
+          el.style.setProperty('background-color', isTiny ? 'transparent' : (isChip ? '#1c1f2a' : hex), 'important');
+          el.dataset.nbScrubbed = '1';
         }
       }
     });
@@ -457,16 +442,12 @@ html.nb-mode-images .iuscp, html.nb-mode-videos .mc_vtvc {
   if (document.body && !document.getElementById('nanami-bing-bar')) {
     const bar = document.createElement('header');
     bar.id = 'nanami-bing-bar';
+    const hintText = window.innerWidth >= 720
+      ? 'Search with Ctrl+Space, Ctrl+L, or the address button on the sidebar'
+      : 'Search with a two-finger tap to open the menu';
     bar.innerHTML =
       '<div class="nb-m-top">' +
-        '<div class="nb-m-wrap">' +
-          '<form class="nb-m-box" id="nanami-bing-form" autocomplete="off">' +
-            '<input id="nanami-bing-input" type="search" placeholder="Search Bing..." autocomplete="off" />' +
-            '<button type="button" class="nb-m-clear" id="nanami-bing-clear">&#215;</button>' +
-            '<button type="submit" class="nb-m-go" aria-label="Search">&#128269;</button>' +
-          '</form>' +
-          '<div id="nanami-bing-ac"></div>' +
-        '</div>' +
+        '<div class="nb-m-hint">' + hintText + '</div>' +
         '<div class="nb-m-actions">' +
           '<a id="nanami-bing-rewards" href="https://rewards.bing.com/">&#9733; <span id="nanami-bing-rewards-txt"></span></a>' +
           '<button type="button" id="nanami-bing-account">Sign in</button>' +
@@ -476,40 +457,8 @@ html.nb-mode-images .iuscp, html.nb-mode-videos .mc_vtvc {
       '<nav id="nanami-bing-tabs"></nav>';
     document.body.insertBefore(bar, document.body.firstChild);
 
-    const form = document.getElementById('nanami-bing-form');
-    const input = document.getElementById('nanami-bing-input');
-    const clearBtn = document.getElementById('nanami-bing-clear');
-    const acBox = document.getElementById('nanami-bing-ac');
     const acctBtn = document.getElementById('nanami-bing-account');
     const acctMenu = document.getElementById('nanami-bing-acct-menu');
-    input.value = getQuery();
-    const updClr = () => clearBtn.classList.toggle('show', input.value.length > 0);
-    updClr();
-
-    let acTimer = 0;
-    input.addEventListener('input', () => {
-      updClr();
-      clearTimeout(acTimer);
-      const q = input.value.trim();
-      if (!q) { acBox.classList.remove('open'); return; }
-      acTimer = setTimeout(() => {
-        fetch('/osjson.aspx?query=' + encodeURIComponent(q)).then(r => r.json()).then(d => {
-          const list = Array.isArray(d) && Array.isArray(d[1]) ? d[1].slice(0, 6) : [];
-          acBox.textContent = '';
-          if (!list.length) { acBox.classList.remove('open'); return; }
-          list.forEach(s => {
-            const b = document.createElement('button');
-            b.type = 'button'; b.className = 'nb-ac-item'; b.textContent = s;
-            b.addEventListener('mousedown', e => { e.preventDefault(); acBox.classList.remove('open'); submitBing(s); });
-            acBox.appendChild(b);
-          });
-          acBox.classList.add('open');
-        }).catch(() => {});
-      }, 120);
-    });
-    input.addEventListener('blur', () => setTimeout(() => acBox.classList.remove('open'), 150));
-    clearBtn.addEventListener('click', () => { input.value = ''; updClr(); acBox.classList.remove('open'); input.focus(); });
-    form.addEventListener('submit', e => { e.preventDefault(); acBox.classList.remove('open'); submitBing(input.value); });
     acctBtn.addEventListener('click', e => {
       e.stopPropagation();
       if ((acctBtn.dataset.sig || '').startsWith('in|')) acctMenu.classList.toggle('open');
