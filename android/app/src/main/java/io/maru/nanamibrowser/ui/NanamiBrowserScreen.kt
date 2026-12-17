@@ -832,12 +832,90 @@ private fun upsertSavedPassword(
 private const val ANDROID_AUTOFILL_INIT_JS = """
 (() => {
   if (window.__nanamiAutofill) return;
-  let enabled = true;
+  let enabled = !(window.__nanamiUseOsAutofill === true);
+  let conditionalBlocked = false;
   let accounts = [];
   let lastFocused = null;
   let popupHost = null;
   let captured = { user: '', pass: '' };
   let lastSentSig = '';
+
+  const origIsCond = (window.PublicKeyCredential && typeof window.PublicKeyCredential.isConditionalMediationAvailable === 'function')
+    ? window.PublicKeyCredential.isConditionalMediationAvailable.bind(window.PublicKeyCredential)
+    : null;
+  if (origIsCond) {
+    try {
+      Object.defineProperty(window.PublicKeyCredential, 'isConditionalMediationAvailable', {
+        configurable: true,
+        writable: true,
+        value: () => {
+          if (enabled) {
+            conditionalBlocked = true;
+            return Promise.resolve(false);
+          }
+          return origIsCond();
+        }
+      });
+    } catch {
+      try {
+        window.PublicKeyCredential.isConditionalMediationAvailable = () => {
+          if (enabled) { conditionalBlocked = true; return Promise.resolve(false); }
+          return origIsCond();
+        };
+      } catch {}
+    }
+  }
+  const origProtoGet = (window.CredentialsContainer && window.CredentialsContainer.prototype && typeof window.CredentialsContainer.prototype.get === 'function')
+    ? window.CredentialsContainer.prototype.get
+    : null;
+  if (origProtoGet) {
+    try {
+      Object.defineProperty(window.CredentialsContainer.prototype, 'get', {
+        configurable: true,
+        writable: true,
+        value: function(options) {
+          if (enabled && options && options.mediation === 'conditional') {
+            conditionalBlocked = true;
+            return Promise.reject(new DOMException('Conditional mediation disabled while In-app Password Autofill is active', 'NotAllowedError'));
+          }
+          return origProtoGet.apply(this, arguments);
+        }
+      });
+    } catch {}
+  } else if (navigator.credentials && typeof navigator.credentials.get === 'function') {
+    const origCredGet = navigator.credentials.get.bind(navigator.credentials);
+    try {
+      navigator.credentials.get = function(options) {
+        if (enabled && options && options.mediation === 'conditional') {
+          conditionalBlocked = true;
+          return Promise.reject(new DOMException('Conditional mediation disabled while In-app Password Autofill is active', 'NotAllowedError'));
+        }
+        return origCredGet.apply(this, arguments);
+      };
+    } catch {}
+  }
+
+  const syncInputWebauthnAttr = (el) => {
+    if (!el || el.tagName !== 'INPUT') return;
+    try {
+      const ac = el.getAttribute('autocomplete');
+      if (enabled) {
+        if (ac && /\bwebauthn\b/i.test(ac)) {
+          if (el.dataset && el.dataset.nbOrigAc === undefined) el.dataset.nbOrigAc = ac;
+          const next = ac.replace(/\bwebauthn\b/ig, '').replace(/\s+/g, ' ').trim();
+          if (next) el.setAttribute('autocomplete', next);
+          else el.removeAttribute('autocomplete');
+        }
+      } else if (el.dataset && el.dataset.nbOrigAc !== undefined) {
+        if (el.dataset.nbOrigAc) el.setAttribute('autocomplete', el.dataset.nbOrigAc);
+        else el.removeAttribute('autocomplete');
+        delete el.dataset.nbOrigAc;
+      }
+    } catch {}
+  };
+  const syncAllWebauthnAttrs = () => {
+    try { document.querySelectorAll('input').forEach(syncInputWebauthnAttr); } catch {}
+  };
 
   const isVisible = (el) => {
     if (!el || el.disabled || el.readOnly) return false;
@@ -937,7 +1015,7 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
     popupHost.style.cssText = 'all:initial;position:fixed;left:' + Math.round(left) + 'px;top:' + Math.round(top) + 'px;width:' + Math.round(width) + 'px;z-index:2147483647;';
     const shadow = popupHost.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
-    style.textContent = '.card{background:#191B22;border:1px solid #2D3240;border-radius:14px;padding:6px;box-shadow:0 12px 28px rgba(0,0,0,.6);font-family:system-ui,-apple-system,sans-serif;max-height:200px;overflow-y:auto;}.row{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;}.row:active{background:#232836;}.ico{width:28px;height:28px;border-radius:8px;background:#182742;color:#3E91FF;display:flex;align-items:center;justify-content:center;font-size:13px;flex:0 0 auto;}.meta{min-width:0;flex:1;}.u{color:#F5F6FA;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.s{color:#9097AA;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.tag{color:#3E91FF;font-size:11px;font-weight:600;flex:0 0 auto;}';
+    style.textContent = '.card{background:#191B22;border:1px solid #2D3240;border-radius:14px;padding:6px;box-shadow:0 12px 28px rgba(0,0,0,.6);font-family:system-ui,-apple-system,sans-serif;max-height:200px;overflow-y:auto;}.row{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;}.row:active{background:#232836;}.ico{width:28px;height:28px;border-radius:8px;background:#182742;color:#3E91FF;display:flex;align-items:center;justify-content:center;font-size:13px;flex:0 0 auto;}.meta{min-width:0;flex:1;}.u{color:#F5F6FA;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.s{color:#9097AA;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}';
     shadow.appendChild(style);
 
     const card = document.createElement('div');
@@ -950,8 +1028,7 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
       const u = document.createElement('div'); u.className = 'u'; u.textContent = acc.user || acc.site || 'Saved login';
       const s = document.createElement('div'); s.className = 's'; s.textContent = acc.site || location.hostname;
       meta.appendChild(u); meta.appendChild(s);
-      const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = 'Fill';
-      row.appendChild(ico); row.appendChild(meta); row.appendChild(tag);
+      row.appendChild(ico); row.appendChild(meta);
       const pick = (e) => {
         e.preventDefault(); e.stopPropagation();
         hidePopup();
@@ -1010,9 +1087,17 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
     }
   };
 
+  const stripWebauthnBeforeFocus = (e) => {
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    if (el && el.tagName === 'INPUT') syncInputWebauthnAttr(el);
+  };
+  document.addEventListener('pointerdown', stripWebauthnBeforeFocus, true);
+  document.addEventListener('touchstart', stripWebauthnBeforeFocus, { capture: true, passive: true });
+
   document.addEventListener('focusin', (e) => {
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
     if (el && el.tagName === 'INPUT') {
+      syncInputWebauthnAttr(el);
       if (isEligibleTrigger(el)) { lastFocused = el; if (enabled && accounts.length > 0) renderPopup(el); }
       else hidePopup();
     }
@@ -1020,8 +1105,9 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
 
   document.addEventListener('click', (e) => {
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
-    if (el && el.tagName === 'INPUT' && isEligibleTrigger(el)) {
-      lastFocused = el; if (enabled && accounts.length > 0) renderPopup(el); return;
+    if (el && el.tagName === 'INPUT') {
+      syncInputWebauthnAttr(el);
+      if (isEligibleTrigger(el)) { lastFocused = el; if (enabled && accounts.length > 0) renderPopup(el); return; }
     }
     if (popupHost && el && !popupHost.contains(el)) hidePopup();
     const btn = el && el.closest ? el.closest('button, input[type="submit"], [role="button"]') : null;
@@ -1036,10 +1122,33 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
   document.addEventListener('submit', () => maybeCapture(), true);
   window.addEventListener('scroll', hidePopup, true);
 
+  let waTimer = 0;
+  const startWebauthnObserver = () => {
+    syncAllWebauthnAttrs();
+    if (!document.documentElement || window.__nbWaObsStarted) return;
+    window.__nbWaObsStarted = true;
+    try {
+      new MutationObserver(() => {
+        if (!enabled) return;
+        if (waTimer) return;
+        waTimer = setTimeout(() => { waTimer = 0; if (enabled) syncAllWebauthnAttrs(); }, 80);
+      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['autocomplete'] });
+    } catch {}
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startWebauthnObserver, { once: true });
+  } else {
+    startWebauthnObserver();
+  }
+
   window.__nanamiAutofill = {
     setEnabled(flag) {
       enabled = !!flag;
+      syncAllWebauthnAttrs();
       if (!enabled) hidePopup();
+    },
+    wasConditionalBlocked() {
+      return conditionalBlocked;
     },
     setAccounts(list) {
       accounts = Array.isArray(list) ? list : [];
@@ -1697,14 +1806,20 @@ fun NanamiBrowserScreen(
     val pageAutofillCreds = remember { mutableStateListOf<SavedPasswordItem>() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    fun pushAutofillForPage(wv: WebView?, url: String?, creds: List<SavedPasswordItem> = savedPasswords) {
+    fun pushAutofillForPage(
+        wv: WebView?,
+        url: String?,
+        creds: List<SavedPasswordItem> = savedPasswords,
+        osMode: Boolean = useOsAutofill
+    ) {
         pageAutofillCreds.clear()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && wv != null) {
-            wv.importantForAutofill = if (useOsAutofill) View.IMPORTANT_FOR_AUTOFILL_YES else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            wv.importantForAutofill = if (osMode) View.IMPORTANT_FOR_AUTOFILL_YES else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
         if (wv == null || url.isNullOrBlank() || isStartPage || isShowingErrorPage) return
         if (!(url.startsWith("http://") || url.startsWith("https://"))) return
-        if (useOsAutofill) {
+        wv.evaluateJavascript("window.__nanamiUseOsAutofill = $osMode;", null)
+        if (osMode) {
             wv.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
             wv.evaluateJavascript("if (window.__nanamiAutofill) { window.__nanamiAutofill.setEnabled(false); window.__nanamiAutofill.setAccounts([]); }", null)
             return
@@ -2243,6 +2358,8 @@ fun NanamiBrowserScreen(
                                             bingUiUpdating = false
                                         }
                                         view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
+                                        view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
+                                        view?.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
                                         if (isYouTubeUrlMobile(url)) {
                                             val ytOn = youtubeAdblockEnabled && !NanamiCore.adblockIsSitePaused("youtube.com")
                                             view?.evaluateJavascript("window.__nanamiYtAdblockEnabled = $ytOn;", null)
@@ -2353,6 +2470,10 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!isShowingErrorPage) {
                                         view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
+                                        if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                            view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
+                                            view?.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
+                                        }
                                         if (isBetterBingUrl(url)) {
                                             view?.evaluateJavascript(ANDROID_BETTER_BING_VEIL_JS, null)
                                             view?.evaluateJavascript(ANDROID_BETTER_BING_JS, null)
@@ -2387,6 +2508,8 @@ fun NanamiBrowserScreen(
                                         historyList = recordPersistentHistoryVisit(context, title, url)
                                         NanamiCore.syncAnnounce(url, title)
                                         view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
+                                        view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
+                                        view?.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
                                         if (isYouTubeUrlMobile(url)) {
                                             val ytOn = youtubeAdblockEnabled && !NanamiCore.adblockIsSitePaused("youtube.com")
                                             view?.evaluateJavascript("window.__nanamiYtAdblockEnabled = $ytOn;", null)
@@ -3261,7 +3384,16 @@ fun NanamiBrowserScreen(
                             if (useOsAutofill != useOs) {
                                 useOsAutofill = useOs
                                 prefs.edit().putBoolean("autofill_use_os", useOs).apply()
-                                pushAutofillForPage(webViewRef, currentUrl, savedPasswords)
+                                pushAutofillForPage(webViewRef, currentUrl, savedPasswords, useOs)
+                                if (useOs && webViewRef != null && !isStartPage && !isShowingErrorPage) {
+                                    webViewRef?.evaluateJavascript(
+                                        "(window.__nanamiAutofill && window.__nanamiAutofill.wasConditionalBlocked && window.__nanamiAutofill.wasConditionalBlocked()) ? '1' : '0'"
+                                    ) { res ->
+                                        if (res == "\"1\"" || res == "1") {
+                                            webViewRef?.reload()
+                                        }
+                                    }
+                                }
                             }
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

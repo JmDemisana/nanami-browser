@@ -1,19 +1,102 @@
 #pragma once
 
+#include <string>
+
 // Lightweight, zero-dependency, Shadow-DOM-isolated Smart Autofill + Login Capture engine
 // for Nanami Browser. Plaintext passwords are NEVER pushed to the page until the user
 // explicitly clicks an account in the inline picker or clicks Fill in Password Manager.
-inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
+inline std::wstring BuildNanamiAutofillInitScript(bool useOsAutofill) {
+    std::wstring js = LR"NANAMI_AF(
 (() => {
   if (window.__nanamiAutofill) return;
 
-  let enabled = true;
+  let enabled = )NANAMI_AF";
+    js += useOsAutofill ? L"false;" : L"true;";
+    js += LR"NANAMI_AF(
+  let conditionalBlocked = false;
   let accounts = [];
   let lastFocused = null;
   let popupHost = null;
   let activeIdx = 0;
   let captured = { user: '', pass: '' };
   let lastSentSig = '';
+
+  const origIsCond = (window.PublicKeyCredential && typeof window.PublicKeyCredential.isConditionalMediationAvailable === 'function')
+    ? window.PublicKeyCredential.isConditionalMediationAvailable.bind(window.PublicKeyCredential)
+    : null;
+  if (origIsCond) {
+    try {
+      Object.defineProperty(window.PublicKeyCredential, 'isConditionalMediationAvailable', {
+        configurable: true,
+        writable: true,
+        value: () => {
+          if (enabled) {
+            conditionalBlocked = true;
+            return Promise.resolve(false);
+          }
+          return origIsCond();
+        }
+      });
+    } catch {
+      try {
+        window.PublicKeyCredential.isConditionalMediationAvailable = () => {
+          if (enabled) { conditionalBlocked = true; return Promise.resolve(false); }
+          return origIsCond();
+        };
+      } catch {}
+    }
+  }
+  const origProtoGet = (window.CredentialsContainer && window.CredentialsContainer.prototype && typeof window.CredentialsContainer.prototype.get === 'function')
+    ? window.CredentialsContainer.prototype.get
+    : null;
+  if (origProtoGet) {
+    try {
+      Object.defineProperty(window.CredentialsContainer.prototype, 'get', {
+        configurable: true,
+        writable: true,
+        value: function(options) {
+          if (enabled && options && options.mediation === 'conditional') {
+            conditionalBlocked = true;
+            return Promise.reject(new DOMException('Conditional mediation disabled while In-app Password Autofill is active', 'NotAllowedError'));
+          }
+          return origProtoGet.apply(this, arguments);
+        }
+      });
+    } catch {}
+  } else if (navigator.credentials && typeof navigator.credentials.get === 'function') {
+    const origCredGet = navigator.credentials.get.bind(navigator.credentials);
+    try {
+      navigator.credentials.get = function(options) {
+        if (enabled && options && options.mediation === 'conditional') {
+          conditionalBlocked = true;
+          return Promise.reject(new DOMException('Conditional mediation disabled while In-app Password Autofill is active', 'NotAllowedError'));
+        }
+        return origCredGet.apply(this, arguments);
+      };
+    } catch {}
+  }
+
+  const syncInputWebauthnAttr = (el) => {
+    if (!el || el.tagName !== 'INPUT') return;
+    try {
+      const ac = el.getAttribute('autocomplete');
+      if (enabled) {
+        if (ac && /\bwebauthn\b/i.test(ac)) {
+          if (el.dataset && el.dataset.nbOrigAc === undefined) el.dataset.nbOrigAc = ac;
+          const next = ac.replace(/\bwebauthn\b/ig, '').replace(/\s+/g, ' ').trim();
+          if (next) el.setAttribute('autocomplete', next);
+          else el.removeAttribute('autocomplete');
+        }
+      } else if (el.dataset && el.dataset.nbOrigAc !== undefined) {
+        if (el.dataset.nbOrigAc) el.setAttribute('autocomplete', el.dataset.nbOrigAc);
+        else el.removeAttribute('autocomplete');
+        delete el.dataset.nbOrigAc;
+      }
+    } catch {}
+  };
+  const syncAllWebauthnAttrs = () => {
+    try { document.querySelectorAll('input').forEach(syncInputWebauthnAttr); } catch {}
+  };
 
   const isVisible = (el) => {
     if (!el || el.disabled || el.readOnly) return false;
@@ -159,7 +242,6 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
       .meta{min-width:0;flex:1;}
       .u{color:#F5F6FA;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
       .s{color:#9097AA;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;}
-      .tag{color:#3E91FF;font-size:11px;font-weight:600;flex:0 0 auto;}
     `;
     shadow.appendChild(style);
 
@@ -186,13 +268,8 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
       meta.appendChild(u);
       meta.appendChild(s);
 
-      const tag = document.createElement('div');
-      tag.className = 'tag';
-      tag.textContent = 'Fill';
-
       row.appendChild(ico);
       row.appendChild(meta);
-      row.appendChild(tag);
 
       row.addEventListener('mousedown', (e) => {
         e.preventDefault();
@@ -206,6 +283,8 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
     shadow.appendChild(card);
     (document.documentElement || document.body).appendChild(popupHost);
   };
+)NANAMI_AF";
+    js += LR"NANAMI_AF(
 
   const trackTypedCredentials = (el) => {
     if (!el || el.tagName !== 'INPUT') return;
@@ -256,9 +335,17 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
     postToNative('AF_SAVE:' + clean(location.href) + '\t' + clean(document.title || location.hostname) + '\t' + clean(captured.user) + '\t' + clean(captured.pass));
   };
 
+  const stripWebauthnBeforeFocus = (e) => {
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    if (el && el.tagName === 'INPUT') syncInputWebauthnAttr(el);
+  };
+  document.addEventListener('pointerdown', stripWebauthnBeforeFocus, true);
+  document.addEventListener('mousedown', stripWebauthnBeforeFocus, true);
+
   document.addEventListener('focusin', (e) => {
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
     if (el && el.tagName === 'INPUT') {
+      syncInputWebauthnAttr(el);
       if (isEligibleTrigger(el)) {
         lastFocused = el;
         activeIdx = 0;
@@ -271,10 +358,13 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
 
   document.addEventListener('click', (e) => {
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
-    if (el && el.tagName === 'INPUT' && isEligibleTrigger(el)) {
-      lastFocused = el;
-      if (enabled && accounts.length > 0) renderPopup(el);
-      return;
+    if (el && el.tagName === 'INPUT') {
+      syncInputWebauthnAttr(el);
+      if (isEligibleTrigger(el)) {
+        lastFocused = el;
+        if (enabled && accounts.length > 0) renderPopup(el);
+        return;
+      }
     }
     if (popupHost && el && !popupHost.contains(el)) {
       hidePopup();
@@ -330,10 +420,33 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
   window.addEventListener('scroll', hidePopup, true);
   window.addEventListener('resize', hidePopup, true);
 
+  let waTimer = 0;
+  const startWebauthnObserver = () => {
+    syncAllWebauthnAttrs();
+    if (!document.documentElement || window.__nbWaObsStarted) return;
+    window.__nbWaObsStarted = true;
+    try {
+      new MutationObserver(() => {
+        if (!enabled) return;
+        if (waTimer) return;
+        waTimer = setTimeout(() => { waTimer = 0; if (enabled) syncAllWebauthnAttrs(); }, 80);
+      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['autocomplete'] });
+    } catch {}
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startWebauthnObserver, { once: true });
+  } else {
+    startWebauthnObserver();
+  }
+
   window.__nanamiAutofill = {
     setEnabled(flag) {
       enabled = !!flag;
+      syncAllWebauthnAttrs();
       if (!enabled) hidePopup();
+    },
+    wasConditionalBlocked() {
+      return conditionalBlocked;
     },
     setAccounts(list) {
       accounts = Array.isArray(list) ? list : [];
@@ -386,3 +499,5 @@ inline constexpr wchar_t kNanamiAutofillInitScript[] = LR"NANAMI_AF(
   };
 })();
 )NANAMI_AF";
+    return js;
+}

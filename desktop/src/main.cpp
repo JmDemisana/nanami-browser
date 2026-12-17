@@ -587,7 +587,22 @@ public:
                 m_useOsAutofill = useOsAutofill;
                 SaveOsAutofillEnabled(useOsAutofill);
                 ApplyAutofillSettingsToWebView();
+                RegisterAutofillInitScript();
                 PushAutofillAccountsForCurrentPage();
+                if (useOsAutofill && m_webview && !m_isStartPage && !m_isShowingErrorPage) {
+                    auto* cb = MakeCallback<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>(
+                        [this](HRESULT hr, LPCWSTR res) -> HRESULT {
+                            if (SUCCEEDED(hr) && res && std::wstring(res).find(L"1") != std::wstring::npos && m_webview) {
+                                m_webview->Reload();
+                            }
+                            return S_OK;
+                        });
+                    m_webview->ExecuteScript(
+                        L"(window.__nanamiAutofill && window.__nanamiAutofill.wasConditionalBlocked && window.__nanamiAutofill.wasConditionalBlocked()) ? '1' : '0'",
+                        cb
+                    );
+                    cb->Release();
+                }
             },
             [this]() { FocusWebView(); }
         );
@@ -812,6 +827,32 @@ private:
             }
             settings->Release();
         }
+    }
+
+    void RegisterAutofillInitScript() {
+        if (!m_webview) return;
+        if (!m_autofillInitScriptId.empty()) {
+            m_webview->RemoveScriptToExecuteOnDocumentCreated(m_autofillInitScriptId.c_str());
+            m_autofillInitScriptId.clear();
+        }
+        uint64_t gen = ++m_autofillScriptGen;
+        std::wstring script = BuildNanamiAutofillInitScript(m_useOsAutofill);
+        auto* cb = MakeCallback<
+            ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+            HRESULT,
+            LPCWSTR
+        >([this, gen](HRESULT hr, LPCWSTR id) -> HRESULT {
+            if (SUCCEEDED(hr) && id && IsWindow(m_hwnd)) {
+                if (gen == m_autofillScriptGen) {
+                    m_autofillInitScriptId = id;
+                } else if (m_webview) {
+                    m_webview->RemoveScriptToExecuteOnDocumentCreated(id);
+                }
+            }
+            return S_OK;
+        });
+        m_webview->AddScriptToExecuteOnDocumentCreated(script.c_str(), cb);
+        cb->Release();
     }
 
     void PushAutofillAccountsForCurrentPage() {
@@ -1806,7 +1847,7 @@ private:
             }, true);
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(pipInitScript, nullptr);
-        m_webview->AddScriptToExecuteOnDocumentCreated(kNanamiAutofillInitScript, nullptr);
+        RegisterAutofillInitScript();
         m_webview->AddScriptToExecuteOnDocumentCreated(kNanamiYouTubeAdblockScript, nullptr);
 
         // 2a-bis. Hide "Use Chrome / Watch with Chrome" across Google products and "Use Edge / Bing app" across Microsoft products
@@ -3960,6 +4001,8 @@ html:not(.nanami-has-kg) #rhs {
     bool m_youtubeAdblockEnabled = true;
     bool m_sidebarOnRight = false;
     bool m_useOsAutofill = false;
+    std::wstring m_autofillInitScriptId;
+    uint64_t m_autofillScriptGen = 0;
     std::wstring m_translateTargetLang = L"en";
     bool m_isShowingErrorPage = false;
     bool m_isStartPage = true;
