@@ -361,7 +361,7 @@ html.nb-ready:not(.nb-has-challenge) header[role="banner"]:not(#nanami-bing-bar)
   background: var(--nb-accent-soft) !important;
 }
 .b_ad, .b_adTop, .b_adBottom, .b_adLastChild, #b_fdbk, #fbpgbt, #sb_feedback, .fdbk__ft, .fdbk_thmb, #bnp_container, .b_rs, .br-card, .richrswrapper, .rsExplr, .b_pasf, .pasf_cnt, [class*="b_pasf"], .rslist_head, .rslist, [class*="rslist"], .nb-hide-rs, .copans_sc_feedback_row, .copans_bottom_sec, .copans_sc, .copans_bot_acts, .sc_items, .copans_sc .b_slideexp, #rfPane, #rfPaneIn, #rfPaneGroup, #rfCarousel, div.touchQuery[aria-label="Suggested searches"], [aria-label="Suggested searches"], .mm_rel, .mm_rel_container, .vrp_rs_acf, .vrp_ts_acf, span.relatedGroup, div.relatedGroup, a.suggestion-item, .carousel:has(a.suggestion-item), .carousel-controls:has(a.suggestion-item), .b_slideexp:has(a.suggestion-item), .b_vidAns .carousel:has(.suggestion-title), .b_vidAns .touchQuery, .b_vidAns .b_pillbar, .b_vidAns [class*="rfCar"], .b_vidAns .mm_rel, .b_vidAns .mm_rel_container, .ins_exp.rsq, #rsq, .rsqi, .irsc, [role="group"][aria-label="Related searches"], li:has(> .irsc), #b_results > li:has(.b_rs), #b_results > li:has(.richrswrapper), #b_context > li:has(.b_rs), #b_context > li:has(.richrswrapper), #b_topw:has(*)::after { display: none !important; }
-html.nb-img-viewer-open #nanami-bing-bar { display: none !important; }
+html.nb-img-viewer-open #nanami-bing-bar, body:has(> #OverlayIFrame[style*="display: block"]) #nanami-bing-bar, body:has(> #OverlayIFrame[style*="display:block"]) #nanami-bing-bar { display: none !important; }
 #b_context, #b_context > li, #b_context > li.b_ans { position: static !important; top: auto !important; }
 .nb-no-pseudo-bg::before, .nb-no-pseudo-bg::after { background: transparent !important; background-image: none !important; }
 html.nanami-bing-dark .tptt, html.nanami-bing-dark .b_attribution { background: transparent !important; }
@@ -561,18 +561,23 @@ html.nb-mode-videos .mc_vtvc_meta {
     return r.width > 50 && r.height > 50;
   };
   const syncImageViewerState = () => {
-    if (!isImages) return;
     let detailView = false;
-    try { detailView = new URLSearchParams(location.search).get('view') === 'detailV2'; } catch {}
-    const ov = document.getElementById('OverlayIFrame');
-    if (ov && !ov.dataset.nbWatched) {
-      ov.dataset.nbWatched = '1';
-      try {
-        new MutationObserver(() => syncImageViewerState()).observe(ov, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
-      } catch {}
-    }
+    try {
+      const sp = new URLSearchParams(location.search);
+      detailView = sp.get('view') === 'detailV2' || sp.get('mode') === 'overlay';
+    } catch {}
+    const ov = document.getElementById('OverlayIFrame') || document.querySelector('iframe.insightsOverlay, iframe[src*="view=detailV2"]');
+    const mask = document.getElementById('OverlayMask');
+    [ov, mask].forEach((el) => {
+      if (el && !el.dataset.nbWatched) {
+        el.dataset.nbWatched = '1';
+        try {
+          new MutationObserver(() => syncImageViewerState()).observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+        } catch {}
+      }
+    });
     const dlg = document.querySelector('.overlay_container, .ins_overlay, .b_img_viewer, [aria-modal="true"]');
-    const hasOverlay = detailView || isOverlayElVisible(ov) || isOverlayElVisible(dlg) || root.classList.contains('img_viewer_open');
+    const hasOverlay = detailView || isOverlayElVisible(ov) || isOverlayElVisible(mask) || isOverlayElVisible(dlg) || root.classList.contains('img_viewer_open');
     root.classList.toggle('nb-img-viewer-open', hasOverlay);
   };
   const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[5-9]|[2-7]\d)\s*,|rgba\(\s*(1[5-9]|[2-7]\d)\s*,|#1[5-9a-f]|#[234][0-9a-f]/i.test(s);
@@ -852,6 +857,11 @@ html.nb-mode-videos .mc_vtvc_meta {
   setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); resetTop(); }, 500);
   setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); }, 1100);
   if (document.body) {
+    if (!window.__nbViewerLockBound) {
+      window.__nbViewerLockBound = true;
+      window.addEventListener('popstate', () => { syncImageViewerState(); setTimeout(syncImageViewerState, 80); });
+      document.addEventListener('click', () => { setTimeout(syncImageViewerState, 60); setTimeout(syncImageViewerState, 280); }, true);
+    }
     let moTimer = 0;
     new MutationObserver(() => {
       if (moTimer) return;

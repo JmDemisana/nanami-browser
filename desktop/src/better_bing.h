@@ -129,7 +129,9 @@ html.nb-ready:not(.nb-has-challenge) header:not(#nanami-bing-bar):not(:has(.capt
 }
 
 /* BetterBing Sticky One UI Header (aligned with centered search column) */
-html.nb-img-viewer-open #nanami-bing-bar {
+html.nb-img-viewer-open #nanami-bing-bar,
+body:has(> #OverlayIFrame[style*="display: block"]) #nanami-bing-bar,
+body:has(> #OverlayIFrame[style*="display:block"]) #nanami-bing-bar {
   display: none !important;
 }
 #nanami-bing-bar {
@@ -1008,18 +1010,24 @@ inline std::wstring GetBetterBingJs() {
     return r.width > 50 && r.height > 50;
   };
   const syncImageViewerState = () => {
-    if (!isImages || !document.documentElement) return;
+    if (!document.documentElement) return;
     let detailView = false;
-    try { detailView = new URLSearchParams(location.search).get('view') === 'detailV2'; } catch {}
-    const ov = document.getElementById('OverlayIFrame');
-    if (ov && !ov.dataset.nbWatched) {
-      ov.dataset.nbWatched = '1';
-      try {
-        new MutationObserver(() => syncImageViewerState()).observe(ov, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
-      } catch {}
-    }
+    try {
+      const sp = new URLSearchParams(location.search);
+      detailView = sp.get('view') === 'detailV2' || sp.get('mode') === 'overlay';
+    } catch {}
+    const ov = document.getElementById('OverlayIFrame') || document.querySelector('iframe.insightsOverlay, iframe[src*="view=detailV2"]');
+    const mask = document.getElementById('OverlayMask');
+    [ov, mask].forEach((el) => {
+      if (el && !el.dataset.nbWatched) {
+        el.dataset.nbWatched = '1';
+        try {
+          new MutationObserver(() => syncImageViewerState()).observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+        } catch {}
+      }
+    });
     const dlg = document.querySelector('.overlay_container, .ins_overlay, .b_img_viewer, [aria-modal="true"]');
-    const hasOverlay = detailView || isOverlayElVisible(ov) || isOverlayElVisible(dlg) || document.documentElement.classList.contains('img_viewer_open');
+    const hasOverlay = detailView || isOverlayElVisible(ov) || isOverlayElVisible(mask) || isOverlayElVisible(dlg) || document.documentElement.classList.contains('img_viewer_open');
     document.documentElement.classList.toggle('nb-img-viewer-open', hasOverlay);
   };
   const unlockNativeHeaderOnChallenge = () => {
@@ -1372,6 +1380,7 @@ inline std::wstring GetBetterBingJs() {
       window.__nbViewerLockBound = true;
       document.addEventListener('click', () => { setTimeout(syncImageViewerState, 50); setTimeout(syncImageViewerState, 280); }, true);
       document.addEventListener('keyup', (e) => { if (e.key === 'Escape') { setTimeout(syncImageViewerState, 50); setTimeout(syncImageViewerState, 250); } }, true);
+      window.addEventListener('popstate', () => { syncImageViewerState(); setTimeout(syncImageViewerState, 80); });
     }
     if (document.getElementById('nanami-bing-bar')) {
       syncRewardsAndAccount();
