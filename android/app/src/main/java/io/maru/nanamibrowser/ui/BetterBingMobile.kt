@@ -271,8 +271,7 @@ html, body {
 .nb-no-pseudo-bg::before, .nb-no-pseudo-bg::after { background: transparent !important; background-image: none !important; }
 html.nanami-bing-dark .tptt, html.nanami-bing-dark .b_attribution { background: transparent !important; }
 html.nanami-bing-dark .b_cards, html.nanami-bing-dark .rc_vlCard, html.nanami-bing-dark .wr_fav { background: var(--nb-surface-2) !important; }
-#b_results .b_vidAns .mc_vtvc_th { overflow: hidden !important; border-radius: 10px !important; transform: none !important; }
-#b_results .b_vidAns .mc_vtvc_htc { transform: none !important; max-width: 100% !important; width: 100% !important; left: 0 !important; top: 0 !important; }
+#b_results .b_vidAns .mc_vtvc_th { overflow: hidden !important; border-radius: 10px !important; }
 html.nb-mode-web #b_content {
   width: 100% !important;
   max-width: 100vw !important;
@@ -363,7 +362,7 @@ html.nb-mode-videos .mc_vtvc_meta {
     });
     if (!root.classList.contains('nanami-bing-dark')) return;
     document.querySelectorAll('#b_topw div, #b_topw span, #b_topw a, #b_topw button, #b_content div, #b_content section, #b_content a, #b_content button').forEach((el) => {
-      if (el.dataset.nbScrubbed === '1' || el.closest('#nanami-bing-bar')) return;
+      if (el.dataset.nbScrubbed === '1' || el.closest('#nanami-bing-bar') || el.closest('.mc_vtvc_th, .b_vidAns, .cico, .imgpt, .iuscp, .vr_th, figure')) return;
       const cs = getComputedStyle(el);
       const inCard = !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li');
       const hex = inCard ? '#15171f' : '#0d0e12';
@@ -399,10 +398,12 @@ html.nb-mode-videos .mc_vtvc_meta {
     const acctBtn = document.getElementById('nanami-bing-account');
     const acctMenu = document.getElementById('nanami-bing-acct-menu');
     if (acctBtn && acctMenu) {
-      const av = document.querySelector('#id_p, .id_avatar, #id_a img');
+      const av = document.querySelector('#id_p, #id_h img.id_avatar, #id_a img, #mHeader img.id_avatar');
       const avSrc = (av && av.src && !av.src.startsWith('data:image/gif')) ? av.src : '';
-      const signOutA = [...document.querySelectorAll('a')].find(a => /sign\s*out/i.test(a.textContent || '') || (a.href || '').includes('/signout'));
-      const signedIn = !!(avSrc || signOutA);
+      const hdrScope = document.querySelectorAll('#id_h a, #id_d a, #b_header a, #mHeader a, #HBContent a');
+      const signOutA = [...hdrScope].find(a => a.href && (/\/fd\/auth\/signout/i.test(a.href) || /sign\s*out/i.test(a.textContent || '')) && !a.href.startsWith('javascript:'));
+      const hasRwPoints = !!((document.getElementById('nanami-bing-rewards-txt')?.textContent || '').trim());
+      const signedIn = !!(avSrc || signOutA || hasRwPoints);
       const sig = signedIn ? ('in|' + avSrc) : 'out';
       if (acctBtn.dataset.sig !== sig) {
         acctBtn.dataset.sig = sig;
@@ -412,10 +413,35 @@ html.nb-mode-videos .mc_vtvc_meta {
           acctMenu.innerHTML =
             '<a class="nb-acct-item" href="https://rewards.bing.com/">Microsoft Rewards</a>' +
             '<a class="nb-acct-item" href="https://account.microsoft.com/">Manage account</a>' +
-            '<a class="nb-acct-item danger" href="' + ((signOutA && signOutA.href) ? signOutA.href : 'https://www.bing.com/fd/auth/signout/v2?provider=windows_live_id') + '">Sign out</a>';
+            '<a class="nb-acct-item danger" id="nanami-bing-signout" href="#signout">Sign out</a>';
+          const soBtn = document.getElementById('nanami-bing-signout');
+          if (soBtn) {
+            soBtn.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              acctMenu.classList.remove('open');
+              const findSo = () => [...document.querySelectorAll('#id_h a, #id_d a, #b_header a, #mHeader a, #HBContent a')].find(x =>
+                x.href && (/\/fd\/auth\/signout/i.test(x.href) || /sign\s*out/i.test(x.textContent || '')) && !x.href.startsWith('javascript:')
+              );
+              const ex = findSo();
+              if (ex) { location.href = ex.href; return; }
+              const idl = document.getElementById('id_l') || document.getElementById('mHamburger');
+              if (idl) { try { idl.click(); } catch {} }
+              let tries = 0;
+              const poll = setInterval(() => {
+                tries++;
+                const f = findSo();
+                if (f) { clearInterval(poll); location.href = f.href; return; }
+                if (tries >= 8) {
+                  clearInterval(poll);
+                  location.href = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/logout?post_logout_redirect_uri=' + encodeURIComponent(location.href);
+                }
+              }, 60);
+            });
+          }
         } else {
           acctBtn.classList.remove('has-avatar');
           acctBtn.textContent = 'Sign in';
+          acctMenu.classList.remove('open');
         }
       }
     }
@@ -474,7 +500,7 @@ html.nb-mode-videos .mc_vtvc_meta {
     acctBtn.addEventListener('click', e => {
       e.stopPropagation();
       if ((acctBtn.dataset.sig || '').startsWith('in|')) acctMenu.classList.toggle('open');
-      else location.href = 'https://www.bing.com/fd/auth/signin?action=interactive&provider=windows_live_id&return_url=' + encodeURIComponent(location.href);
+      else location.href = 'https://www.bing.com/fd/auth/signin/v2?action=interactive&return_url=' + encodeURIComponent(location.href);
     });
     document.addEventListener('click', e => { if (!acctMenu.contains(e.target) && e.target !== acctBtn) acctMenu.classList.remove('open'); });
   }

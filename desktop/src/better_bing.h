@@ -411,7 +411,7 @@ html.nanami-bing-dark .b_slideexp .cr {
   border: 1px solid var(--nb-border) !important;
 }
 
-/* Fix video hover preview overlap inside All ("Videos of ...") */
+/* Fix video hover preview overlap inside All ("Videos of ...") without tinting thumbnails */
 #b_results .b_vidAns .mc_vtvc_th {
   overflow: hidden !important;
   border-radius: 10px !important;
@@ -419,17 +419,15 @@ html.nanami-bing-dark .b_slideexp .cr {
   transform: none !important;
 }
 #b_results .b_vidAns .mc_vtvc_th:hover,
-#b_results .b_vidAns .mc_vtvc:hover .mc_vtvc_th,
+#b_results .b_vidAns .mc_vtvc:hover .mc_vtvc_th {
+  transform: none !important;
+}
 #b_results .b_vidAns .mc_vtvc_htc,
 #b_results .b_vidAns .mc_vtvc_htb {
   transform: none !important;
   max-width: 100% !important;
   left: 0 !important;
   top: 0 !important;
-}
-#b_results .b_vidAns .mc_vtvc_htc {
-  width: 100% !important;
-  height: 100% !important;
 }
 
 /* Centered All / Web Search Canvas */
@@ -877,6 +875,7 @@ inline std::wstring GetBetterBingJs() {
       for (let i = 0; i < nodes.length && i < 900; i++) {
         const el = nodes[i];
         if (el.id === 'nanami-bing-bar' || el.closest('#nanami-bing-bar')) continue;
+        if (el.closest('.mc_vtvc_th, .cico, .imgpt, .iuscp, .vr_th, figure')) continue;
         if (el.dataset.nbScrubbed === '1') continue;
         const cs = getComputedStyle(el);
         const insideCard = !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li, .mc_vtvc');
@@ -974,16 +973,37 @@ inline std::wstring GetBetterBingJs() {
         em.textContent = acctName;
         acctMenu.appendChild(em);
       }
-      const mkItem = (label, href, danger) => {
+      const mkItem = (label, href, danger, onClick) => {
         const a = document.createElement('a');
         a.className = 'nb-acct-item' + (danger ? ' danger' : '');
         a.href = href;
         a.textContent = label;
+        if (onClick) a.addEventListener('click', onClick);
         acctMenu.appendChild(a);
       };
       mkItem('Microsoft Rewards', 'https://rewards.bing.com/', false);
       mkItem('Manage account', (manageA && manageA.href) ? manageA.href : 'https://account.microsoft.com/', false);
-      mkItem('Sign out', (signOutA && signOutA.href) ? signOutA.href : 'https://www.bing.com/fd/auth/signout/v2?provider=windows_live_id', true);
+      mkItem('Sign out', '#signout', true, (ev) => {
+        ev.preventDefault();
+        acctMenu.classList.remove('open');
+        const findSignOut = () => [...document.querySelectorAll('#id_h a, #id_d a, #b_header a')].find(x =>
+          x.href && (/\/fd\/auth\/signout/i.test(x.href) || /sign\s*out/i.test(x.textContent || '')) && !x.href.startsWith('javascript:')
+        );
+        const existing = findSignOut();
+        if (existing) { location.href = existing.href; return; }
+        const idl = document.getElementById('id_l');
+        if (idl) { try { idl.click(); } catch {} }
+        let tries = 0;
+        const poll = setInterval(() => {
+          tries++;
+          const found = findSignOut();
+          if (found) { clearInterval(poll); location.href = found.href; return; }
+          if (tries >= 8) {
+            clearInterval(poll);
+            location.href = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/logout?post_logout_redirect_uri=' + encodeURIComponent(location.href);
+          }
+        }, 60);
+      });
     } else {
       acctBtn.classList.remove('has-avatar');
       acctBtn.textContent = 'Sign in';
@@ -1069,12 +1089,7 @@ inline std::wstring GetBetterBingJs() {
       if ((acctBtn.dataset.sig || '').startsWith('in|')) {
         acctMenu.classList.toggle('open');
       } else {
-        const nativeSignIn = document.getElementById('id_l');
-        if (nativeSignIn && nativeSignIn.href && !nativeSignIn.href.startsWith('javascript:')) {
-          location.href = nativeSignIn.href;
-        } else {
-          location.href = 'https://www.bing.com/fd/auth/signin?action=interactive&provider=windows_live_id&return_url=' + encodeURIComponent(location.href);
-        }
+        location.href = 'https://www.bing.com/fd/auth/signin/v2?action=interactive&return_url=' + encodeURIComponent(location.href);
       }
     });
     document.addEventListener('click', (e) => {
