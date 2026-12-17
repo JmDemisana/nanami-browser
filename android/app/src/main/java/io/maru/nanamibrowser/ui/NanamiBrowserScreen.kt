@@ -3426,111 +3426,122 @@ fun NanamiBrowserScreen(
                         }
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        item {
-                            Text("Identity", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
-                        }
-                        item {
-                            Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            desktopSiteMode = !desktopSiteMode
-                                            applyEffectiveUserAgent(reloadPage = true)
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Desktop site", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                        Text(if (desktopSiteMode) "Requesting desktop pages" else "Requesting mobile pages", color = TextMuted, fontSize = 11.sp)
-                                    }
-                                    OneUiSwitch(checked = desktopSiteMode, onCheckedChange = {
-                                        desktopSiteMode = it
-                                        applyEffectiveUserAgent(reloadPage = true)
-                                    })
-                                }
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                                OneUiSettingsRow(
-                                    title = "Change user agent",
-                                    subtitle = DEVICE_PRESETS[devicePresetIdx],
-                                    accentSubtitle = true
-                                ) {
-                                    desktopSiteMode = false
-                                    devicePresetIdx = (devicePresetIdx + 1) % DEVICE_PRESETS.size
-                                    prefs.edit().putInt("device_preset_idx", devicePresetIdx).apply()
-                                    applyEffectiveUserAgent(reloadPage = true)
-                                }
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                                OneUiSettingsRow(
-                                    title = "Broadcast browser as",
-                                    subtitle = BROWSER_PRESETS[browserPresetIdx],
-                                    accentSubtitle = true
-                                ) {
-                                    browserPresetIdx = (browserPresetIdx + 1) % BROWSER_PRESETS.size
-                                    prefs.edit().putInt("browser_preset_idx", browserPresetIdx).apply()
-                                    applyEffectiveUserAgent(reloadPage = true)
-                                }
-                            }
-                        }
-                        item {
-                            Text("General", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-                        }
-                        item {
-                            Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
-                                OneUiSettingsRow(
-                                    title = "Search engine",
-                                    subtitle = activeSearchEngine.name,
-                                    accentSubtitle = true
-                                ) {
-                                    settingsSearchEngineMode = true
-                                }
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                                OneUiSettingsRow(
-                                    title = "Sidebar position",
-                                    subtitle = if (sidebarOnRight) "Right side" else "Left side",
-                                    accentSubtitle = true
-                                ) {
-                                    sidebarOnRight = !sidebarOnRight
-                                    prefs.edit().putBoolean("sidebar_on_right", sidebarOnRight).apply()
-                                }
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                                OneUiSettingsRow("Default browser", "Set Nanami as your default app") {
-                                    activeDrawer = ActiveDrawer.None
-                                    mobileRailOpen = false
-                                    onOpenDefaultSettings()
-                                }
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                                OneUiSettingsRow("Check for updates", stableStatus, accentSubtitle = pendingStableUrl != null) {
-                                    checkUpdateChannel(rotator = false)
-                                }
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                                OneUiSettingsRow("Install latest rotator", rotatorStatus, accentSubtitle = true) {
-                                    checkUpdateChannel(rotator = true)
-                                }
-                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                                OneUiSettingsRow("New window", "Open a separate browser window") {
-                                    activeDrawer = ActiveDrawer.None
-                                    mobileRailOpen = false
-                                    onOpenNewWindow(null)
-                                }
-                            }
-                        }
-                        item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                        ) {
+                            item {
                                 Text(
-                                    text = "Nanami Browser  •  ${BuildConfig.BUILD_LABEL} (${BuildConfig.VERSION_CODE})",
+                                    "Identity",
                                     color = TextMuted,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 5.dp)
                                 )
                             }
+                            item {
+                                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                desktopSiteMode = !desktopSiteMode
+                                                applyEffectiveUserAgent(reloadPage = true)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Desktop site", color = TextPrimary, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(if (desktopSiteMode) "Requesting desktop pages" else "Requesting mobile pages", color = TextMuted, fontSize = 11.sp, lineHeight = 14.sp)
+                                        }
+                                        OneUiSwitch(checked = desktopSiteMode, onCheckedChange = {
+                                            desktopSiteMode = it
+                                            applyEffectiveUserAgent(reloadPage = true)
+                                        })
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    OneUiSettingsRow(
+                                        title = "Change user agent",
+                                        subtitle = DEVICE_PRESETS[devicePresetIdx],
+                                        accentSubtitle = true
+                                    ) {
+                                        desktopSiteMode = false
+                                        devicePresetIdx = (devicePresetIdx + 1) % DEVICE_PRESETS.size
+                                        prefs.edit().putInt("device_preset_idx", devicePresetIdx).apply()
+                                        applyEffectiveUserAgent(reloadPage = true)
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    OneUiSettingsRow(
+                                        title = "Broadcast browser as",
+                                        subtitle = BROWSER_PRESETS[browserPresetIdx],
+                                        accentSubtitle = true
+                                    ) {
+                                        browserPresetIdx = (browserPresetIdx + 1) % BROWSER_PRESETS.size
+                                        prefs.edit().putInt("browser_preset_idx", browserPresetIdx).apply()
+                                        applyEffectiveUserAgent(reloadPage = true)
+                                    }
+                                }
+                            }
+                            item {
+                                Text(
+                                    "General",
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(start = 8.dp, top = 16.dp, bottom = 5.dp)
+                                )
+                            }
+                            item {
+                                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                                    OneUiSettingsRow(
+                                        title = "Search engine",
+                                        subtitle = activeSearchEngine.name,
+                                        accentSubtitle = true
+                                    ) {
+                                        settingsSearchEngineMode = true
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    OneUiSettingsRow(
+                                        title = "Sidebar position",
+                                        subtitle = if (sidebarOnRight) "Right side" else "Left side",
+                                        accentSubtitle = true
+                                    ) {
+                                        sidebarOnRight = !sidebarOnRight
+                                        prefs.edit().putBoolean("sidebar_on_right", sidebarOnRight).apply()
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    OneUiSettingsRow("Default browser", "Set Nanami as your default app") {
+                                        activeDrawer = ActiveDrawer.None
+                                        mobileRailOpen = false
+                                        onOpenDefaultSettings()
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    OneUiSettingsRow("Check for updates", stableStatus, accentSubtitle = pendingStableUrl != null) {
+                                        checkUpdateChannel(rotator = false)
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    OneUiSettingsRow("Install latest rotator", rotatorStatus, accentSubtitle = true) {
+                                        checkUpdateChannel(rotator = true)
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    OneUiSettingsRow("New window", "Open a separate browser window") {
+                                        activeDrawer = ActiveDrawer.None
+                                        mobileRailOpen = false
+                                        onOpenNewWindow(null)
+                                    }
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Nanami Browser  •  ${BuildConfig.BUILD_LABEL} (${BuildConfig.VERSION_CODE})",
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
                         }
                     }
                 }
@@ -4037,17 +4048,34 @@ private fun MobileGridTile(
 
 @Composable
 private fun OneUiSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = Color(0xFFFAFBFF),
-            checkedTrackColor = OneUiBlue,
-            uncheckedThumbColor = Color(0xFFFAFBFF),
-            uncheckedTrackColor = Color(0xFF4A4E5C),
-            uncheckedBorderColor = Color.Transparent
-        )
-    )
+    // Sleek compact One UI pill toggle matching Windows desktop panel proportions (40x22dp)
+    Box(
+        modifier = Modifier
+            .height(34.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { onCheckedChange(!checked) }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .width(40.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (checked) OneUiBlue else Color(0xFF4A4E5C))
+                .padding(3.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFFFAFBFF))
+            )
+        }
+    }
 }
 
 @Composable
@@ -4056,14 +4084,14 @@ private fun OneUiSettingsRow(title: String, subtitle: String, accentSubtitle: Bo
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = if (accentSubtitle) OneUiBlue else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = TextPrimary, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = if (accentSubtitle) OneUiBlue else TextMuted, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(Icons.Rounded.ChevronRight, null, tint = TextMuted, modifier = Modifier.size(18.dp))
+        Icon(Icons.Rounded.ChevronRight, null, tint = TextMuted, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -4301,27 +4329,41 @@ private fun AnimatedVisibilityScope.SlideoutShell(railOffsetDp: Int, onRight: Bo
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
         contentAlignment = if (onRight) Alignment.CenterEnd else Alignment.CenterStart
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .animateEnterExit(
                     enter = slideInHorizontally(animationSpec = tween(170)) { if (onRight) it else -it },
                     exit = slideOutHorizontally(animationSpec = tween(150)) { if (onRight) it else -it }
                 )
-                .width(292.dp)
+                .width(296.dp)
                 .fillMaxHeight()
                 .background(PanelBg)
-                .border(1.dp, RailDivider)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(20.dp).clickable(onClick = onDismiss))
+            if (onRight) {
+                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(RailDivider))
             }
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(RailDivider))
-            content()
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(18.dp))
+                    }
+                }
+                content()
+            }
+            if (!onRight) {
+                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(RailDivider))
+            }
         }
     }
 }
