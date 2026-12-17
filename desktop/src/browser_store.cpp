@@ -921,7 +921,7 @@ std::wstring SearchEnginesFilePath() {
     return EnsureSubdir(L"") + L"\\search_engines.tsv";
 }
 
-std::wstring TrimW(std::wstring s) {
+std::wstring TrimSearchW(std::wstring s) {
     while (!s.empty() && iswspace(s.front())) s.erase(s.begin());
     while (!s.empty() && iswspace(s.back())) s.pop_back();
     return s;
@@ -946,16 +946,16 @@ std::vector<SearchEngineEntry> LoadSearchEngines() {
         size_t t2 = line.find('\t', t1 + 1);
         if (t2 == std::string::npos) continue;
         size_t t3 = line.find('\t', t2 + 1);
-        std::wstring id = TrimW(Utf8ToWide(std::string_view(line).substr(0, t1)));
-        std::wstring name = TrimW(Utf8ToWide(std::string_view(line).substr(t1 + 1, t2 - t1 - 1)));
-        std::wstring tpl = TrimW(Utf8ToWide(
+        std::wstring id = TrimSearchW(Utf8ToWide(std::string_view(line).substr(0, t1)));
+        std::wstring name = TrimSearchW(Utf8ToWide(std::string_view(line).substr(t1 + 1, t2 - t1 - 1)));
+        std::wstring tpl = TrimSearchW(Utf8ToWide(
             t3 == std::string::npos
                 ? std::string_view(line).substr(t2 + 1)
                 : std::string_view(line).substr(t2 + 1, t3 - t2 - 1)
         ));
         std::wstring ac = (t3 == std::string::npos)
             ? L"bing"
-            : ToLowerW(TrimW(Utf8ToWide(std::string_view(line).substr(t3 + 1))));
+            : ToLowerW(TrimSearchW(Utf8ToWide(std::string_view(line).substr(t3 + 1))));
         if (ac != L"google") ac = L"bing";
         if (id.empty() || id == L"bing" || id == L"google" || name.empty() || tpl.empty()) continue;
         out.push_back({ id, name, tpl, ac, false });
@@ -983,8 +983,8 @@ SearchEngineEntry GetActiveSearchEngine() {
 }
 
 std::wstring AddCustomSearchEngine(const std::wstring& rawName, const std::wstring& rawUrlTemplate, const std::wstring& autocompleteSource) {
-    std::wstring name = TrimW(SanitizeTsv(rawName));
-    std::wstring tpl = TrimW(SanitizeTsv(rawUrlTemplate));
+    std::wstring name = TrimSearchW(SanitizeTsv(rawName));
+    std::wstring tpl = TrimSearchW(SanitizeTsv(rawUrlTemplate));
     if (name.empty() || tpl.empty()) return {};
     std::wstring low = ToLowerW(tpl);
     if (low.rfind(L"http://", 0) != 0 && low.rfind(L"https://", 0) != 0) {

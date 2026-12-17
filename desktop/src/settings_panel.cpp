@@ -630,7 +630,8 @@ void SettingsPanel::PaintSearchEngines(HDC hdc, int w, int h) {
             }
             SelectObject(hdc, m_smallIconFont);
             SetTextColor(hdc, (hov && m_hoveredEngineDelete) ? kDangerCol : kTextMuted);
-            DrawTextW(hdc, L"\uE74D", 1, &rr.deleteRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            RECT delRc = rr.deleteRect;
+            DrawTextW(hdc, L"\uE74D", 1, &delRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
     }
     RestoreDC(hdc, saved);
