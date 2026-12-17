@@ -1111,6 +1111,14 @@ private data class MobileSuggestion(
     val isSite: Boolean
 )
 
+private data class ConfirmActionState(
+    val title: String,
+    val message: String,
+    val confirmLabel: String = "Delete",
+    val isDestructive: Boolean = true,
+    val onConfirm: () -> Unit
+)
+
 private data class SearchEngineItem(
     val id: String,
     val name: String,
@@ -1607,6 +1615,7 @@ fun NanamiBrowserScreen(
     var editingPassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingSaveCred by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingSaveIsUpdate by remember { mutableStateOf(false) }
+    var pendingConfirm by remember { mutableStateOf<ConfirmActionState?>(null) }
     val pageAutofillCreds = remember { mutableStateListOf<SavedPasswordItem>() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -1864,9 +1873,10 @@ fun NanamiBrowserScreen(
         }
     }
 
-    BackHandler(enabled = customFullscreenView != null || editingPassword != null || editingScript != null || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
+    BackHandler(enabled = customFullscreenView != null || pendingConfirm != null || editingPassword != null || editingScript != null || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
         when {
             customFullscreenView != null -> exitFullscreenCustomView()
+            pendingConfirm != null -> pendingConfirm = null
             editingPassword != null -> editingPassword = null
             editingScript != null -> editingScript = null
             spotlightVisible -> spotlightVisible = false
@@ -2433,15 +2443,41 @@ fun NanamiBrowserScreen(
                                     onRetry = { NanamiDownloadManager.retry(context, item.id) },
                                     onOpen = { NanamiDownloadManager.openDownloadedFile(context, item) },
                                     onCopyPath = { NanamiDownloadManager.copyFilePath(context, item) },
-                                    onDeleteFile = { permanent -> NanamiDownloadManager.deleteFileAndRemove(context, item.id, permanent) },
-                                    onRemove = { NanamiDownloadManager.remove(context, item.id) }
+                                    onDeleteFile = { permanent ->
+                                        pendingConfirm = ConfirmActionState(
+                                            title = if (permanent) "Permanently delete file?" else "Delete downloaded file?",
+                                            message = if (permanent) {
+                                                "Permanently delete \"${item.filename}\"? This skips Trash and cannot be undone."
+                                            } else {
+                                                "Delete \"${item.filename}\" from your device and remove it from Downloads? (Long-press Delete file to skip Trash.)"
+                                            },
+                                            confirmLabel = if (permanent) "Delete forever" else "Delete file",
+                                            isDestructive = true,
+                                            onConfirm = { NanamiDownloadManager.deleteFileAndRemove(context, item.id, permanent) }
+                                        )
+                                    },
+                                    onRemove = {
+                                        pendingConfirm = ConfirmActionState(
+                                            title = "Remove from Downloads list?",
+                                            message = "Remove \"${item.filename}\" from this list? The downloaded file stays on your device.",
+                                            confirmLabel = "Remove",
+                                            isDestructive = false,
+                                            onConfirm = { NanamiDownloadManager.remove(context, item.id) }
+                                        )
+                                    }
                                 )
                             }
                         }
                     }
                     if (downloadsList.isNotEmpty()) {
                         DrawerTabChip("Clear finished", false, Modifier.fillMaxWidth()) {
-                            NanamiDownloadManager.clearFinished(context)
+                            pendingConfirm = ConfirmActionState(
+                                title = "Clear finished downloads?",
+                                message = "Remove all finished entries from this list? Your downloaded files stay on your device.",
+                                confirmLabel = "Clear",
+                                isDestructive = false,
+                                onConfirm = { NanamiDownloadManager.clearFinished(context) }
+                            )
                         }
                     }
                 }
@@ -2988,10 +3024,18 @@ fun NanamiBrowserScreen(
                                     },
                                     onEdit = { editingScript = s },
                                     onDelete = {
-                                        val updated = userScripts.filterNot { it.id == s.id }
-                                        userScripts = updated
-                                        saveScriptsToPrefs(context, updated)
-                                        webViewRef?.reload()
+                                        pendingConfirm = ConfirmActionState(
+                                            title = "Delete script?",
+                                            message = "Remove \"${s.name}\" from Scripts & Styles?",
+                                            confirmLabel = "Delete",
+                                            isDestructive = true,
+                                            onConfirm = {
+                                                val updated = userScripts.filterNot { it.id == s.id }
+                                                userScripts = updated
+                                                saveScriptsToPrefs(context, updated)
+                                                webViewRef?.reload()
+                                            }
+                                        )
                                     }
                                 )
                             }
@@ -3018,10 +3062,18 @@ fun NanamiBrowserScreen(
                                 },
                                 onEdit = { editingScript = s },
                                 onDelete = {
-                                    val updated = userScripts.filterNot { it.id == s.id }
-                                    userScripts = updated
-                                    saveScriptsToPrefs(context, updated)
-                                    webViewRef?.reload()
+                                    pendingConfirm = ConfirmActionState(
+                                        title = "Delete script?",
+                                        message = "Remove \"${s.name}\" from Scripts & Styles?",
+                                        confirmLabel = "Delete",
+                                        isDestructive = true,
+                                        onConfirm = {
+                                            val updated = userScripts.filterNot { it.id == s.id }
+                                            userScripts = updated
+                                            saveScriptsToPrefs(context, updated)
+                                            webViewRef?.reload()
+                                        }
+                                    )
                                 }
                             )
                         }
@@ -3158,8 +3210,18 @@ fun NanamiBrowserScreen(
                     Spacer(Modifier.height(8.dp))
                     if (tab == 0) {
                         DrawerTabChip("Clear history", false, Modifier.fillMaxWidth()) {
-                            historyList = emptyList()
-                            saveHistoryToPrefs(context, emptyList())
+                            if (historyList.isNotEmpty()) {
+                                pendingConfirm = ConfirmActionState(
+                                    title = "Clear browsing history?",
+                                    message = "Remove all ${historyList.size} history item(s) saved on this device?",
+                                    confirmLabel = "Clear all",
+                                    isDestructive = true,
+                                    onConfirm = {
+                                        historyList = emptyList()
+                                        saveHistoryToPrefs(context, emptyList())
+                                    }
+                                )
+                            }
                         }
                     } else {
                         Row(
@@ -3243,21 +3305,38 @@ fun NanamiBrowserScreen(
                                     Text("✓", color = OneUiBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 }
                                 if (!eng.isBuiltIn) {
-                                    Spacer(Modifier.width(10.dp))
-                                    Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        "Delete search engine",
-                                        tint = Color(0xFFFF6B6B),
-                                        modifier = Modifier.size(18.dp).clickable {
-                                            val updated = searchEngines.filterNot { it.id == eng.id }
-                                            searchEngines = updated
-                                            saveCustomSearchEnginesMobile(prefs, updated)
-                                            if (activeSearchEngineId == eng.id) {
-                                                activeSearchEngineId = "bing"
-                                                prefs.edit().putString("active_search_engine_id", "bing").apply()
-                                            }
-                                        }
-                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0x22FF6B6B))
+                                            .clickable {
+                                                pendingConfirm = ConfirmActionState(
+                                                    title = "Delete search engine?",
+                                                    message = "Remove \"${eng.name}\" from your search engines?",
+                                                    confirmLabel = "Delete",
+                                                    isDestructive = true,
+                                                    onConfirm = {
+                                                        val updated = searchEngines.filterNot { it.id == eng.id }
+                                                        searchEngines = updated
+                                                        saveCustomSearchEnginesMobile(prefs, updated)
+                                                        if (activeSearchEngineId == eng.id) {
+                                                            activeSearchEngineId = "bing"
+                                                            prefs.edit().putString("active_search_engine_id", "bing").apply()
+                                                        }
+                                                    }
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            "Delete search engine",
+                                            tint = Color(0xFFFF6B6B),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3497,11 +3576,20 @@ fun NanamiBrowserScreen(
                 exists = savedPasswords.any { it.id == draft.id },
                 onDismiss = { editingPassword = null },
                 onDelete = {
-                    val updated = savedPasswords.filterNot { it.id == draft.id }
-                    savedPasswords = updated
-                    savePasswordsToPrefs(context, updated)
-                    pushAutofillForPage(webViewRef, currentUrl, updated)
-                    editingPassword = null
+                    val label = draft.siteName.ifBlank { draft.url.ifBlank { "this login" } }
+                    pendingConfirm = ConfirmActionState(
+                        title = "Delete saved login?",
+                        message = "Remove saved password for \"$label\"?",
+                        confirmLabel = "Delete",
+                        isDestructive = true,
+                        onConfirm = {
+                            val updated = savedPasswords.filterNot { it.id == draft.id }
+                            savedPasswords = updated
+                            savePasswordsToPrefs(context, updated)
+                            pushAutofillForPage(webViewRef, currentUrl, updated)
+                            editingPassword = null
+                        }
+                    )
                 },
                 onSave = { saved ->
                     val exists = savedPasswords.any { it.id == saved.id }
@@ -3521,11 +3609,19 @@ fun NanamiBrowserScreen(
                 exists = userScripts.any { it.id == draft.id },
                 onDismiss = { editingScript = null },
                 onDelete = {
-                    val updated = userScripts.filterNot { it.id == draft.id }
-                    userScripts = updated
-                    saveScriptsToPrefs(context, updated)
-                    editingScript = null
-                    webViewRef?.reload()
+                    pendingConfirm = ConfirmActionState(
+                        title = "Delete script?",
+                        message = "Remove \"${draft.name}\" from Scripts & Styles?",
+                        confirmLabel = "Delete",
+                        isDestructive = true,
+                        onConfirm = {
+                            val updated = userScripts.filterNot { it.id == draft.id }
+                            userScripts = updated
+                            saveScriptsToPrefs(context, updated)
+                            editingScript = null
+                            webViewRef?.reload()
+                        }
+                    )
                 },
                 onSave = { saved ->
                     val exists = userScripts.any { it.id == saved.id }
@@ -3536,6 +3632,64 @@ fun NanamiBrowserScreen(
                     injectScriptsIntoWebView(webViewRef, currentUrl, updated)
                 }
             )
+        }
+
+        // Samsung One UI Confirmation Dialog (protects destructive delete/clear actions from accidental taps)
+        pendingConfirm?.let { confirm ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        pendingConfirm = null
+                    }
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 380.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(PanelBg)
+                        .border(1.dp, CardBorder, RoundedCornerShape(22.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(confirm.title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(confirm.message, color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(CardBg)
+                                .clickable { pendingConfirm = null },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Cancel", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (confirm.isDestructive) Color(0xFFD94141) else OneUiBlue)
+                                .clickable {
+                                    val action = confirm.onConfirm
+                                    pendingConfirm = null
+                                    action()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(confirm.confirmLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
         // Fullscreen HTML5 / YouTube Video Overlay (auto-landscape + hidden system bars)
         customFullscreenView?.let { fsView ->
@@ -3785,10 +3939,28 @@ private fun PasswordEditorOverlay(
                     modifier = Modifier.weight(1f)
                 )
                 if (exists) {
-                    Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp).clickable(onClick = onDelete))
-                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x22FF6B6B))
+                            .clickable(onClick = onDelete),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
                 }
-                Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(20.dp).clickable(onClick = onDismiss))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CardBg)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(20.dp))
+                }
             }
 
             EditorField("Site name", site, onValueChange = { site = it }, singleLine = true)
@@ -3888,54 +4060,86 @@ private fun ScriptRowCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(if (runningHere) MasterOnBg else CardBg)
-            .clickable(onClick = onEdit)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(if (item.isCss) CssBadgeBg else JsBadgeBg)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (item.isCss) CssBadgeBg else JsBadgeBg)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            if (item.isCss) "CSS" else "JS",
+                            color = if (item.isCss) CssBadgeFg else JsBadgeFg,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.width(7.dp))
                     Text(
-                        if (item.isCss) "CSS" else "JS",
-                        color = if (item.isCss) CssBadgeFg else JsBadgeFg,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
+                        item.name,
+                        color = if (item.enabled) TextPrimary else TextMuted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.width(7.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    item.name,
-                    color = if (item.enabled) TextPrimary else TextMuted,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    "${if (item.matchPattern == "*://*/*") "All sites" else item.matchPattern}  •  ${if (runningHere) "Running" else if (item.enabled) "Ready" else "Off"}",
+                    color = if (runningHere) OneUiBlue else TextMuted,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                "${if (item.matchPattern == "*://*/*") "All sites" else item.matchPattern}  ${if (runningHere) "Running" else if (item.enabled) "Ready" else "Off"}",
-                color = if (runningHere) OneUiBlue else TextMuted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(Modifier.width(8.dp))
+            OneUiSwitch(checked = item.enabled, onCheckedChange = onToggle)
         }
-        Icon(Icons.Rounded.Edit, "Edit", tint = TextMuted, modifier = Modifier.size(18.dp).clickable(onClick = onEdit))
-        Spacer(Modifier.width(8.dp))
-        Icon(Icons.Rounded.DeleteOutline, "Delete", tint = Color(0xFFFF6B6B), modifier = Modifier.size(18.dp).clickable(onClick = onDelete))
-        Spacer(Modifier.width(6.dp))
-        OneUiSwitch(checked = item.enabled, onCheckedChange = onToggle)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF232734))
+                    .clickable(onClick = onEdit),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Edit, null, tint = TextPrimary, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Edit", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x22FF6B6B))
+                    .clickable(onClick = onDelete),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Delete", color = Color(0xFFFF6B6B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 
@@ -3980,10 +4184,28 @@ private fun ScriptEditorOverlay(
                     modifier = Modifier.weight(1f)
                 )
                 if (exists) {
-                    Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp).clickable(onClick = onDelete))
-                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x22FF6B6B))
+                            .clickable(onClick = onDelete),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
                 }
-                Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(20.dp).clickable(onClick = onDismiss))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CardBg)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Close, "Close", tint = TextMuted, modifier = Modifier.size(20.dp))
+                }
             }
 
             EditorField("Name", name, onValueChange = { name = it }, singleLine = true)
@@ -4259,62 +4481,19 @@ private fun AndroidDownloadCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(if (isActive) MasterOnBg else CardBg)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    item.filename,
-                    color = if (item.fileMissing) TextMuted else TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-
-            if (item.displayPath.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .clickable(onClick = onCopyPath),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, "Copy file path", tint = TextMuted, modifier = Modifier.size(16.dp))
-                }
-            }
-            if (item.status == AndroidDownloadStatus.Completed && !item.fileMissing) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .combinedClickable(
-                            onClick = { onDeleteFile(false) },
-                            onLongClick = { onDeleteFile(true) }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.DeleteOutline, "Delete file (long press to permanently delete)", tint = Color(0xFFFF6B6B), modifier = Modifier.size(17.dp))
-                }
-            }
-            if (isFinished) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .clickable(onClick = onRemove),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Close, "Clear entry", tint = TextMuted, modifier = Modifier.size(16.dp))
-                }
-            }
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                item.filename,
+                color = if (item.fileMissing) TextMuted else TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         if (isActive || item.status == AndroidDownloadStatus.Paused) {
@@ -4369,15 +4548,57 @@ private fun AndroidDownloadCard(
                 AndroidDownloadStatus.Completed -> {
                     if (item.fileMissing) {
                         DrawerTabChip("Re-download", true, Modifier.weight(1f), onClick = onRetry)
-                        DrawerTabChip("Clear entry", false, Modifier.weight(1f), onClick = onRemove)
+                        DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
                     } else {
                         DrawerTabChip(if (isApk) "Install" else "Open", true, Modifier.weight(1f), onClick = onOpen)
-                        DrawerTabChip("Clear entry", false, Modifier.weight(1f), onClick = onRemove)
+                        DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
                     }
                 }
                 AndroidDownloadStatus.Failed, AndroidDownloadStatus.Canceled -> {
                     DrawerTabChip("Retry", true, Modifier.weight(1f), onClick = onRetry)
-                    DrawerTabChip("Clear entry", false, Modifier.weight(1f), onClick = onRemove)
+                    DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                }
+            }
+        }
+
+        val showCopy = item.displayPath.isNotBlank()
+        val showDelete = item.status == AndroidDownloadStatus.Completed && !item.fileMissing
+        if (showCopy || showDelete) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showCopy) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF232734))
+                            .clickable(onClick = onCopyPath),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy path", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                if (showDelete) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x22FF6B6B))
+                            .combinedClickable(
+                                onClick = { onDeleteFile(false) },
+                                onLongClick = { onDeleteFile(true) }
+                            ),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Delete file", color = Color(0xFFFF6B6B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
