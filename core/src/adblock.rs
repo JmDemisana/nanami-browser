@@ -895,9 +895,10 @@ mod tests {
         engine.load_filter_list(
             "||evilpop.test^$popup\n*$script,3p,denyallow=mega.nz|cdn.*,domain=games.test\n",
         );
-        // Pure $popup rule blocks popups but not normal script fetches
+        // Pure $popup rule blocks popups on any page, not normal script fetches on other pages
         assert!(engine.should_block("https://evilpop.test/ad", "https://games.test/", ResourceType::Popup));
-        assert!(!engine.should_block("https://evilpop.test/lib.js", "https://games.test/", ResourceType::Script));
+        assert!(engine.should_block("https://evilpop.test/ad", "https://other.test/", ResourceType::Popup));
+        assert!(!engine.should_block("https://evilpop.test/lib.js", "https://other.test/", ResourceType::Script));
         // Page-scoped 3p script denyallow blocks unknown 3p ad scripts while keeping 1p and allowed CDNs
         assert!(engine.should_block("https://random-ad.org/1/abc", "https://games.test/", ResourceType::Script));
         assert!(!engine.should_block("https://games.test/wp-content/app.js", "https://games.test/", ResourceType::Script));
