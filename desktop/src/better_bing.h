@@ -32,9 +32,14 @@ inline std::wstring GetBetterBingCss() {
   --wideansw: 100% !important;
   --b_left_margin: 0px !important;
 }
+html:not(.nanami-bing-dark) {
+  color-scheme: light !important;
+}
 html.nanami-bing-dark,
 html.nanami-bing-dark body,
 html.nanami-bing-dark .b_dark {
+  color-scheme: dark !important;
+  color: var(--nb-text) !important;
   --nb-bg: #0d0e12;
   --nb-bar: rgba(13, 14, 18, 0.94);
   --nb-surface: #15171f;
@@ -62,6 +67,22 @@ html.nanami-bing-dark .b_dark {
   --neutral-fill-layer-rest: #15171f !important;
   --surface: #15171f !important;
   --card-bg: #15171f !important;
+  --cjk: #e8ecf4 !important;
+  --qhp: #9aa4b8 !important;
+  --hws: #7ab3ff !important;
+  --hps: #b794f4 !important;
+  --tjd: #7ed0a0 !important;
+  --sjd: #f3f5fa !important;
+  --dbk: #f87171 !important;
+  --c_t: #f3f5fa !important;
+  --c_t2: #9aa4b8 !important;
+  --fg_pri: #f3f5fa !important;
+  --fg_sec: #9aa4b8 !important;
+  --txt-primary: #f3f5fa !important;
+  --txt-secondary: #9aa4b8 !important;
+  --text-primary: #f3f5fa !important;
+  --text-secondary: #9aa4b8 !important;
+  --foreground: #f3f5fa !important;
 }
 
 html, body {
@@ -463,6 +484,35 @@ html.nanami-bing-dark .b_slideexp .b_cards,
 html.nanami-bing-dark .b_slideexp .cr {
   background: var(--nb-surface-2) !important;
   border: 1px solid var(--nb-border) !important;
+}
+html.nanami-bing-dark #b_results > li,
+html.nanami-bing-dark #b_context > li,
+html.nanami-bing-dark #b_topw,
+html.nanami-bing-dark #b_pole {
+  color: #e8ecf4;
+}
+html.nanami-bing-dark #b_results .b_algo h2 a,
+html.nanami-bing-dark #b_results li.b_ans h2 a,
+html.nanami-bing-dark #b_results .b_title a {
+  color: #7ab3ff !important;
+}
+html.nanami-bing-dark #b_results .b_algo h2 a:visited,
+html.nanami-bing-dark #b_results li.b_ans h2 a:visited {
+  color: #b794f4 !important;
+}
+html.nanami-bing-dark #b_results .b_caption,
+html.nanami-bing-dark #b_results .b_caption p,
+html.nanami-bing-dark #b_results .b_entityTitle,
+html.nanami-bing-dark #b_context .b_entityTitle {
+  color: #e8ecf4;
+}
+html.nanami-bing-dark #b_results .b_attribution,
+html.nanami-bing-dark #b_results cite,
+html.nanami-bing-dark #b_results .b_factrow,
+html.nanami-bing-dark #b_results .b_secondaryText,
+html.nanami-bing-dark #b_results .b_demoteText,
+html.nanami-bing-dark #b_context .b_entitySubTitle {
+  color: #9aa4b8;
 }
 
 /* Fix video hover preview overlap inside All ("Videos of ...") without tinting thumbnails */
@@ -1394,6 +1444,43 @@ inline std::wstring GetBetterBingJs() {
     bgi && bgi.includes('gradient') &&
     /rgb\(\s*(1[5-9]|[2-7]\d)\s*,|rgba\(\s*(1[5-9]|[2-7]\d)\s*,|#1[5-9a-f]|#[234][0-9a-f]/i.test(bgi);
 
+  const colorLum = (c) => {
+    const m = (c || '').match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
+    if (!m) return null;
+    const a = m[4] === undefined ? 1 : +m[4];
+    if (a < 0.35) return null;
+    return { lum: 0.2126 * (+m[1]) + 0.7152 * (+m[2]) + 0.0722 * (+m[3]), a };
+  };
+
+  const effectiveBgLum = (el) => {
+    let cur = el;
+    for (let i = 0; i < 8 && cur && cur.nodeType === 1; i++, cur = cur.parentElement) {
+      const info = colorLum(getComputedStyle(cur).backgroundColor);
+      if (info && info.a >= 0.45) return info.lum;
+    }
+    return 14;
+  };
+
+  const fixDarkTextContrast = (el, cs) => {
+    if (!el || (el.dataset && el.dataset.nbTxtFixed === '1')) return;
+    const tInfo = colorLum(cs.color);
+    if (!tInfo) return;
+    const isLink = el.tagName === 'A' || !!el.closest('a');
+    const thresh = isLink ? 120 : 95;
+    if (tInfo.lum >= thresh) {
+      if (el.dataset) el.dataset.nbTxtFixed = '1';
+      return;
+    }
+    const bgLum = effectiveBgLum(el);
+    if (bgLum >= 120) {
+      if (el.dataset) el.dataset.nbTxtFixed = '1';
+      return;
+    }
+    const isMuted = el.matches('cite, .b_attribution, .b_factrow, .b_secondaryText, .b_demoteText');
+    el.style.setProperty('color', isLink ? '#7ab3ff' : (isMuted ? '#9aa4b8' : '#e8ecf4'), 'important');
+    if (el.dataset) el.dataset.nbTxtFixed = '1';
+  };
+
   const scrubElement = (el, inShadow) => {
     if (!el || el.nodeType !== 1) return;
     if (el.id === 'nanami-bing-bar' || (!inShadow && el.closest('#nanami-bing-bar'))) return;
@@ -1407,8 +1494,9 @@ inline std::wstring GetBetterBingJs() {
       }
       el.shadowRoot.querySelectorAll('*').forEach(ch => scrubElement(ch, true));
     }
-    if (el.dataset && el.dataset.nbScrubbed === '1') return;
     const cs = getComputedStyle(el);
+    fixDarkTextContrast(el, cs);
+    if (el.dataset && el.dataset.nbScrubbed === '1') return;
     const insideCard = !inShadow && !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li, .mc_vtvc');
     const targetHex = insideCard ? '#15171f' : '#0d0e12';
     const targetRgba0 = insideCard ? 'rgba(21, 23, 31, 0)' : 'rgba(13, 14, 18, 0)';
@@ -1461,7 +1549,7 @@ inline std::wstring GetBetterBingJs() {
     rewriteBrownVars();
     const containers = document.querySelectorAll('#b_topw, #b_pole, #b_content, #vm_c, #mmComponent_images_2, main');
     for (const c of containers) {
-      const nodes = c.querySelectorAll('div, section, span, aside, article, ul, li, a, button');
+      const nodes = c.querySelectorAll('div, section, span, p, h1, h2, h3, h4, cite, aside, article, ul, li, a, button, td, th, strong, em, b, small');
       for (let i = 0; i < nodes.length && i < 4500; i++) {
         scrubElement(nodes[i], false);
       }

@@ -24,6 +24,7 @@ pub enum ResourceType {
     Xhr = 5,
     Subdocument = 6,
     Media = 7,
+    Popup = 8,
 }
 
 impl ResourceType {
@@ -36,6 +37,7 @@ impl ResourceType {
             5 => Self::Xhr,
             6 => Self::Subdocument,
             7 => Self::Media,
+            8 => Self::Popup,
             _ => Self::Other,
         }
     }
@@ -49,6 +51,7 @@ struct FilterRule {
     type_mask: u8, // 0 = all types
     include_domains: Vec<String>,
     exclude_domains: Vec<String>,
+    deny_allow_domains: Vec<String>,
 }
 
 const MASK_SCRIPT: u8 = 1 << 0;
@@ -57,6 +60,7 @@ const MASK_STYLE: u8 = 1 << 2;
 const MASK_XHR: u8 = 1 << 3;
 const MASK_SUBDOC: u8 = 1 << 4;
 const MASK_MEDIA: u8 = 1 << 5;
+const MASK_POPUP: u8 = 1 << 6;
 
 fn type_bit(rt: ResourceType) -> u8 {
     match rt {
@@ -66,6 +70,7 @@ fn type_bit(rt: ResourceType) -> u8 {
         ResourceType::Xhr => MASK_XHR,
         ResourceType::Subdocument => MASK_SUBDOC,
         ResourceType::Media => MASK_MEDIA,
+        ResourceType::Popup => MASK_POPUP,
         _ => 0,
     }
 }
@@ -77,6 +82,8 @@ pub struct AdblockEngine {
     exception_hosts: HashSet<String>,
     /// Domain-anchored rules with path or option constraints, keyed by anchor domain
     domain_rules: HashMap<String, Vec<FilterRule>>,
+    /// Page-scoped wildcard rules (e.g. `*$script,3p,denyallow=...,domain=ryuugames.com`), keyed by page domain
+    page_domain_rules: HashMap<String, Vec<FilterRule>>,
     /// Generic URL substring rules (kept small & fast)
     url_substr_rules: Vec<FilterRule>,
     /// Domain-specific cosmetic selectors (`youtube.com##.ytd-ad-slot-renderer`)
@@ -95,6 +102,7 @@ impl AdblockEngine {
             blocked_hosts: HashSet::with_capacity(4096),
             exception_hosts: HashSet::with_capacity(256),
             domain_rules: HashMap::with_capacity(512),
+            page_domain_rules: HashMap::with_capacity(256),
             url_substr_rules: Vec::new(),
             cosmetic_domain: HashMap::with_capacity(128),
             cosmetic_generic: Vec::new(),
@@ -109,6 +117,7 @@ impl AdblockEngine {
         self.blocked_hosts.clear();
         self.exception_hosts.clear();
         self.domain_rules.clear();
+        self.page_domain_rules.clear();
         self.url_substr_rules.clear();
         self.cosmetic_domain.clear();
         self.cosmetic_generic.clear();
@@ -260,6 +269,7 @@ impl AdblockEngine {
                         type_mask: parsed_opts.type_mask,
                         include_domains: parsed_opts.include_domains,
                         exclude_domains: parsed_opts.exclude_domains,
+                        deny_allow_domains: parsed_opts.deny_allow_domains,
                     };
                     self.domain_rules.entry(dom).or_default().push(rule);
                     self.total_rules += 1;
@@ -267,8 +277,37 @@ impl AdblockEngine {
                 }
             }
 
+            // Page-domain-scoped wildcard rules (e.g. `*$script,3p,denyallow=...,domain=ryuugames.com|...`)
+            if (pattern == "*" || pattern.is_empty())
+                && !parsed_opts.include_domains.is_empty()
+                && (parsed_opts.third_party_only
+                    || parsed_opts.type_mask != 0
+                    || !parsed_opts.deny_allow_domains.is_empty())
+            {
+                let shared_rule = FilterRule {
+                    domain: String::new(),
+                    path_substr: String::new(),
+                    third_party_only: parsed_opts.third_party_only,
+                    type_mask: parsed_opts.type_mask,
+                    include_domains: Vec::new(), // already keyed by page domain
+                    exclude_domains: parsed_opts.exclude_domains,
+                    deny_allow_domains: parsed_opts.deny_allow_domains,
+                };
+                for inc in parsed_opts.include_domains {
+                    let inc_clean = inc.trim_end_matches(".*").to_string();
+                    if !inc_clean.is_empty() && !inc_clean.contains('*') {
+                        self.page_domain_rules
+                            .entry(inc_clean)
+                            .or_default()
+                            .push(shared_rule.clone());
+                    }
+                }
+                self.total_rules += 1;
+                continue;
+            }
+
             // Compact path-pattern rules (keep bounded so matching stays microseconds)
-            if self.url_substr_rules.len() < 2500 {
+            if self.url_substr_rules.len() < 4000 {
                 let clean = pattern.trim_matches(['|', '^', '*']).to_ascii_lowercase();
                 let min_len = if clean.starts_with('/') { 7 } else { 10 };
                 if clean.len() >= min_len && !clean.contains('*') && !clean.contains('^') {
@@ -279,6 +318,7 @@ impl AdblockEngine {
                         type_mask: parsed_opts.type_mask,
                         include_domains: parsed_opts.include_domains,
                         exclude_domains: parsed_opts.exclude_domains,
+                        deny_allow_domains: parsed_opts.deny_allow_domains,
                     });
                     self.total_rules += 1;
                 }
@@ -321,7 +361,7 @@ impl AdblockEngine {
         loop {
             if let Some(rules) = self.domain_rules.get(cursor) {
                 for rule in rules {
-                    if rule_matches(rule, &req_lower, &page_host, is_third_party, rt_bit) {
+                    if rule_matches(rule, &req_host, &req_lower, &page_host, is_third_party, rt_bit) {
                         return true;
                     }
                 }
@@ -333,9 +373,28 @@ impl AdblockEngine {
             }
         }
 
-        // 3. Small URL substring ruleset
+        // 3. Page-scoped wildcard rules (e.g. `*$script,3p,denyallow=...,domain=ryuugames.com`)
+        if !page_host.is_empty() {
+            let mut pcur = page_host.as_str();
+            loop {
+                if let Some(rules) = self.page_domain_rules.get(pcur) {
+                    for rule in rules {
+                        if rule_matches(rule, &req_host, &req_lower, &page_host, is_third_party, rt_bit) {
+                            return true;
+                        }
+                    }
+                }
+                if let Some(dot) = pcur.find('.') {
+                    pcur = &pcur[dot + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // 4. Small URL substring ruleset
         for rule in &self.url_substr_rules {
-            if rule_matches(rule, &req_lower, &page_host, is_third_party, rt_bit) {
+            if rule_matches(rule, &req_host, &req_lower, &page_host, is_third_party, rt_bit) {
                 return true;
             }
         }
@@ -388,6 +447,7 @@ struct ParsedOptions {
     type_mask: u8,
     include_domains: Vec<String>,
     exclude_domains: Vec<String>,
+    deny_allow_domains: Vec<String>,
     skip: bool,
 }
 
@@ -397,6 +457,7 @@ impl ParsedOptions {
             && self.type_mask == 0
             && self.include_domains.is_empty()
             && self.exclude_domains.is_empty()
+            && self.deny_allow_domains.is_empty()
     }
 }
 
@@ -414,11 +475,14 @@ fn parse_options(opts: &str) -> ParsedOptions {
         type_mask: 0,
         include_domains: Vec::new(),
         exclude_domains: Vec::new(),
+        deny_allow_domains: Vec::new(),
         skip: false,
     };
     if opts.is_empty() {
         return out;
     }
+    let mut saw_document = false;
+    let mut saw_popup = false;
     for tok in opts.split(',') {
         let t = tok.trim();
         if t.is_empty() {
@@ -433,12 +497,17 @@ fn parse_options(opts: &str) -> ParsedOptions {
             "xmlhttprequest" | "xhr" | "fetch" | "ping" => out.type_mask |= MASK_XHR,
             "subdocument" | "frame" => out.type_mask |= MASK_SUBDOC,
             "media" => out.type_mask |= MASK_MEDIA,
-            "important" | "all" | "popup" => {}
+            "popup" => {
+                saw_popup = true;
+                out.type_mask |= MASK_POPUP;
+            }
+            "document" | "doc" => saw_document = true,
+            "important" | "all" => {}
             "csp" | "redirect" | "redirect-rule" | "removeparam" | "badfilter" | "generichide" | "elemhide" => {
                 out.skip = true;
             }
-            _ if t.starts_with("domain=") => {
-                let list = &t[7..];
+            _ if t.starts_with("domain=") || t.starts_with("from=") => {
+                let list = if let Some(v) = t.strip_prefix("domain=") { v } else { &t[5..] };
                 for d in list.split('|') {
                     if let Some(ex) = d.strip_prefix('~') {
                         let norm = normalize_host(ex);
@@ -453,11 +522,22 @@ fn parse_options(opts: &str) -> ParsedOptions {
                     }
                 }
             }
+            _ if t.starts_with("denyallow=") => {
+                for d in t[10..].split('|') {
+                    let norm = normalize_host(d);
+                    if !norm.is_empty() {
+                        out.deny_allow_domains.push(norm);
+                    }
+                }
+            }
             _ if t.starts_with("redirect=") || t.starts_with("csp=") || t.starts_with("removeparam=") => {
                 out.skip = true;
             }
             _ => {}
         }
+    }
+    if saw_document && !saw_popup && (out.type_mask & !MASK_POPUP) == 0 {
+        out.skip = true;
     }
     out
 }
@@ -492,6 +572,7 @@ fn split_anchor_domain_and_path(after_anchor: &str) -> (&str, &str) {
 
 fn rule_matches(
     rule: &FilterRule,
+    req_host: &str,
     req_lower: &str,
     page_host: &str,
     is_third_party: bool,
@@ -500,7 +581,17 @@ fn rule_matches(
     if rule.third_party_only && !is_third_party {
         return false;
     }
-    if rule.type_mask != 0 && rt_bit != 0 && (rule.type_mask & rt_bit) == 0 {
+    if (rule.type_mask & MASK_POPUP) != 0 && (rule.type_mask & !MASK_POPUP) == 0 {
+        // Pure `$popup` rule only applies to popup/new-window requests
+        if rt_bit != MASK_POPUP {
+            return false;
+        }
+    } else if rule.type_mask != 0 && rt_bit != 0 && (rule.type_mask & rt_bit) == 0 {
+        return false;
+    }
+    if !rule.deny_allow_domains.is_empty()
+        && rule.deny_allow_domains.iter().any(|d| host_matches_pattern(req_host, d))
+    {
         return false;
     }
     if !rule.exclude_domains.is_empty() && !page_host.is_empty() {
@@ -517,6 +608,18 @@ fn rule_matches(
         return false;
     }
     true
+}
+
+fn host_matches_pattern(host: &str, pat: &str) -> bool {
+    if let Some(prefix) = pat.strip_suffix(".*") {
+        // e.g. `streamtape.*` matches `streamtape.com`, `sub.streamtape.to`, etc.
+        if host.starts_with(prefix) && host.as_bytes().get(prefix.len()) == Some(&b'.') {
+            return true;
+        }
+        let needle = format!(".{}.", prefix);
+        return host.contains(&needle);
+    }
+    host_matches(host, pat)
 }
 
 fn path_matches_wildcard(haystack: &str, pattern: &str) -> bool {
@@ -640,6 +743,16 @@ const BUILTIN_STARTER_FILTERS: &str = r#"
 ||popads.net^
 ||popcash.net^
 ||propellerads.com^
+||ahuramazda.org^
+||pinkyplayground.org^
+||aichattings.com^
+||l.erodalabs.com^
+||l.erodatalabs.com^
+||golove.ai^$popup
+||joyfun.ai^$popup
+||dreemy.ai^$popup
+||theporndude.com^$popup
+&ag_custom_domain=
 ||mgid.com^
 ||revcontent.com^
 ||zedo.com^
@@ -721,6 +834,18 @@ youtube.com###player-ads
 youtube.com##.ytp-ad-module
 youtube.com##.ytp-ad-overlay-container
 youtube.com##.ytp-ad-image-overlay
+ryuugames.com###wpfront-notification-bar
+ryuugames.com##.td-banner-wrap-full
+ryuugames.com###block-32
+ryuugames.com###block-34
+ryuugames.com###block-39
+ryuugames.com##a[href*="ag_custom_domain="]
+ryuugames.com##[href^="https://aichattings.com/"]
+ryuugames.com##[href^="https://pinkyplayground.org/"]
+ryuugames.com##[href^="https://golove.ai/"]
+ryuugames.com##[href^="https://l.erodalabs.com/"]
+ryuugames.com##[href^="https://l.erodatalabs.com/"]
+ryuugames.com##a[href^="https://theporndude.com/"]
 "#;
 
 #[cfg(test)]
@@ -762,5 +887,25 @@ mod tests {
         assert!(!engine.should_block("https://promo.site.org/banner.png", "https://site.org/", ResourceType::Image));
         let css = engine.cosmetic_css_for_page("https://news.test/article");
         assert!(css.contains(".sticky-ad"));
+    }
+
+    #[test]
+    fn blocks_popup_and_denyallow_wildcard_rules() {
+        let mut engine = AdblockEngine::new();
+        engine.load_filter_list(
+            "||evilpop.test^$popup\n*$script,3p,denyallow=mega.nz|cdn.*,domain=games.test\n",
+        );
+        // Pure $popup rule blocks popups but not normal script fetches
+        assert!(engine.should_block("https://evilpop.test/ad", "https://games.test/", ResourceType::Popup));
+        assert!(!engine.should_block("https://evilpop.test/lib.js", "https://games.test/", ResourceType::Script));
+        // Page-scoped 3p script denyallow blocks unknown 3p ad scripts while keeping 1p and allowed CDNs
+        assert!(engine.should_block("https://random-ad.org/1/abc", "https://games.test/", ResourceType::Script));
+        assert!(!engine.should_block("https://games.test/wp-content/app.js", "https://games.test/", ResourceType::Script));
+        assert!(!engine.should_block("https://mega.nz/embed.js", "https://games.test/", ResourceType::Script));
+        assert!(!engine.should_block("https://static.cdn.org/a.js", "https://games.test/", ResourceType::Script));
+        // Built-in adbuster rules block ryuugames ad script and popups
+        assert!(engine.should_block("https://ahuramazda.org/1/52596c4daf2a259b628ea68fc6691b5e", "https://www.ryuugames.com/", ResourceType::Script));
+        assert!(engine.should_block("https://evil.example/?x=1&ag_custom_domain=welcomebar", "https://www.ryuugames.com/", ResourceType::Popup));
+        assert!(engine.cosmetic_css_for_page("https://www.ryuugames.com/").contains("#wpfront-notification-bar"));
     }
 }

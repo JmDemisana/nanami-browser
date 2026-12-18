@@ -135,7 +135,10 @@ internal const val ANDROID_BETTER_BING_JS = """
   --nb-gold: #b45309;
   --nb-gold-bg: rgba(217, 119, 6, 0.12);
 }
+html:not(.nanami-bing-dark) { color-scheme: light !important; }
 html.nanami-bing-dark, html.nanami-bing-dark body, html.nanami-bing-dark .b_dark {
+  color-scheme: dark !important;
+  color: var(--nb-text) !important;
   --nb-bg: #0d0e12;
   --nb-bar: rgba(13, 14, 18, 0.95);
   --nb-surface: #15171f;
@@ -158,6 +161,22 @@ html.nanami-bing-dark, html.nanami-bing-dark body, html.nanami-bing-dark .b_dark
   --neutral-layer-2: #15171f !important;
   --surface: #15171f !important;
   --card-bg: #15171f !important;
+  --cjk: #e8ecf4 !important;
+  --qhp: #9aa4b8 !important;
+  --hws: #7ab3ff !important;
+  --hps: #b794f4 !important;
+  --tjd: #7ed0a0 !important;
+  --sjd: #f3f5fa !important;
+  --dbk: #f87171 !important;
+  --c_t: #f3f5fa !important;
+  --c_t2: #9aa4b8 !important;
+  --fg_pri: #f3f5fa !important;
+  --fg_sec: #9aa4b8 !important;
+  --txt-primary: #f3f5fa !important;
+  --txt-secondary: #9aa4b8 !important;
+  --text-primary: #f3f5fa !important;
+  --text-secondary: #9aa4b8 !important;
+  --foreground: #f3f5fa !important;
 }
 html, body {
   max-width: 100vw !important;
@@ -394,6 +413,11 @@ html.nb-img-viewer-open #nanami-bing-bar, body:has(> #OverlayIFrame[style*="disp
 .nb-no-pseudo-bg::before, .nb-no-pseudo-bg::after { background: transparent !important; background-image: none !important; }
 html.nanami-bing-dark .tptt, html.nanami-bing-dark .b_attribution { background: transparent !important; }
 html.nanami-bing-dark .b_cards, html.nanami-bing-dark .rc_vlCard, html.nanami-bing-dark .wr_fav { background: var(--nb-surface-2) !important; }
+html.nanami-bing-dark #b_results > li, html.nanami-bing-dark #b_context > li, html.nanami-bing-dark #b_topw, html.nanami-bing-dark #b_pole { color: #e8ecf4; }
+html.nanami-bing-dark #b_results .b_algo h2 a, html.nanami-bing-dark #b_results li.b_ans h2 a, html.nanami-bing-dark #b_results .b_title a { color: #7ab3ff !important; }
+html.nanami-bing-dark #b_results .b_algo h2 a:visited, html.nanami-bing-dark #b_results li.b_ans h2 a:visited { color: #b794f4 !important; }
+html.nanami-bing-dark #b_results .b_caption, html.nanami-bing-dark #b_results .b_caption p, html.nanami-bing-dark #b_results .b_entityTitle, html.nanami-bing-dark #b_context .b_entityTitle { color: #e8ecf4; }
+html.nanami-bing-dark #b_results .b_attribution, html.nanami-bing-dark #b_results cite, html.nanami-bing-dark #b_results .b_factrow, html.nanami-bing-dark #b_results .b_secondaryText, html.nanami-bing-dark #b_results .b_demoteText, html.nanami-bing-dark #b_context .b_entitySubTitle { color: #9aa4b8; }
 #b_results .b_vidAns .mc_vtvc_th { overflow: hidden !important; border-radius: 10px !important; }
 html.nb-mode-web #b_content {
   width: 100% !important;
@@ -609,12 +633,42 @@ html.nb-mode-videos .mc_vtvc_meta {
     root.classList.toggle('nb-img-viewer-open', hasOverlay);
   };
   const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[5-9]|[2-7]\d)\s*,|rgba\(\s*(1[5-9]|[2-7]\d)\s*,|#1[5-9a-f]|#[234][0-9a-f]/i.test(s);
+  const colorLum = (c) => {
+    const m = (c || '').match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
+    if (!m) return null;
+    const a = m[4] === undefined ? 1 : +m[4];
+    if (a < 0.35) return null;
+    return { lum: 0.2126 * (+m[1]) + 0.7152 * (+m[2]) + 0.0722 * (+m[3]), a };
+  };
+  const effectiveBgLum = (el) => {
+    let cur = el;
+    for (let i = 0; i < 8 && cur && cur.nodeType === 1; i++, cur = cur.parentElement) {
+      const info = colorLum(getComputedStyle(cur).backgroundColor);
+      if (info && info.a >= 0.45) return info.lum;
+    }
+    return 14;
+  };
+  const fixDarkTextContrast = (el, cs) => {
+    if (!el || (el.dataset && el.dataset.nbTxtFixed === '1')) return;
+    const tInfo = colorLum(cs.color);
+    if (!tInfo) return;
+    const isLink = el.tagName === 'A' || !!el.closest('a');
+    if (tInfo.lum >= (isLink ? 120 : 95) || effectiveBgLum(el) >= 120) {
+      if (el.dataset) el.dataset.nbTxtFixed = '1';
+      return;
+    }
+    const isMuted = el.matches('cite, .b_attribution, .b_factrow, .b_secondaryText, .b_demoteText');
+    el.style.setProperty('color', isLink ? '#7ab3ff' : (isMuted ? '#9aa4b8' : '#e8ecf4'), 'important');
+    if (el.dataset) el.dataset.nbTxtFixed = '1';
+  };
   const scrubEl = (el, inShadow) => {
     if (!el || el.nodeType !== 1) return;
-    if (!inShadow && (el.closest('#nanami-bing-bar') || el.closest('.mc_vtvc_th, .b_vidAns, .cico, .imgpt, .iuscp, .vr_th, figure'))) return;
+    if (!inShadow && (el.closest('#nanami-bing-bar') || el.closest('.mc_vtvc_th, .cico, .imgpt, .iuscp, .vr_th, figure'))) return;
     if (el.shadowRoot) el.shadowRoot.querySelectorAll('*').forEach(ch => scrubEl(ch, true));
-    if (el.dataset && el.dataset.nbScrubbed === '1') return;
     const cs = getComputedStyle(el);
+    fixDarkTextContrast(el, cs);
+    if (!inShadow && el.closest('.b_vidAns')) return;
+    if (el.dataset && el.dataset.nbScrubbed === '1') return;
     const inCard = !inShadow && !!el.closest('#b_results > li.b_algo, #b_results > li.b_ans, #b_context > li');
     const hex = inCard ? '#15171f' : '#0d0e12';
     const rgba0 = inCard ? 'rgba(21,23,31,0)' : 'rgba(13,14,18,0)';
@@ -885,7 +939,7 @@ html.nb-mode-videos .mc_vtvc_meta {
     autoExpandShowMore();
     if (!root.classList.contains('nanami-bing-dark')) return;
     rewriteBrownVars();
-    const list = document.querySelectorAll('#b_topw div, #b_topw span, #b_topw a, #b_topw button, #b_pole div, #b_pole a, #b_pole button, #b_content div, #b_content section, #b_content a, #b_content button');
+    const list = document.querySelectorAll('#b_topw div, #b_topw span, #b_topw p, #b_topw a, #b_topw button, #b_pole div, #b_pole p, #b_pole a, #b_pole button, #b_content div, #b_content section, #b_content p, #b_content span, #b_content h2, #b_content h3, #b_content cite, #b_content a, #b_content button');
     for (let i = 0; i < list.length && i < 4500; i++) scrubEl(list[i], false);
   };
 

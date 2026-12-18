@@ -361,11 +361,123 @@ private fun escapeJs(s: String): String =
 private val ANDROID_FILTER_SOURCES = listOf(
     "peter_lowe.txt" to "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
     "ublock_filters.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+    "ublock_filters_general.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-general.txt",
+    "ublock_badware.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/badware.txt",
     "ublock_privacy.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
     "easylist.txt" to "https://easylist.to/easylist/easylist.txt",
     "easyprivacy.txt" to "https://easylist.to/easylist/easyprivacy.txt",
+    "adguard_base.txt" to "https://filters.adtidy.org/extension/ublock/filters/2.txt",
     "hagezi_light.txt" to "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
 )
+
+private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
+  if (window.__nanamiPopunderShield) return;
+  window.__nanamiPopunderShield = true;
+  const host = (location.hostname || '').toLowerCase();
+  if (/(^|\.)(accounts\.google\.|login\.microsoftonline\.com|login\.live\.com|account\.live\.com|account\.microsoft\.com|paypal\.com|stripe\.com|apple\.com)/.test(host)) return;
+  let inMouseDown = false;
+  let downClearTimer = 0;
+  const clearDown = () => {
+    inMouseDown = false;
+    if (downClearTimer) { clearTimeout(downClearTimer); downClearTimer = 0; }
+  };
+  window.addEventListener('mousedown', () => {
+    inMouseDown = true;
+    if (downClearTimer) clearTimeout(downClearTimer);
+    downClearTimer = setTimeout(clearDown, 0);
+  }, true);
+  window.addEventListener('touchstart', () => {
+    inMouseDown = true;
+    if (downClearTimer) clearTimeout(downClearTimer);
+    downClearTimer = setTimeout(clearDown, 250);
+  }, true);
+  window.addEventListener('mouseup', clearDown, true);
+  window.addEventListener('pointerup', clearDown, true);
+  const isAuthOrSafeHost = (u) => /(^|\.)(google\.|microsoft\.com|microsoftonline\.com|live\.com|apple\.com|github\.com|discord\.com|facebook\.com|twitter\.com|x\.com|paypal\.com|stripe\.com)/.test(u);
+  const shouldBlockOpen = (rawUrl, frameEl) => {
+    if (window.__nanamiShieldPaused === true) return false;
+    const s = String(rawUrl || '').trim();
+    if (!s || /^about:blank$/i.test(s)) return false;
+    if (/ag_custom_domain=|adbuster_/i.test(s)) return true;
+    let targetUrl;
+    try { targetUrl = new URL(s, location.href); } catch { return false; }
+    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') return false;
+    const tHost = (targetUrl.hostname || '').toLowerCase();
+    if (targetUrl.origin === location.origin || isAuthOrSafeHost(tHost)) return false;
+    if (inMouseDown) return true;
+    if (frameEl) {
+      const r = frameEl.getBoundingClientRect ? frameEl.getBoundingClientRect() : { width: 0, height: 0 };
+      if (!frameEl.isConnected || (r.width <= 4 && r.height <= 4)) return true;
+    }
+    return false;
+  };
+  const wrapOpen = (fn, frameEl) => function(url) {
+    try {
+      if (shouldBlockOpen(url, frameEl)) return null;
+    } catch {}
+    return fn.apply(this, arguments);
+  };
+  try {
+    if (typeof window.open === 'function') window.open = wrapOpen(window.open, null);
+  } catch {}
+  try {
+    const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+    if (desc && typeof desc.get === 'function') {
+      Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get() {
+          const cw = desc.get.call(this);
+          if (cw) {
+            try {
+              const co = cw.open;
+              if (typeof co === 'function' && !co.__nanamiWrapped) {
+                const wrapped = wrapOpen(co, this);
+                wrapped.__nanamiWrapped = true;
+                cw.open = wrapped;
+              }
+            } catch {}
+          }
+          return cw;
+        }
+      });
+    }
+  } catch {}
+})();"""
+
+private fun androidInferResourceType(request: WebResourceRequest, reqUrl: String): Int {
+    val dest = request.requestHeaders?.entries
+        ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+        ?.value?.lowercase().orEmpty()
+    when (dest) {
+        "document" -> return 1
+        "script" -> return 2
+        "image" -> return 3
+        "style" -> return 4
+        "empty" -> return 5
+        "iframe", "frame" -> return 6
+        "video", "audio" -> return 7
+    }
+    val clean = reqUrl.substringBefore('?').substringBefore('#').lowercase()
+    return when {
+        clean.endsWith(".js") || clean.endsWith(".mjs") -> 2
+        clean.endsWith(".css") -> 4
+        clean.endsWith(".png") || clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".gif") || clean.endsWith(".webp") || clean.endsWith(".svg") -> 3
+        clean.endsWith(".mp4") || clean.endsWith(".webm") || clean.endsWith(".m3u8") || clean.endsWith(".mp3") -> 7
+        else -> 0
+    }
+}
+
+private fun isPopupAdBlockedAndroid(targetUrl: String, pageUrl: String): Boolean {
+    if (!(targetUrl.startsWith("http://") || targetUrl.startsWith("https://"))) return false
+    if (isGoogleAuthUrl(targetUrl) || isGoogleAuthUrl(pageUrl) ||
+        isMicrosoftAuthUrl(targetUrl) || isMicrosoftAuthUrl(pageUrl)) return false
+    val pageHost = NanamiCore.formatHost(pageUrl)
+    if (pageHost.isNotBlank() && NanamiCore.adblockIsSitePaused(pageHost)) return false
+    val lower = targetUrl.lowercase()
+    if (lower.contains("ag_custom_domain=") || lower.contains("adbuster_")) return true
+    return NanamiCore.adblockShouldBlock(targetUrl, pageUrl, 8)
+}
 
 private fun loadOrFetchAndroidFilters(context: Context, forceDownload: Boolean) {
     val dir = File(context.filesDir, "filters").apply { mkdirs() }
@@ -1908,6 +2020,7 @@ fun NanamiBrowserScreen(
         blockedOnPage = 0
         onTitleChanged("Nanami Browser")
         setWebViewZoomAllowed(wv, false)
+        wv?.setBackgroundColor(android.graphics.Color.BLACK)
         wv?.loadDataWithBaseURL("about:blank", buildStartPageHtml(isTablet), "text/html", "UTF-8", null)
     }
 
@@ -2291,7 +2404,8 @@ fun NanamiBrowserScreen(
                                     if (isGoogleAuthUrl(currentUrl) || isGoogleAuthUrl(reqUrl) ||
                                         isMicrosoftAuthUrl(currentUrl) || isMicrosoftAuthUrl(reqUrl)) return null
                                     if (!youtubeAdblockEnabled && isYouTubeUrlMobile(currentUrl)) return null
-                                    if (NanamiCore.adblockShouldBlock(reqUrl, currentUrl, 0)) {
+                                    val rt = androidInferResourceType(request, reqUrl)
+                                    if (NanamiCore.adblockShouldBlock(reqUrl, currentUrl, rt)) {
                                         blockedOnPage += 1
                                         return WebResourceResponse("text/plain", "utf-8", BlockedAbortStream())
                                     }
@@ -2351,6 +2465,11 @@ fun NanamiBrowserScreen(
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
                                     if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                        view?.setBackgroundColor(android.graphics.Color.WHITE)
+                                        val pageHost = NanamiCore.formatHost(url)
+                                        val shieldPaused = pageHost.isNotBlank() && NanamiCore.adblockIsSitePaused(pageHost)
+                                        view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused;", null)
+                                        view?.evaluateJavascript(ANDROID_POPUNDER_SHIELD_JS, null)
                                         if (isBetterBingUrl(url)) {
                                             bingUiUpdating = true
                                             view?.evaluateJavascript(ANDROID_BETTER_BING_VEIL_JS, null)
@@ -2411,6 +2530,7 @@ fun NanamiBrowserScreen(
                                     val html = buildNanamiErrorPageHtml(isSignal, title, detail, codeLabel, failed)
                                     lastErrorHtml = html
                                     view?.stopLoading()
+                                    view?.setBackgroundColor(android.graphics.Color.BLACK)
                                     setWebViewZoomAllowed(view, false)
                                     view?.post {
                                         view.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
@@ -2437,6 +2557,7 @@ fun NanamiBrowserScreen(
                                         )
                                         lastErrorHtml = html
                                         view?.stopLoading()
+                                        view?.setBackgroundColor(android.graphics.Color.BLACK)
                                         setWebViewZoomAllowed(view, false)
                                         view?.post {
                                             view.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", failed)
@@ -2471,6 +2592,11 @@ fun NanamiBrowserScreen(
                                     if (!isShowingErrorPage) {
                                         view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
                                         if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                            view?.setBackgroundColor(android.graphics.Color.WHITE)
+                                            val pageHost = NanamiCore.formatHost(url)
+                                            val shieldPaused = pageHost.isNotBlank() && NanamiCore.adblockIsSitePaused(pageHost)
+                                            view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused;", null)
+                                            view?.evaluateJavascript(ANDROID_POPUNDER_SHIELD_JS, null)
                                             view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
                                             view?.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
                                         }
@@ -2568,7 +2694,15 @@ fun NanamiBrowserScreen(
 
                                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                                     val href = view?.hitTestResult?.extra
-                                    if (!href.isNullOrBlank()) onOpenNewWindow(href)
+                                    if (!href.isNullOrBlank()) {
+                                        val authPopup = isGoogleAuthUrl(href) || isGoogleAuthUrl(currentUrl) ||
+                                            isMicrosoftAuthUrl(href) || isMicrosoftAuthUrl(currentUrl)
+                                        if ((!isUserGesture && !authPopup) || isPopupAdBlockedAndroid(href, currentUrl)) {
+                                            blockedOnPage += 1
+                                            return false
+                                        }
+                                        onOpenNewWindow(href)
+                                    }
                                     return false
                                 }
 
@@ -2594,6 +2728,9 @@ fun NanamiBrowserScreen(
                                 val resolved = NanamiCore.resolveInput(initialUrl)
                                 isStartPage = false
                                 currentUrl = resolved.url
+                                if (resolved.url.startsWith("http://") || resolved.url.startsWith("https://")) {
+                                    setBackgroundColor(android.graphics.Color.WHITE)
+                                }
                                 loadUrl(resolved.url)
                             } else {
                                 loadStartPage(this)

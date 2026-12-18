@@ -1500,6 +1500,45 @@ private:
                lower.find(L"bing.com/identity/") != std::wstring::npos;
     }
 
+    bool IsPopupAdBlocked(const std::wstring& targetUrl, const std::wstring& pageUrl) const {
+        if (targetUrl.empty()) return false;
+        if (targetUrl.rfind(L"http://", 0) != 0 && targetUrl.rfind(L"https://", 0) != 0) return false;
+        if (IsAuthBypassUrl(targetUrl) || IsAuthBypassUrl(pageUrl)) return false;
+        std::wstring pageHost = m_core.FormatHost(pageUrl);
+        if (!pageHost.empty() && m_core.AdblockIsSitePaused(pageHost)) return false;
+        std::wstring lower = targetUrl;
+        for (auto& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
+        if (lower.find(L"ag_custom_domain=") != std::wstring::npos ||
+            lower.find(L"adbuster_") != std::wstring::npos) {
+            return true;
+        }
+        // ResourceType::Popup = 8
+        return m_core.AdblockShouldBlock(targetUrl, pageUrl, 8);
+    }
+
+    void UpdateWebViewDefaultBackground(bool darkCanvas) {
+        if (!m_controller) return;
+        ICoreWebView2Controller2* ctrl2 = nullptr;
+        if (SUCCEEDED(m_controller->QueryInterface(IID_PPV_ARGS(&ctrl2))) && ctrl2) {
+            // Normal web pages expect the standard W3C white canvas (#FFFFFF) when html/body omits background.
+            // Start page and custom error page use dark backgrounds (#000000 / #0d0e12).
+            COREWEBVIEW2_COLOR bg = darkCanvas
+                ? COREWEBVIEW2_COLOR{ 255, 0x0d, 0x0e, 0x12 }
+                : COREWEBVIEW2_COLOR{ 255, 0xFF, 0xFF, 0xFF };
+            ctrl2->put_DefaultBackgroundColor(bg);
+            ctrl2->Release();
+        }
+    }
+
+    void SyncPopunderShieldFlagToPage() {
+        if (!m_webview || m_isStartPage) return;
+        std::wstring host = m_core.FormatHost(m_currentUrl);
+        bool paused = !host.empty() && m_core.AdblockIsSitePaused(host);
+        std::wstring js = std::wstring(L"window.__nanamiShieldPaused = ") +
+            (paused ? L"true;" : L"false;");
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
     bool ShouldBlockYouTubeNow() const {
         return m_youtubeAdblockEnabled && !m_core.AdblockIsSitePaused(L"youtube.com");
     }
@@ -1743,12 +1782,7 @@ private:
         }
         ApplyUserAgentToWebView();
 
-        ICoreWebView2Controller2* ctrl2 = nullptr;
-        if (SUCCEEDED(m_controller->QueryInterface(IID_PPV_ARGS(&ctrl2))) && ctrl2) {
-            COREWEBVIEW2_COLOR bg{ 255, 0x00, 0x00, 0x00 };
-            ctrl2->put_DefaultBackgroundColor(bg);
-            ctrl2->Release();
-        }
+        UpdateWebViewDefaultBackground(true);
 
         EventRegistrationToken token{};
 
@@ -1810,6 +1844,7 @@ private:
                 ICoreWebView2*,
                 ICoreWebView2DOMContentLoadedEventArgs*
             >([this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs*) -> HRESULT {
+                SyncPopunderShieldFlagToPage();
                 SyncYouTubeAdblockFlagToPage();
                 InjectCosmeticCss();
                 InjectUserScripts(true);
@@ -1852,6 +1887,83 @@ private:
         m_webview->AddScriptToExecuteOnDocumentCreated(pipInitScript, nullptr);
         RegisterAutofillInitScript();
         m_webview->AddScriptToExecuteOnDocumentCreated(kNanamiYouTubeAdblockScript, nullptr);
+
+        // 2a-bis-0. Defend against anti-adblock DGA popunders (e.g. capture-phase mousedown + hidden iframe.contentWindow.open)
+        const wchar_t* popunderShieldScript = LR"JS((() => {
+            if (window.__nanamiPopunderShield) return;
+            window.__nanamiPopunderShield = true;
+            const host = (location.hostname || '').toLowerCase();
+            if (/(^|\.)(accounts\.google\.|login\.microsoftonline\.com|login\.live\.com|account\.live\.com|account\.microsoft\.com|paypal\.com|stripe\.com|apple\.com)/.test(host)) return;
+            let inMouseDown = false;
+            let downClearTimer = 0;
+            const clearDown = () => {
+                inMouseDown = false;
+                if (downClearTimer) { clearTimeout(downClearTimer); downClearTimer = 0; }
+            };
+            window.addEventListener('mousedown', () => {
+                inMouseDown = true;
+                if (downClearTimer) clearTimeout(downClearTimer);
+                downClearTimer = setTimeout(clearDown, 0);
+            }, true);
+            window.addEventListener('mouseup', clearDown, true);
+            window.addEventListener('pointerup', clearDown, true);
+            const isAuthOrSafeHost = (u) => /(^|\.)(google\.|microsoft\.com|microsoftonline\.com|live\.com|apple\.com|github\.com|discord\.com|facebook\.com|twitter\.com|x\.com|paypal\.com|stripe\.com)/.test(u);
+            const shouldBlockOpen = (rawUrl, frameEl) => {
+                if (window.__nanamiShieldPaused === true) return false;
+                const s = String(rawUrl || '').trim();
+                if (!s || /^about:blank$/i.test(s)) return false;
+                if (/ag_custom_domain=|adbuster_/i.test(s)) return true;
+                let targetUrl;
+                try { targetUrl = new URL(s, location.href); } catch { return false; }
+                if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') return false;
+                const tHost = (targetUrl.hostname || '').toLowerCase();
+                if (targetUrl.origin === location.origin || isAuthOrSafeHost(tHost)) return false;
+                if (inMouseDown) return true;
+                if (frameEl) {
+                    const r = frameEl.getBoundingClientRect ? frameEl.getBoundingClientRect() : { width: 0, height: 0 };
+                    if (!frameEl.isConnected || (r.width <= 4 && r.height <= 4)) return true;
+                }
+                return false;
+            };
+            const origOpen = window.open;
+            const wrapOpen = (fn, frameEl) => function(url, name, features) {
+                try {
+                    if (shouldBlockOpen(url, frameEl)) {
+                        return null;
+                    }
+                } catch {}
+                return fn.apply(this, arguments);
+            };
+            try {
+                if (typeof origOpen === 'function') {
+                    window.open = wrapOpen(origOpen, null);
+                }
+            } catch {}
+            try {
+                const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+                if (desc && typeof desc.get === 'function') {
+                    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+                        configurable: true,
+                        enumerable: desc.enumerable,
+                        get() {
+                            const cw = desc.get.call(this);
+                            if (cw) {
+                                try {
+                                    const co = cw.open;
+                                    if (typeof co === 'function' && !co.__nanamiWrapped) {
+                                        const wrapped = wrapOpen(co, this);
+                                        wrapped.__nanamiWrapped = true;
+                                        cw.open = wrapped;
+                                    }
+                                } catch {}
+                            }
+                            return cw;
+                        }
+                    });
+                }
+            } catch {}
+        })();)JS";
+        m_webview->AddScriptToExecuteOnDocumentCreated(popunderShieldScript, nullptr);
 
         // 2a-bis. Hide "Use Chrome / Watch with Chrome" across Google products and "Use Edge / Bing app" across Microsoft products
         const wchar_t* antiUpsellScript = LR"JS((() => {
@@ -2370,6 +2482,9 @@ html:not(.nanami-has-kg) #rhs {
                     m_currentUrl = u;
                     m_isStartPage = false;
                     m_isShowingErrorPage = false;
+                    if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0) {
+                        UpdateWebViewDefaultBackground(false);
+                    }
                 }
             }
             InvalidateRailOnly();
@@ -2410,6 +2525,7 @@ html:not(.nanami-has-kg) #rhs {
                 m_isShowingErrorPage = false;
             }
             RefreshWindowFavicon();
+            SyncPopunderShieldFlagToPage();
             SyncYouTubeAdblockFlagToPage();
             InjectCosmeticCss();
             InjectUserScripts(true);
@@ -2503,13 +2619,24 @@ html:not(.nanami-has-kg) #rhs {
             ICoreWebView2NewWindowRequestedEventHandler,
             ICoreWebView2*,
             ICoreWebView2NewWindowRequestedEventArgs*
-        >([](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+        >([this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
             LPWSTR uri = nullptr;
             if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                 std::wstring target(uri);
                 CoTaskMemFree(uri);
                 if (!target.empty()) {
                     args->put_Handled(TRUE);
+                    BOOL isUserInitiated = TRUE;
+                    args->get_IsUserInitiated(&isUserInitiated);
+                    bool authPopup = IsAuthBypassUrl(target) || IsAuthBypassUrl(m_currentUrl);
+                    if ((!isUserInitiated && !authPopup) || IsPopupAdBlocked(target, m_currentUrl)) {
+                        ++m_blockedOnPage;
+                        if (m_shield && m_shield->IsVisible()) {
+                            std::wstring host = m_core.FormatHost(m_currentUrl);
+                            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                        }
+                        return S_OK;
+                    }
                     SpawnNewBrowserWindow(target);
                 }
             }
@@ -2837,6 +2964,7 @@ html:not(.nanami-has-kg) #rhs {
 
         m_lastFailedUrl = m_currentUrl;
         m_isShowingErrorPage = true;
+        UpdateWebViewDefaultBackground(true);
         std::wstring host = m_core.FormatHost(m_lastFailedUrl);
         SetWindowTextW(m_hwnd, host.empty() ? title.c_str() : host.c_str());
         RestoreDefaultWindowIcon();
@@ -2852,6 +2980,7 @@ html:not(.nanami-has-kg) #rhs {
         m_isTranslated = false;
         m_isShowingErrorPage = false;
         m_isStartPage = true;
+        UpdateWebViewDefaultBackground(true);
         RestoreDefaultWindowIcon();
         if (m_webview) {
             m_webview->NavigateToString(kStartPageHtml);
@@ -2866,6 +2995,9 @@ html:not(.nanami-has-kg) #rhs {
         m_isStartPage = false;
         m_isShowingErrorPage = false;
         m_blockedOnPage = 0;
+        if (url.rfind(L"http://", 0) == 0 || url.rfind(L"https://", 0) == 0) {
+            UpdateWebViewDefaultBackground(false);
+        }
         m_webview->Navigate(url.c_str());
     }
 

@@ -41,9 +41,12 @@ struct FilterSource {
 const FilterSource kOfficialFilterSources[] = {
     { L"peter_lowe.txt", L"pgl.yoyo.org", L"/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext" },
     { L"ublock_filters.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/filters.txt" },
+    { L"ublock_filters_general.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/filters-general.txt" },
+    { L"ublock_badware.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/badware.txt" },
     { L"ublock_privacy.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/privacy.txt" },
     { L"easylist.txt", L"easylist.to", L"/easylist/easylist.txt" },
     { L"easyprivacy.txt", L"easylist.to", L"/easylist/easyprivacy.txt" },
+    { L"adguard_base.txt", L"filters.adtidy.org", L"/extension/ublock/filters/2.txt" },
     { L"hagezi_light.txt", L"raw.githubusercontent.com", L"/hagezi/dns-blocklists/main/adblock/light.txt" }
 };
 
