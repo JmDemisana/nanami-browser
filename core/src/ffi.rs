@@ -108,13 +108,15 @@ pub unsafe extern "C" fn nanami_adblock_load_text(
             Err(_) => return -2,
         }
     };
+    let mut batch = crate::adblock::AdblockEngine::new_empty();
+    if !raw.is_empty() {
+        batch.load_filter_list(raw);
+    }
     if let Ok(mut engine) = global_engine().write() {
         if clear_existing != 0 {
             engine.clear_rules();
         }
-        if !raw.is_empty() {
-            engine.load_filter_list(raw);
-        }
+        engine.merge_from(batch);
         return engine.rule_count() as c_int;
     }
     -1
@@ -195,8 +197,22 @@ pub unsafe extern "C" fn nanami_adblock_get_cosmetic_css(
     };
     if let Ok(engine) = global_engine().read() {
         let css = engine.cosmetic_css_for_page(page);
-        if write_c_string(&css, out_css, css_cap) == 0 {
-            return css.len().min(css_cap - 1) as c_int;
+        let slice = if css.len() >= css_cap {
+            let max_end = css_cap - 1;
+            let mut end = max_end;
+            while end > 0 && !css.is_char_boundary(end) {
+                end -= 1;
+            }
+            if let Some(nl) = css[..end].rfind('\n') {
+                &css[..nl + 1]
+            } else {
+                &css[..end]
+            }
+        } else {
+            css.as_str()
+        };
+        if write_c_string(slice, out_css, css_cap) == 0 {
+            return slice.len() as c_int;
         }
     }
     0

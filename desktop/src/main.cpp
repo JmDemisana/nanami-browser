@@ -1832,7 +1832,24 @@ private:
             fetchHandler->Release();
             m_webview->CallDevToolsProtocolMethod(
                 L"Fetch.enable",
-                L"{\"patterns\":[{\"urlPattern\":\"*\",\"requestStage\":\"Request\"}]}",
+                L"{\"patterns\":["
+                L"{\"urlPattern\":\"http://*\",\"resourceType\":\"Script\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"https://*\",\"resourceType\":\"Script\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"http://*\",\"resourceType\":\"Image\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"https://*\",\"resourceType\":\"Image\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"http://*\",\"resourceType\":\"Stylesheet\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"https://*\",\"resourceType\":\"Stylesheet\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"http://*\",\"resourceType\":\"XHR\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"https://*\",\"resourceType\":\"XHR\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"http://*\",\"resourceType\":\"Fetch\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"https://*\",\"resourceType\":\"Fetch\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"http://*\",\"resourceType\":\"Media\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"https://*\",\"resourceType\":\"Media\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"http://*\",\"resourceType\":\"Ping\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"https://*\",\"resourceType\":\"Ping\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"http://*\",\"resourceType\":\"Other\",\"requestStage\":\"Request\"},"
+                L"{\"urlPattern\":\"https://*\",\"resourceType\":\"Other\",\"requestStage\":\"Request\"}"
+                L"]}",
                 nullptr
             );
         }
@@ -2303,6 +2320,7 @@ html:not(.nanami-has-kg) #rhs {
                 }
 
                 if (uri.rfind(L"http://", 0) == 0 || uri.rfind(L"https://", 0) == 0) {
+                    m_lastDownloadCancelTick = GetTickCount64();
                     args->put_Handled(TRUE);
                     args->put_Cancel(TRUE);
                     StartSplitDownloadWithCookies(uri, suggestedName);
@@ -2325,6 +2343,7 @@ html:not(.nanami-has-kg) #rhs {
                     std::wstring extTarget(uriPtr);
                     CoTaskMemFree(uriPtr);
                     if (!extTarget.empty()) {
+                        m_lastExternalUriTick = GetTickCount64();
                         args->put_Cancel(TRUE);
                         std::wstring scheme = extTarget.substr(0, extTarget.find(L':'));
                         std::wstring title = L"Open external app?";
@@ -2474,6 +2493,10 @@ html:not(.nanami-has-kg) #rhs {
             SetTimer(m_hwnd, kLoadingAnimTimerId, 30, nullptr);
             m_blockedOnPage = 0;
             m_isTranslated = false;
+            UINT64 navId = 0;
+            if (args && SUCCEEDED(args->get_NavigationId(&navId)) && navId != 0) {
+                m_activeNavId = navId;
+            }
             LPWSTR uri = nullptr;
             if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                 std::wstring u(uri);
@@ -2498,20 +2521,23 @@ html:not(.nanami-has-kg) #rhs {
             ICoreWebView2*,
             ICoreWebView2NavigationCompletedEventArgs*
         >([this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+            UINT64 navId = 0;
+            if (args && SUCCEEDED(args->get_NavigationId(&navId)) && m_activeNavId != 0 && navId != 0 && navId != m_activeNavId) {
+                return S_OK;
+            }
             m_isLoading = false;
             KillTimer(m_hwnd, kLoadingAnimTimerId);
             BOOL isSuccess = TRUE;
             COREWEBVIEW2_WEB_ERROR_STATUS errStatus = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+            int httpStatus = 0;
             if (args) {
                 args->get_IsSuccess(&isSuccess);
                 args->get_WebErrorStatus(&errStatus);
-            }
-
-            if (!isSuccess && !m_isStartPage && !m_isShowingErrorPage &&
-                errStatus != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
-                ShowCustomErrorPage(errStatus);
-                InvalidateRailOnly();
-                return S_OK;
+                ICoreWebView2NavigationCompletedEventArgs2* args2 = nullptr;
+                if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2))) && args2) {
+                    args2->get_HttpStatusCode(&httpStatus);
+                    args2->Release();
+                }
             }
 
             std::wstring rawSource;
@@ -2520,6 +2546,29 @@ html:not(.nanami-has-kg) #rhs {
                 rawSource = rawUri;
                 CoTaskMemFree(rawUri);
             }
+
+            if (!isSuccess && !m_isStartPage && !m_isShowingErrorPage &&
+                httpStatus < 200 &&
+                errStatus != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED &&
+                errStatus != COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED &&
+                errStatus != COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED) {
+                bool isPhantomUnknown = false;
+                if (errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN) {
+                    ULONGLONG now = GetTickCount64();
+                    bool recentDl = (m_lastDownloadCancelTick != 0) && (now - m_lastDownloadCancelTick < 3000);
+                    bool recentExt = (m_lastExternalUriTick != 0) && (now - m_lastExternalUriTick < 3000);
+                    bool liveSource = !rawSource.empty() && rawSource.rfind(L"chrome-error://", 0) != 0;
+                    if (recentDl || recentExt || liveSource) {
+                        isPhantomUnknown = true;
+                    }
+                }
+                if (!isPhantomUnknown) {
+                    ShowCustomErrorPage(errStatus);
+                    InvalidateRailOnly();
+                    return S_OK;
+                }
+            }
+
             SyncNavigationState();
             if (isSuccess && (rawSource.rfind(L"http://", 0) == 0 || rawSource.rfind(L"https://", 0) == 0)) {
                 m_isShowingErrorPage = false;
@@ -2955,6 +3004,12 @@ html:not(.nanami-has-kg) #rhs {
                 title = L"Invalid server response";
                 detail = L"The server sent a response that could not be read.";
                 code = L"ERR_INVALID_HTTP_RESPONSE";
+                break;
+            case COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR:
+                isSignal = false;
+                title = L"Couldn't load this page";
+                detail = L"The browser hit an unexpected error while loading this address.";
+                code = L"ERR_UNEXPECTED";
                 break;
             default:
                 isSignal = false;
@@ -4126,6 +4181,9 @@ html:not(.nanami-has-kg) #rhs {
     std::wstring m_currentUrl;
     std::wstring m_currentTitle;
     std::wstring m_lastFailedUrl;
+    UINT64 m_activeNavId = 0;
+    ULONGLONG m_lastDownloadCancelTick = 0;
+    ULONGLONG m_lastExternalUriTick = 0;
     int m_devicePresetIndex = 0;
     int m_browserPresetIndex = 0;
     int m_blockedOnPage = 0;

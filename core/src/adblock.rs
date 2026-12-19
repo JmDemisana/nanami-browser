@@ -98,19 +98,50 @@ pub struct AdblockEngine {
 
 impl AdblockEngine {
     pub fn new() -> Self {
-        let mut engine = Self {
-            blocked_hosts: HashSet::with_capacity(4096),
-            exception_hosts: HashSet::with_capacity(256),
-            domain_rules: HashMap::with_capacity(512),
-            page_domain_rules: HashMap::with_capacity(256),
+        let mut engine = Self::new_empty();
+        engine.load_filter_list(BUILTIN_STARTER_FILTERS);
+        engine
+    }
+
+    pub fn new_empty() -> Self {
+        Self {
+            blocked_hosts: HashSet::new(),
+            exception_hosts: HashSet::new(),
+            domain_rules: HashMap::new(),
+            page_domain_rules: HashMap::new(),
             url_substr_rules: Vec::new(),
-            cosmetic_domain: HashMap::with_capacity(128),
+            cosmetic_domain: HashMap::new(),
             cosmetic_generic: Vec::new(),
             paused_hosts: HashSet::new(),
             total_rules: 0,
-        };
-        engine.load_filter_list(BUILTIN_STARTER_FILTERS);
-        engine
+        }
+    }
+
+    pub fn merge_from(&mut self, other: AdblockEngine) {
+        self.blocked_hosts.extend(other.blocked_hosts);
+        self.exception_hosts.extend(other.exception_hosts);
+        for (k, v) in other.domain_rules {
+            self.domain_rules.entry(k).or_default().extend(v);
+        }
+        for (k, v) in other.page_domain_rules {
+            self.page_domain_rules.entry(k).or_default().extend(v);
+        }
+        if self.url_substr_rules.len() < 4000 {
+            let room = 4000 - self.url_substr_rules.len();
+            self.url_substr_rules.extend(other.url_substr_rules.into_iter().take(room));
+        }
+        for (k, v) in other.cosmetic_domain {
+            let list = self.cosmetic_domain.entry(k).or_default();
+            if list.len() < 400 {
+                let room = 400 - list.len();
+                list.extend(v.into_iter().take(room));
+            }
+        }
+        if self.cosmetic_generic.len() < 3000 {
+            let room = 3000 - self.cosmetic_generic.len();
+            self.cosmetic_generic.extend(other.cosmetic_generic.into_iter().take(room));
+        }
+        self.total_rules = self.total_rules.saturating_add(other.total_rules);
     }
 
     pub fn clear_rules(&mut self) {
@@ -191,7 +222,7 @@ impl AdblockEngine {
                         let d_norm = normalize_host(d);
                         if !d_norm.is_empty() {
                             let list = self.cosmetic_domain.entry(d_norm).or_default();
-                            if list.len() < 120 {
+                            if list.len() < 400 {
                                 list.push(sel_part.to_string());
                                 self.total_rules += 1;
                             }
@@ -409,16 +440,18 @@ impl AdblockEngine {
         }
 
         let mut selectors: Vec<&str> = Vec::new();
-        for s in &self.cosmetic_generic {
-            selectors.push(s.as_str());
-        }
+        let mut seen: HashSet<&str> = HashSet::new();
 
+        // Emit domain-specific selectors FIRST so per-site rules (YouTube, Ryuugames, etc.)
+        // are never truncated when generic lists are large.
         if !page_host.is_empty() {
             let mut cursor = page_host.as_str();
             loop {
                 if let Some(list) = self.cosmetic_domain.get(cursor) {
                     for s in list {
-                        selectors.push(s.as_str());
+                        if seen.insert(s.as_str()) {
+                            selectors.push(s.as_str());
+                        }
                     }
                 }
                 if let Some(dot) = cursor.find('.') {
@@ -426,6 +459,12 @@ impl AdblockEngine {
                 } else {
                     break;
                 }
+            }
+        }
+
+        for s in &self.cosmetic_generic {
+            if seen.insert(s.as_str()) {
+                selectors.push(s.as_str());
             }
         }
 
@@ -489,7 +528,7 @@ fn parse_options(opts: &str) -> ParsedOptions {
             continue;
         }
         match t {
-            "third-party" | "3p" => out.third_party_only = true,
+            "third-party" | "3p" | "strict3p" => out.third_party_only = true,
             "~third-party" | "1p" | "first-party" => out.skip = true,
             "script" => out.type_mask |= MASK_SCRIPT,
             "image" => out.type_mask |= MASK_IMAGE,
@@ -497,12 +536,12 @@ fn parse_options(opts: &str) -> ParsedOptions {
             "xmlhttprequest" | "xhr" | "fetch" | "ping" => out.type_mask |= MASK_XHR,
             "subdocument" | "frame" => out.type_mask |= MASK_SUBDOC,
             "media" => out.type_mask |= MASK_MEDIA,
-            "popup" => {
+            "popup" | "popunder" => {
                 saw_popup = true;
                 out.type_mask |= MASK_POPUP;
             }
             "document" | "doc" => saw_document = true,
-            "important" | "all" => {}
+            "important" | "all" | "match-case" => {}
             "csp" | "redirect" | "redirect-rule" | "removeparam" | "badfilter" | "generichide" | "elemhide" => {
                 out.skip = true;
             }
@@ -530,10 +569,12 @@ fn parse_options(opts: &str) -> ParsedOptions {
                     }
                 }
             }
-            _ if t.starts_with("redirect=") || t.starts_with("csp=") || t.starts_with("removeparam=") => {
+            _ => {
+                // Skip rules with unrecognized/unsupported modifiers (header=, replace=,
+                // redirect-rule=, urlskip=, to=, ~script, ~image, ~xhr, ~3p, etc.)
+                // so they never widen into a false whole-domain block.
                 out.skip = true;
             }
-            _ => {}
         }
     }
     if saw_document && !saw_popup && (out.type_mask & !MASK_POPUP) == 0 {
@@ -779,6 +820,8 @@ const BUILTIN_STARTER_FILTERS: &str = r#"
 ||youtube.com/ptracking^
 ||youtube.com/get_midroll_info^
 ||youtube.com/youtubei/v1/log_event^
+||youtube.com/youtubei/v1/ad_break^
+||youtube.com/api/stats/qoe?*&adformat=
 ||jnn-pa.googleapis.com^
 ||googleads.g.doubleclick.net^
 ||ad.doubleclick.net^
@@ -834,6 +877,27 @@ youtube.com###player-ads
 youtube.com##.ytp-ad-module
 youtube.com##.ytp-ad-overlay-container
 youtube.com##.ytp-ad-image-overlay
+youtube.com##ad-slot-renderer
+youtube.com##ytd-search-pyv-renderer
+youtube.com##ytd-promoted-video-renderer
+youtube.com##ytd-compact-promoted-video-renderer
+youtube.com##ytd-brand-video-singleton-renderer
+youtube.com##ytd-brand-video-shelf-renderer
+youtube.com##ytm-promoted-sparkles-text-search-renderer
+youtube.com##ytm-promoted-video-renderer
+youtube.com##ytm-in-feed-ad-layout-renderer
+youtube.com##ytm-companion-ad-renderer
+youtube.com##ytm-brand-video-singleton-renderer
+youtube.com##ytm-brand-video-shelf-renderer
+youtube.com##feed-ad-metadata-view-model
+youtube.com##ad-avatar-lockup-view-model
+youtube.com##yt-ad-badge-view-model
+youtube.com##ad-badge-view-model
+youtube.com##ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]
+youtube.com##ytd-rich-item-renderer:has(ytd-ad-slot-renderer, ad-slot-renderer)
+youtube.com##ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer:only-child)
+youtube.com##ytm-item-section-renderer:has(ad-slot-renderer, ytm-ad-slot-renderer, ytm-promoted-sparkles-text-search-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer)
+youtube.com##ytm-rich-item-renderer:has(ad-slot-renderer, ytm-ad-slot-renderer)
 ryuugames.com###wpfront-notification-bar
 ryuugames.com##.td-banner-wrap-full
 ryuugames.com###block-32
@@ -908,5 +972,37 @@ mod tests {
         assert!(engine.should_block("https://ahuramazda.org/1/52596c4daf2a259b628ea68fc6691b5e", "https://www.ryuugames.com/", ResourceType::Script));
         assert!(engine.should_block("https://evil.example/?x=1&ag_custom_domain=welcomebar", "https://www.ryuugames.com/", ResourceType::Popup));
         assert!(engine.cosmetic_css_for_page("https://www.ryuugames.com/").contains("#wpfront-notification-bar"));
+    }
+
+    #[test]
+    fn skips_unhandled_modifiers_merges_and_prioritizes_domain_cosmetic_css() {
+        let mut engine = AdblockEngine::new();
+        engine.load_filter_list(
+            "||workers.dev^$header=x-target-domain:pagead2.googlesyndication.com\n\
+             ||example.com^$redirect-rule=noop.js\n\
+             ||site.org^$~script\n\
+             ||foo.net^$to=~bar.net\n\
+             ||test.dev^$urlskip=u\n",
+        );
+        assert!(!engine.should_block("https://my-app.workers.dev/app.js", "https://my-app.workers.dev/", ResourceType::Script));
+        assert!(!engine.should_block("https://example.com/main.js", "https://example.com/", ResourceType::Script));
+        assert!(!engine.should_block("https://site.org/data.json", "https://site.org/", ResourceType::Xhr));
+        assert!(!engine.should_block("https://foo.net/img.png", "https://other.org/", ResourceType::Image));
+        assert!(!engine.should_block("https://test.dev/x.js", "https://other.org/", ResourceType::Script));
+
+        engine.set_site_paused("paused.example", true);
+        let mut batch = AdblockEngine::new_empty();
+        batch.load_filter_list("||merged-ad.test^\n");
+        engine.merge_from(batch);
+        assert!(engine.is_site_paused("paused.example"));
+        assert!(engine.should_block("https://merged-ad.test/ad.js", "https://news.test/", ResourceType::Script));
+
+        let yt_css = engine.cosmetic_css_for_page("https://www.youtube.com/results?search_query=test");
+        let idx_yt_slot = yt_css.find("ytd-ad-slot-renderer").expect("ytd-ad-slot-renderer missing");
+        let idx_ad_slot = yt_css.find("ad-slot-renderer").expect("ad-slot-renderer missing");
+        let idx_pyv = yt_css.find("ytd-search-pyv-renderer").expect("ytd-search-pyv-renderer missing");
+        let idx_ytm = yt_css.find("ytm-promoted-sparkles-text-search-renderer").expect("ytm search ad missing");
+        let idx_gen = yt_css.find(".adsbygoogle").expect(".adsbygoogle missing");
+        assert!(idx_yt_slot < idx_gen && idx_ad_slot < idx_gen && idx_pyv < idx_gen && idx_ytm < idx_gen);
     }
 }

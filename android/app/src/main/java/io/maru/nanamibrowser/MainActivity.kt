@@ -46,6 +46,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val incomingUrl = extractInitialUrl(intent)
+        if (!incomingUrl.isNullOrBlank()) {
+            openNewWindow(incomingUrl)
+        }
+    }
+
     private fun extractInitialUrl(intent: Intent?): String? {
         if (intent == null) return null
         val extraUrl = intent.getStringExtra(EXTRA_URL)

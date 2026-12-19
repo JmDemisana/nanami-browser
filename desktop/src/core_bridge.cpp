@@ -165,7 +165,7 @@ bool CoreBridge::AdblockIsSitePaused(std::wstring_view host) const {
 std::wstring CoreBridge::AdblockGetCosmeticCss(std::wstring_view pageUrl) const {
     if (!m_adblockCss) return {};
     std::string page = WideToUtf8(pageUrl);
-    std::vector<char> buf(32768, '\0');
+    std::vector<char> buf(131072, '\0');
     int written = m_adblockCss(page.c_str(), buf.data(), buf.size());
     if (written <= 0) return {};
     return Utf8ToWide(std::string_view(buf.data(), static_cast<size_t>(written)));

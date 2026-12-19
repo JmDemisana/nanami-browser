@@ -127,13 +127,15 @@ pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_adblockLoadTex
     clear_existing: jboolean,
 ) -> jint {
     let raw: String = env.get_string(&text).map(|s| s.into()).unwrap_or_default();
+    let mut batch = crate::adblock::AdblockEngine::new_empty();
+    if !raw.is_empty() {
+        batch.load_filter_list(&raw);
+    }
     if let Ok(mut engine) = global_engine().write() {
         if clear_existing != 0 {
             engine.clear_rules();
         }
-        if !raw.is_empty() {
-            engine.load_filter_list(&raw);
-        }
+        engine.merge_from(batch);
         return engine.rule_count() as jint;
     }
     0

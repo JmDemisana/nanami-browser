@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -150,6 +151,7 @@ import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
 
 private val RailBg = Color(0xFF141519)
@@ -389,8 +391,10 @@ private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
   window.addEventListener('touchstart', () => {
     inMouseDown = true;
     if (downClearTimer) clearTimeout(downClearTimer);
-    downClearTimer = setTimeout(clearDown, 250);
+    downClearTimer = setTimeout(clearDown, 0);
   }, true);
+  window.addEventListener('touchend', clearDown, true);
+  window.addEventListener('click', clearDown, true);
   window.addEventListener('mouseup', clearDown, true);
   window.addEventListener('pointerup', clearDown, true);
   const isAuthOrSafeHost = (u) => /(^|\.)(google\.|microsoft\.com|microsoftonline\.com|live\.com|apple\.com|github\.com|discord\.com|facebook\.com|twitter\.com|x\.com|paypal\.com|stripe\.com)/.test(u);
@@ -1546,17 +1550,95 @@ private const val ANDROID_YT_ADBLOCK_JS = """
   if (!/(^|\.)youtube\.com$/.test(host)) return;
   window.__nanamiYtAdblockInit = true;
   if (typeof window.__nanamiYtAdblockEnabled === 'undefined') window.__nanamiYtAdblockEnabled = true;
-  const prune = (obj) => {
-    if (!window.__nanamiYtAdblockEnabled || !obj || typeof obj !== 'object') return obj;
+
+  const YT_AD_CSS_ID = 'nanami-yt-adblock-css';
+  const YT_AD_CSS =
+    'ytd-ad-slot-renderer,ytm-ad-slot-renderer,ad-slot-renderer,' +
+    'ytd-in-feed-ad-layout-renderer,ytm-in-feed-ad-layout-renderer,' +
+    'ytd-search-pyv-renderer,ytd-promoted-video-renderer,ytm-promoted-video-renderer,' +
+    'ytd-promoted-sparkles-text-search-renderer,ytm-promoted-sparkles-text-search-renderer,' +
+    'ytd-promoted-sparkles-web-renderer,ytm-promoted-sparkles-web-renderer,' +
+    'ytd-compact-promoted-video-renderer,ytm-compact-promoted-video-renderer,' +
+    'ytd-display-ad-renderer,ytd-action-companion-ad-renderer,ytm-companion-ad-renderer,' +
+    'ytd-banner-promo-renderer,ytd-statement-banner-renderer,' +
+    'ytd-brand-video-singleton-renderer,ytd-brand-video-shelf-renderer,' +
+    'ytm-brand-video-singleton-renderer,ytm-brand-video-shelf-renderer,' +
+    'ytd-merch-shelf-renderer,feed-ad-metadata-view-model,ad-avatar-lockup-view-model,' +
+    'yt-ad-badge-view-model,ad-badge-view-model,#masthead-ad,#player-ads,' +
+    '.ytp-ad-module,.ytp-ad-overlay-container,.ytp-ad-image-overlay,' +
+    'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],' +
+    'ytd-rich-item-renderer:has(ytd-ad-slot-renderer,ad-slot-renderer,ytd-in-feed-ad-layout-renderer,feed-ad-metadata-view-model),' +
+    'ytm-rich-item-renderer:has(ytm-ad-slot-renderer,ad-slot-renderer,feed-ad-metadata-view-model),' +
+    'ytm-item-section-renderer:has(> ad-slot-renderer,> ytm-ad-slot-renderer,> ytm-promoted-sparkles-text-search-renderer,> ytm-promoted-sparkles-web-renderer,> ytm-promoted-video-renderer)' +
+    '{display:none!important;}';
+
+  const syncAdCss = () => {
     try {
+      const existing = document.getElementById(YT_AD_CSS_ID);
+      if (window.__nanamiYtAdblockEnabled) {
+        if (!existing) {
+          const st = document.createElement('style');
+          st.id = YT_AD_CSS_ID;
+          st.textContent = YT_AD_CSS;
+          (document.head || document.documentElement)?.appendChild(st);
+        }
+      } else if (existing) {
+        existing.remove();
+      }
+    } catch {}
+  };
+
+  const AD_KEYS = new Set([
+    'adSlotRenderer', 'promotedSparklesTextSearchRenderer', 'promotedSparklesWebRenderer',
+    'searchPyvRenderer', 'promotedVideoRenderer', 'compactPromotedVideoRenderer',
+    'compactPromotedItemRenderer', 'displayAdRenderer', 'bannerPromoRenderer',
+    'statementBannerRenderer', 'primetimePromoRenderer', 'brandVideoSingletonRenderer',
+    'brandVideoShelfRenderer', 'inFeedAdLayoutRenderer', 'actionCompanionAdRenderer',
+    'carouselAdRenderer', 'adPreviewRenderer', 'feedAdMetadataViewModel'
+  ]);
+
+  const isAdItem = (item) => {
+    if (!item || typeof item !== 'object') return false;
+    for (const k of AD_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(item, k)) return true;
+    }
+    const rich = item.richItemRenderer && item.richItemRenderer.content;
+    if (rich && (rich.adSlotRenderer || rich.inFeedAdLayoutRenderer)) return true;
+    const ep = item.engagementPanelSectionListRenderer;
+    if (ep && ep.targetId === 'engagement-panel-ads') return true;
+    return false;
+  };
+
+  const prune = (obj, depth = 0, seen = null) => {
+    if (!window.__nanamiYtAdblockEnabled || !obj || typeof obj !== 'object' || depth > 18) return obj;
+    try {
+      if (!seen) seen = new WeakSet();
+      if (seen.has(obj)) return obj;
+      seen.add(obj);
+      if (Array.isArray(obj)) {
+        for (let i = obj.length - 1; i >= 0; i--) {
+          const it = obj[i];
+          if (isAdItem(it)) obj.splice(i, 1);
+          else if (it && typeof it === 'object') prune(it, depth + 1, seen);
+        }
+        return obj;
+      }
       if (Array.isArray(obj.adPlacements)) obj.adPlacements = [];
       if (Array.isArray(obj.playerAds)) obj.playerAds = [];
       if (Array.isArray(obj.adSlots)) obj.adSlots = [];
       if (obj.adBreakHeartbeatParams) delete obj.adBreakHeartbeatParams;
-      if (obj.playerResponse && typeof obj.playerResponse === 'object') prune(obj.playerResponse);
+      for (const k of AD_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(obj, k)) delete obj[k];
+      }
+      const keys = Object.keys(obj);
+      for (let i = 0; i < keys.length; i++) {
+        const val = obj[keys[i]];
+        if (val && typeof val === 'object') prune(val, depth + 1, seen);
+      }
     } catch {}
     return obj;
   };
+
   const origParse = JSON.parse;
   JSON.parse = function(...args) {
     const r = origParse.apply(this, args);
@@ -1566,31 +1648,99 @@ private const val ANDROID_YT_ADBLOCK_JS = """
   Response.prototype.json = function(...args) {
     return origJson.apply(this, args).then(d => window.__nanamiYtAdblockEnabled ? prune(d) : d);
   };
-  let _init = window.ytInitialPlayerResponse;
-  if (_init) prune(_init);
-  try {
-    Object.defineProperty(window, 'ytInitialPlayerResponse', {
-      configurable: true,
-      get() { return _init; },
-      set(v) { _init = window.__nanamiYtAdblockEnabled ? prune(v) : v; }
-    });
-  } catch {}
-  setInterval(() => {
+  const hookProp = (name) => {
+    let val = window[name];
+    if (val) prune(val);
+    try {
+      Object.defineProperty(window, name, {
+        configurable: true,
+        get() { return val; },
+        set(v) { val = window.__nanamiYtAdblockEnabled ? prune(v) : v; }
+      });
+    } catch {}
+  };
+  hookProp('ytInitialPlayerResponse');
+  hookProp('ytInitialData');
+
+  const AD_CARD_SEL =
+    'ytd-ad-slot-renderer,ytm-ad-slot-renderer,ad-slot-renderer,ytd-search-pyv-renderer,' +
+    'ytd-promoted-video-renderer,ytm-promoted-video-renderer,' +
+    'ytd-promoted-sparkles-text-search-renderer,ytm-promoted-sparkles-text-search-renderer,' +
+    'ytd-promoted-sparkles-web-renderer,ytm-promoted-sparkles-web-renderer,' +
+    'ytd-rich-item-renderer,ytm-rich-item-renderer,ytm-video-with-context-renderer,' +
+    'ytd-video-renderer,ytd-compact-video-renderer';
+  const MULTI_VIDEO_SEL = 'ytd-video-renderer,ytd-compact-video-renderer,ytm-video-with-context-renderer,ytd-rich-item-renderer,ytm-rich-item-renderer';
+  const BADGE_SEL =
+    'yt-ad-badge-view-model,ad-badge-view-model,feed-ad-metadata-view-model,' +
+    '.badge-style-type-ad,badge-shape[aria-label="Sponsored"],ytm-badge[data-type="BADGE_STYLE_TYPE_AD"]';
+
+  const hideAdNode = (node) => {
+    if (!node || !node.style) return;
+    if (node.dataset && node.dataset.nanamiAdHidden === '1') return;
+    if (node.matches && node.matches('ytd-rich-item-renderer,ytm-rich-item-renderer')) {
+      if (node.querySelectorAll && node.querySelectorAll(MULTI_VIDEO_SEL).length > 1) return;
+    }
+    if (node.dataset) node.dataset.nanamiAdHidden = '1';
+    node.style.setProperty('display', 'none', 'important');
+  };
+
+  const sweepDomAds = () => {
     if (!window.__nanamiYtAdblockEnabled) return;
     try {
+      const badges = document.querySelectorAll(BADGE_SEL);
+      for (let i = 0; i < badges.length; i++) {
+        const card = badges[i].closest ? badges[i].closest(AD_CARD_SEL) : null;
+        hideAdNode(card || badges[i]);
+      }
+      const spans = document.querySelectorAll('ytd-badge-supported-renderer span, badge-shape span, ytm-badge span, .ytd-badge-supported-renderer');
+      for (let i = 0; i < spans.length; i++) {
+        const txt = (spans[i].textContent || '').trim();
+        if (txt === 'Sponsored' || txt === 'Ad') {
+          const card = spans[i].closest ? spans[i].closest(AD_CARD_SEL) : null;
+          if (card) hideAdNode(card);
+        }
+      }
+    } catch {}
+  };
+
+  let adMutedVideo = false;
+  const tick = () => {
+    syncAdCss();
+    if (!window.__nanamiYtAdblockEnabled) return;
+    sweepDomAds();
+    try {
       const p = document.querySelector('.html5-video-player');
-      if (p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'))) {
-        const v = p.querySelector('video');
+      const inAd = !!(p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting')));
+      const v = p ? p.querySelector('video') : null;
+      if (inAd) {
         if (v) {
-          v.muted = true;
+          if (!v.muted) { v.muted = true; adMutedVideo = true; }
           if (isFinite(v.duration) && v.duration > 0) v.currentTime = v.duration;
           else v.playbackRate = 16;
         }
-        const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-ad-overlay-close-button');
+        const skip = document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button,.ytp-ad-skip-button-slot button,button[id^="skip-button"],.ytp-ad-overlay-close-button');
         if (skip) skip.click();
+      } else if (adMutedVideo && v) {
+        v.muted = false;
+        adMutedVideo = false;
       }
     } catch {}
-  }, 350);
+  };
+
+  let moTimer = 0;
+  const attachObs = () => {
+    if (!document.documentElement || typeof MutationObserver !== 'function' || window.__nanamiYtAdObs) return;
+    window.__nanamiYtAdObs = new MutationObserver(() => {
+      if (!window.__nanamiYtAdblockEnabled || moTimer) return;
+      moTimer = setTimeout(() => { moTimer = 0; sweepDomAds(); }, 150);
+    });
+    window.__nanamiYtAdObs.observe(document.documentElement, { childList: true, subtree: true });
+  };
+
+  syncAdCss();
+  attachObs();
+  document.addEventListener('DOMContentLoaded', () => { syncAdCss(); attachObs(); sweepDomAds(); }, { once: true });
+  setInterval(tick, 350);
 })();
 """
 
@@ -1697,23 +1847,181 @@ private suspend fun translateTextMobile(text: String, targetLang: String): Strin
     }.getOrDefault(text)
 }
 
-private fun openUrlInNativeApp(context: Context, rawUrl: String): Boolean {
+private fun canonicalizeAppUrlVariants(rawUrl: String): List<String> {
+    val out = linkedSetOf(rawUrl)
+    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return out.toList()
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme != "http" && scheme != "https") return out.toList()
+    val host = uri.host?.lowercase().orEmpty()
+    val altHost = when {
+        host == "m.youtube.com" -> "www.youtube.com"
+        host == "mobile.twitter.com" || host == "mobile.x.com" -> "x.com"
+        host == "m.facebook.com" -> "www.facebook.com"
+        host == "m.reddit.com" -> "www.reddit.com"
+        host.startsWith("m.") && host.count { it == '.' } >= 2 -> "www." + host.removePrefix("m.")
+        host.startsWith("mobile.") && host.count { it == '.' } >= 2 -> "www." + host.removePrefix("mobile.")
+        else -> null
+    }
+    if (altHost != null) {
+        val alt = uri.buildUpon().authority(altHost).build().toString()
+        out.add(alt)
+    }
+    return out.toList()
+}
+
+private fun queryViewActivitiesCompat(pm: PackageManager, intent: Intent) =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+    } else {
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+    }
+
+private fun handleExternalAppUri(context: Context, view: WebView?, rawUrl: String): Boolean {
     if (rawUrl.isBlank()) return false
-    return runCatching {
-        val intent = if (rawUrl.startsWith("intent://", ignoreCase = true)) {
-            Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        } else {
-            Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme == "intent") {
+        val parsed = runCatching { Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return false
+        val originalPkg = parsed.`package`
+        val fallback = parsed.getStringExtra("browser_fallback_url")
+        parsed.component = null
+        parsed.selector = null
+        parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        val exactOk = runCatching {
+            context.startActivity(parsed)
+            true
+        }.getOrDefault(false)
+        if (exactOk) return true
+
+        if (!originalPkg.isNullOrBlank()) {
+            val genericIntent = Intent(parsed).apply {
+                setPackage(null)
+                val dataScheme = data?.scheme?.lowercase().orEmpty()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (dataScheme == "http" || dataScheme == "https")) {
                     addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
                 }
             }
+            val genericOk = runCatching {
+                context.startActivity(genericIntent)
+                true
+            }.getOrDefault(false)
+            if (genericOk) return true
         }
-        context.startActivity(intent)
+
+        if (!fallback.isNullOrBlank()) {
+            if (view != null) {
+                view.post { view.loadUrl(fallback) }
+                return true
+            }
+        }
+
+        if (!originalPkg.isNullOrBlank()) {
+            val marketOk = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$originalPkg"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            }.getOrDefault(false)
+            if (marketOk) return true
+        }
+
+        Toast.makeText(context, "No app found to open this link", Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    if (scheme == "http" || scheme == "https") {
+        val launched = openUrlInNativeApp(context, rawUrl)
+        return launched
+    }
+
+    val ok = runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    }.getOrDefault(false)
+    if (!ok) {
+        Toast.makeText(context, "No app found to handle $scheme links", Toast.LENGTH_SHORT).show()
+    }
+    return ok
+}
+
+private fun openUrlInNativeApp(context: Context, rawUrl: String): Boolean {
+    if (rawUrl.isBlank()) return false
+    if (rawUrl.startsWith("intent://", ignoreCase = true)) {
+        return handleExternalAppUri(context, null, rawUrl)
+    }
+    val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+    val scheme = parsed.scheme?.lowercase().orEmpty()
+    if (scheme != "http" && scheme != "https") {
+        return runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    }
+
+    val pm = context.packageManager
+    val browserProbe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+    }
+    val browserPackages = runCatching {
+        queryViewActivitiesCompat(pm, browserProbe).mapNotNull { it.activityInfo?.packageName }.toMutableSet()
+    }.getOrElse { mutableSetOf() }.apply {
+        add(context.packageName)
+    }
+
+    for (variant in canonicalizeAppUrlVariants(rawUrl)) {
+        val variantUri = runCatching { Uri.parse(variant) }.getOrNull() ?: continue
+        val viewIntent = Intent(Intent.ACTION_VIEW, variantUri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        val candidates = runCatching {
+            queryViewActivitiesCompat(pm, viewIntent).filter { ri ->
+                val ai = ri.activityInfo
+                ai != null && ai.exported && ai.packageName !in browserPackages
+            }.distinctBy { "${it.activityInfo.packageName}/${it.activityInfo.name}" }
+        }.getOrDefault(emptyList())
+
+        if (candidates.size == 1) {
+            val ai = candidates[0].activityInfo
+            val direct = Intent(Intent.ACTION_VIEW, variantUri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setClassName(ai.packageName, ai.name)
+            }
+            if (runCatching { context.startActivity(direct); true }.getOrDefault(false)) {
+                return true
+            }
+        } else if (candidates.size > 1) {
+            val targetIntents = candidates.map { ri ->
+                Intent(Intent.ACTION_VIEW, variantUri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    setClassName(ri.activityInfo.packageName, ri.activityInfo.name)
+                }
+            }
+            val chooser = Intent.createChooser(targetIntents.first(), "Open in app").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (targetIntents.size > 1) {
+                    putExtra(Intent.EXTRA_INITIAL_INTENTS, targetIntents.drop(1).toTypedArray())
+                }
+            }
+            if (runCatching { context.startActivity(chooser); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+    }
+
+    return runCatching {
+        val fallbackIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
+            }
+        }
+        context.startActivity(fallbackIntent)
         true
     }.getOrDefault(false)
 }
@@ -1821,6 +2129,7 @@ fun NanamiBrowserScreen(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl.orEmpty()) }
+    val activePageUrlRef = remember { AtomicReference(initialUrl.orEmpty()) }
     var currentTitle by remember { mutableStateOf("") }
     var lastFailedUrl by remember { mutableStateOf("") }
     var lastErrorHtml by remember { mutableStateOf("") }
@@ -2017,6 +2326,7 @@ fun NanamiBrowserScreen(
         isShowingErrorPage = false
         lastFailedUrl = ""
         currentUrl = ""
+        activePageUrlRef.set("")
         blockedOnPage = 0
         onTitleChanged("Nanami Browser")
         setWebViewZoomAllowed(wv, false)
@@ -2048,6 +2358,7 @@ fun NanamiBrowserScreen(
         setWebViewZoomAllowed(webViewRef, true)
         webViewRef?.settings?.userAgentString = effectiveUserAgentForUrl(url)
         currentUrl = url
+        activePageUrlRef.set(url)
         blockedOnPage = 0
         mobileRailOpen = false
         webViewRef?.loadUrl(url)
@@ -2401,11 +2712,16 @@ fun NanamiBrowserScreen(
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString() ?: return null
                                     if (request.isForMainFrame) return null
-                                    if (isGoogleAuthUrl(currentUrl) || isGoogleAuthUrl(reqUrl) ||
-                                        isMicrosoftAuthUrl(currentUrl) || isMicrosoftAuthUrl(reqUrl)) return null
-                                    if (!youtubeAdblockEnabled && isYouTubeUrlMobile(currentUrl)) return null
+                                    val pageUrl = activePageUrlRef.get().ifBlank {
+                                        request.requestHeaders?.entries
+                                            ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+                                            ?.value.orEmpty()
+                                    }
+                                    if (isGoogleAuthUrl(pageUrl) || isGoogleAuthUrl(reqUrl) ||
+                                        isMicrosoftAuthUrl(pageUrl) || isMicrosoftAuthUrl(reqUrl)) return null
+                                    if (!youtubeAdblockEnabled && isYouTubeUrlMobile(pageUrl)) return null
                                     val rt = androidInferResourceType(request, reqUrl)
-                                    if (NanamiCore.adblockShouldBlock(reqUrl, currentUrl, rt)) {
+                                    if (NanamiCore.adblockShouldBlock(reqUrl, pageUrl, rt)) {
                                         blockedOnPage += 1
                                         return WebResourceResponse("text/plain", "utf-8", BlockedAbortStream())
                                     }
@@ -2417,7 +2733,11 @@ fun NanamiBrowserScreen(
                                     val rawUrl = uri.toString()
                                     val scheme = uri.scheme?.lowercase().orEmpty()
                                     if (scheme == "http" || scheme == "https") {
+                                        if (rawUrl.startsWith("https://play.google.com/store/apps/details", ignoreCase = true) && request.isForMainFrame) {
+                                            if (openUrlInNativeApp(ctx, rawUrl)) return true
+                                        }
                                         if (request.isForMainFrame && view != null) {
+                                            activePageUrlRef.set(rawUrl)
                                             val desiredUa = effectiveUserAgentForUrl(rawUrl)
                                             if (view.settings.userAgentString != desiredUa) {
                                                 view.settings.userAgentString = desiredUa
@@ -2430,26 +2750,7 @@ fun NanamiBrowserScreen(
                                     if (scheme == "about" || scheme == "data" || scheme == "blob") {
                                         return false
                                     }
-                                    if (scheme == "intent") {
-                                        val parsed = runCatching { Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME) }.getOrNull()
-                                        if (parsed != null) {
-                                            parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            val launched = runCatching {
-                                                ctx.startActivity(parsed)
-                                                true
-                                            }.getOrDefault(false)
-                                            if (!launched) {
-                                                val fallback = parsed.getStringExtra("browser_fallback_url")
-                                                if (!fallback.isNullOrBlank()) {
-                                                    view?.loadUrl(fallback)
-                                                }
-                                            }
-                                        }
-                                        return true
-                                    }
-                                    runCatching {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    }
+                                    handleExternalAppUri(ctx, view, rawUrl)
                                     return true
                                 }
 
@@ -2459,6 +2760,7 @@ fun NanamiBrowserScreen(
                                     isPageTranslated = false
                                     if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:") && !url.startsWith("file:///android_asset/")) {
                                         currentUrl = url
+                                        activePageUrlRef.set(url)
                                         isStartPage = false
                                         isShowingErrorPage = false
                                     }
@@ -2498,9 +2800,19 @@ fun NanamiBrowserScreen(
                                     val failed = request.url?.toString().orEmpty()
                                     if (failed.isBlank() || failed == "about:blank" || failed.startsWith("file:///android_asset/")) return
                                     val desc = error?.description?.toString().orEmpty()
-                                    if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
+                                    if (desc.contains("ERR_ABORTED", ignoreCase = true) ||
+                                        desc.contains("ERR_BLOCKED_BY_CLIENT", ignoreCase = true) ||
+                                        desc.contains("ERR_UNKNOWN_URL_SCHEME", ignoreCase = true) ||
+                                        desc.contains("ERR_CACHE_MISS", ignoreCase = true)) return
 
                                     val codeInt = error?.errorCode ?: 0
+                                    if (codeInt == ERROR_UNKNOWN && desc.isBlank()) return
+                                    val livePage = activePageUrlRef.get()
+                                    if (livePage.isNotBlank() && livePage != failed) {
+                                        val liveHost = NanamiCore.formatHost(livePage)
+                                        val failedHost = NanamiCore.formatHost(failed)
+                                        if (liveHost.isNotBlank() && failedHost.isNotBlank() && !liveHost.equals(failedHost, ignoreCase = true)) return
+                                    }
                                     val upperDesc = desc.uppercase()
                                     val isSignal = codeInt == ERROR_HOST_LOOKUP || codeInt == ERROR_CONNECT ||
                                         codeInt == ERROR_TIMEOUT || codeInt == ERROR_IO ||
@@ -2607,6 +2919,11 @@ fun NanamiBrowserScreen(
                                         if (!isYouTubeUrlMobile(url) || youtubeAdblockEnabled) {
                                             injectCosmeticCssAndroid(view, url)
                                         }
+                                        if (isYouTubeUrlMobile(url)) {
+                                            val ytOn = youtubeAdblockEnabled && !NanamiCore.adblockIsSitePaused("youtube.com")
+                                            view?.evaluateJavascript("window.__nanamiYtAdblockEnabled = $ytOn;", null)
+                                            view?.evaluateJavascript(ANDROID_YT_ADBLOCK_JS, null)
+                                        }
                                         injectBingAppUpsellBlocker(view, url)
                                     }
                                 }
@@ -2694,16 +3011,70 @@ fun NanamiBrowserScreen(
 
                                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                                     val href = view?.hitTestResult?.extra
+                                    val activePage = activePageUrlRef.get()
                                     if (!href.isNullOrBlank()) {
-                                        val authPopup = isGoogleAuthUrl(href) || isGoogleAuthUrl(currentUrl) ||
-                                            isMicrosoftAuthUrl(href) || isMicrosoftAuthUrl(currentUrl)
-                                        if ((!isUserGesture && !authPopup) || isPopupAdBlockedAndroid(href, currentUrl)) {
+                                        val authPopup = isGoogleAuthUrl(href) || isGoogleAuthUrl(activePage) ||
+                                            isMicrosoftAuthUrl(href) || isMicrosoftAuthUrl(activePage)
+                                        if ((!isUserGesture && !authPopup) || isPopupAdBlockedAndroid(href, activePage)) {
                                             blockedOnPage += 1
                                             return false
                                         }
-                                        onOpenNewWindow(href)
+                                        if (href.startsWith("http://") || href.startsWith("https://")) {
+                                            onOpenNewWindow(href)
+                                        } else {
+                                            handleExternalAppUri(ctx, view, href)
+                                        }
+                                        return false
                                     }
-                                    return false
+                                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                    if (!isUserGesture) return false
+                                    var handled = false
+                                    val tempWv = WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                    }
+                                    val cleanupTemp = {
+                                        if (!handled) {
+                                            handled = true
+                                            mainHandler.post {
+                                                runCatching {
+                                                    tempWv.stopLoading()
+                                                    tempWv.destroy()
+                                                }
+                                            }
+                                        }
+                                    }
+                                    tempWv.webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(popupView: WebView?, request: WebResourceRequest?): Boolean {
+                                            val target = request?.url?.toString().orEmpty()
+                                            if (target.isBlank() || target == "about:blank") return false
+                                            if (!handled) {
+                                                handled = true
+                                                val pageNow = activePageUrlRef.get()
+                                                val authPopup = isGoogleAuthUrl(target) || isGoogleAuthUrl(pageNow) ||
+                                                    isMicrosoftAuthUrl(target) || isMicrosoftAuthUrl(pageNow)
+                                                if (!isPopupAdBlockedAndroid(target, pageNow) || authPopup) {
+                                                    if (target.startsWith("http://") || target.startsWith("https://")) {
+                                                        onOpenNewWindow(target)
+                                                    } else {
+                                                        handleExternalAppUri(ctx, view, target)
+                                                    }
+                                                } else {
+                                                    blockedOnPage += 1
+                                                }
+                                                mainHandler.post {
+                                                    runCatching {
+                                                        tempWv.stopLoading()
+                                                        tempWv.destroy()
+                                                    }
+                                                }
+                                            }
+                                            return true
+                                        }
+                                    }
+                                    mainHandler.postDelayed({ cleanupTemp() }, 4000)
+                                    transport.webView = tempWv
+                                    resultMsg.sendToTarget()
+                                    return true
                                 }
 
                                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -2862,7 +3233,8 @@ fun NanamiBrowserScreen(
                     },
                     onOpenInApp = {
                         mobileRailOpen = false
-                        if (!openUrlInNativeApp(context, currentUrl)) {
+                        val liveUrl = webViewRef?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: currentUrl
+                        if (!openUrlInNativeApp(context, liveUrl)) {
                             Toast.makeText(context, "No native app found for this link", Toast.LENGTH_SHORT).show()
                         }
                     },
