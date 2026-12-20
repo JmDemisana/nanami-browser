@@ -2433,14 +2433,21 @@ private:
                 return dt || 'Extension';
             }
 
+            function hasBuiltInOverlap(title) {
+                const bodySample = ((document.querySelector('main') || document.body)?.innerText || '').slice(0, 1200);
+                const combined = (title + ' ' + bodySample).toLowerCase();
+                // Adblockers, Translators, Password Managers, Download Managers, Userscript/Style Managers
+                const rx = /\b(ad\s*block(er|ing)?|adblock(er| plus)?|ublock|adguard|ghostery|pop[\s-]*up\s*block(er|ing)?|translat(e|or|ion)|google translate|deepl|immersive translate|password\s*manager|bitwarden|1password|lastpass|dashlane|keeper password|nordpass|proton pass|download\s*manager|video\s*downloader|idm integration|tampermonkey|violentmonkey|greasemonkey|stylus|userstyles)\b/i;
+                return rx.test(combined);
+            }
+
             function ensureBar(extId) {
                 if (!bar) {
                     bar = document.createElement('div');
                     bar.id = 'nanami-cws-bar';
                     bar.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:16px;background:#16181F;color:#F5F6FA;border:1px solid #2A2E3B;box-shadow:0 10px 30px rgba(0,0,0,0.55);font:500 13px/1.3 "Segoe UI",system-ui,sans-serif;max-width:calc(100vw - 40px);';
                     lbl = document.createElement('span');
-                    lbl.style.cssText = 'max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                    lbl.textContent = getExtensionTitle();
+                    lbl.style.cssText = 'max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
                     btn = document.createElement('button');
                     btn.type = 'button';
                     btn.textContent = 'Install';
@@ -2461,10 +2468,17 @@ private:
                     curId = extId;
                     btn.disabled = false;
                     btn.style.background = '#3E91FF';
-                    btn.textContent = 'Install';
+                    btn.dataset.done = '';
                 }
-                if (!btn.disabled && btn.textContent === 'Install') {
-                    lbl.textContent = getExtensionTitle();
+                if (!btn.disabled && !btn.dataset.done) {
+                    const extTitle = getExtensionTitle();
+                    if (hasBuiltInOverlap(extTitle)) {
+                        lbl.textContent = 'This extension has features that are already present on Nanami Browser';
+                        btn.textContent = 'Install Anyway';
+                    } else {
+                        lbl.textContent = extTitle;
+                        btn.textContent = 'Install';
+                    }
                 }
                 bar.style.display = 'flex';
             }
@@ -2477,10 +2491,12 @@ private:
                     btn.textContent = 'Installing...';
                 } else if (state === 'done') {
                     btn.disabled = false;
+                    btn.dataset.done = '1';
                     btn.style.background = '#249E6B';
                     btn.textContent = 'Installed';
                 } else if (state === 'error') {
                     btn.disabled = false;
+                    btn.dataset.done = '1';
                     btn.style.background = '#D94B4B';
                     btn.textContent = 'Retry';
                     if (msg) lbl.textContent = msg;
