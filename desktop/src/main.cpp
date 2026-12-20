@@ -2780,6 +2780,26 @@ private:
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(cwsHelperScript, nullptr);
 
+        // 2a-2. Route navigator.registerProtocolHandler (e.g. Gmail "Open email links") to Nanami's dark One UI prompt card
+        const wchar_t* protoHandlerScript = LR"JS((() => {
+            if (window.__nanamiProtoHooked || !navigator || typeof navigator.registerProtocolHandler !== 'function') return;
+            window.__nanamiProtoHooked = true;
+            navigator.registerProtocolHandler = function(scheme, url) {
+                try {
+                    const s = String(scheme || '').toLowerCase().trim();
+                    const origin = location.origin || location.hostname || '';
+                    if (!s || !origin) return;
+                    const key = 'nanami_proto_choice_' + s;
+                    if (localStorage.getItem(key)) return;
+                    localStorage.setItem(key, 'asked');
+                    if (window.chrome && window.chrome.webview) {
+                        window.chrome.webview.postMessage('PROTO_REG:' + s + '|' + (location.hostname || origin));
+                    }
+                } catch {}
+            };
+        })();)JS";
+        m_webview->AddScriptToExecuteOnDocumentCreated(protoHandlerScript, nullptr);
+
         const wchar_t* pipInitScript = LR"JS((() => {
             if (window.__nanamiPipHooked) return;
             window.__nanamiPipHooked = true;
@@ -3851,6 +3871,17 @@ html:not(.nanami-has-kg) #rhs {
                 CoTaskMemFree(uriPtr);
             }
 
+            ICoreWebView2PermissionRequestedEventArgs2* args2 = nullptr;
+            if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2))) && args2) {
+                args2->put_Handled(TRUE);
+                args2->Release();
+            }
+            ICoreWebView2PermissionRequestedEventArgs3* args3 = nullptr;
+            if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args3))) && args3) {
+                args3->put_SavesInProfile(TRUE);
+                args3->Release();
+            }
+
             ICoreWebView2Deferral* deferral = nullptr;
             if (FAILED(args->GetDeferral(&deferral)) || !deferral) {
                 return S_OK;
@@ -4181,6 +4212,31 @@ html:not(.nanami-has-kg) #rhs {
                     HandleElementModClear(msg.substr(12));
                 } else if (msg.rfind(L"EXT_INSTALL:", 0) == 0) {
                     StartChromeStoreInstall(msg.substr(12));
+                } else if (msg.rfind(L"PROTO_REG:", 0) == 0) {
+                    std::wstring rest = msg.substr(10);
+                    size_t barPos = rest.find(L'|');
+                    std::wstring scheme = (barPos != std::wstring::npos) ? rest.substr(0, barPos) : rest;
+                    std::wstring host = (barPos != std::wstring::npos) ? rest.substr(barPos + 1) : m_core.FormatHost(m_currentUrl);
+                    if (host.empty()) host = L"This site";
+                    std::wstring what = (scheme == L"mailto") ? L"open email links"
+                        : ((scheme == L"webcal") ? L"open calendar links" : (L"open " + scheme + L": links"));
+                    if (m_prompt) {
+                        m_prompt->Show(
+                            RailWidth(),
+                            L"Site permission",
+                            host + L" wants to " + what + L".",
+                            L"Allow",
+                            L"Block",
+                            [this, scheme](bool accepted) {
+                                if (m_webview) {
+                                    std::wstring js = L"try{localStorage.setItem('nanami_proto_choice_" + EscapeJsString(scheme) +
+                                        L"','" + (accepted ? L"allow" : L"block") + L"');}catch{}";
+                                    m_webview->ExecuteScript(js.c_str(), nullptr);
+                                }
+                                FocusWebView();
+                            }
+                        );
+                    }
                 } else if (msg.rfind(L"TR:", 0) == 0) {
                     size_t sep = msg.find(L':', 3);
                     if (sep != std::wstring::npos) {
