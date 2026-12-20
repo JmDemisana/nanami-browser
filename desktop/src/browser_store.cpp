@@ -1652,9 +1652,10 @@ UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel) {
     UpdateCheckResult res;
     res.isRotator = rotatorChannel;
     std::string body;
-    const std::wstring manifestUrl = rotatorChannel
+    std::wstring cacheBust = L"?t=" + std::to_wstring(GetTickCount64());
+    const std::wstring manifestUrl = (rotatorChannel
         ? L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json"
-        : L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-stable/update.json";
+        : L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-stable/update.json") + cacheBust;
     if (!DownloadUrlFollowRedirects(manifestUrl, body)) {
         return res;
     }
@@ -1682,8 +1683,12 @@ UpdateCheckResult CheckForRotatorUpdate() {
 }
 
 bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {
+    std::wstring freshZipUrl = zipUrl;
+    if (!freshZipUrl.empty()) {
+        freshZipUrl += (freshZipUrl.find(L'?') == std::wstring::npos ? L"?t=" : L"&t=") + std::to_wstring(GetTickCount64());
+    }
     std::string zipBytes;
-    if (!DownloadUrlFollowRedirects(zipUrl, zipBytes)) return false;
+    if (!DownloadUrlFollowRedirects(freshZipUrl, zipBytes)) return false;
 
     wchar_t tempDir[MAX_PATH]{};
     GetTempPathW(MAX_PATH, tempDir);
@@ -1709,14 +1714,27 @@ bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {
         std::ofstream ps(psPath, std::ios::binary | std::ios::trunc);
         if (!ps) return false;
         std::string script =
-            "Start-Sleep -Milliseconds 600\n"
-            "Get-Process -Name NanamiBrowser,yt-dlp,ffmpeg -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\n"
-            "Start-Sleep -Milliseconds 300\n"
+            "Start-Sleep -Milliseconds 500\n"
+            "for ($i = 0; $i -lt 15; $i++) {\n"
+            "  $procs = Get-Process -Name NanamiBrowser,yt-dlp,ffmpeg -ErrorAction SilentlyContinue\n"
+            "  if (-not $procs) { break }\n"
+            "  $procs | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+            "  Start-Sleep -Milliseconds 250\n"
+            "}\n"
             "$extract = '" + WideToUtf8(stageDir) + "\\extracted'\n"
+            "if (Test-Path $extract) { Remove-Item -Path $extract -Recurse -Force -ErrorAction SilentlyContinue }\n"
             "Expand-Archive -Path '" + WideToUtf8(zipPath) + "' -DestinationPath $extract -Force\n"
-            "Copy-Item \"$extract\\NanamiBrowser.exe\" '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe' -Force\n"
-            "Copy-Item \"$extract\\nanami_core.dll\" '" + WideToUtf8(installDir) + "\\nanami_core.dll' -Force\n"
-            "Unblock-File -Path '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe', '" + WideToUtf8(installDir) + "\\nanami_core.dll'\n"
+            "for ($k = 0; $k -lt 12; $k++) {\n"
+            "  try {\n"
+            "    Copy-Item \"$extract\\NanamiBrowser.exe\" '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe' -Force -ErrorAction Stop\n"
+            "    Copy-Item \"$extract\\nanami_core.dll\" '" + WideToUtf8(installDir) + "\\nanami_core.dll' -Force -ErrorAction Stop\n"
+            "    break\n"
+            "  } catch {\n"
+            "    Get-Process -Name NanamiBrowser -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+            "    Start-Sleep -Milliseconds 300\n"
+            "  }\n"
+            "}\n"
+            "Unblock-File -Path '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe', '" + WideToUtf8(installDir) + "\\nanami_core.dll' -ErrorAction SilentlyContinue\n"
             "Start-Process '" + WideToUtf8(exeFull) + "'\n";
         ps.write(script.data(), static_cast<std::streamsize>(script.size()));
     }
