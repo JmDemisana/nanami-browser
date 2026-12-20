@@ -12,6 +12,7 @@ constexpr COLORREF kMenuHover = RGB(0x24, 0x28, 0x34);
 constexpr COLORREF kMenuBorder = RGB(0x2D, 0x31, 0x40);
 constexpr COLORREF kMenuDivider = RGB(0x26, 0x29, 0x34);
 constexpr COLORREF kTextPrimary = RGB(0xF3, 0xF4, 0xF8);
+constexpr COLORREF kTextAccent = RGB(0x7D, 0xB4, 0xFF);
 constexpr COLORREF kTextMuted = RGB(0x5B, 0x61, 0x73);
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
@@ -26,7 +27,13 @@ constexpr COLORREF kTextMuted = RGB(0x5B, 0x61, 0x73);
 ContextMenuPopup::ContextMenuPopup() = default;
 
 ContextMenuPopup::~ContextMenuPopup() {
+    if (m_onSelect) {
+        auto cb = std::move(m_onSelect);
+        m_onSelect = nullptr;
+        cb(-1);
+    }
     if (m_font) DeleteObject(m_font);
+    if (m_boldFont) DeleteObject(m_boldFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
@@ -42,12 +49,18 @@ void ContextMenuPopup::RebuildResources() {
     m_resDpi = m_dpi;
 
     if (m_font) DeleteObject(m_font);
+    if (m_boldFont) DeleteObject(m_boldFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
 
     m_font = CreateFontW(
         -Scale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
+    );
+    m_boldFont = CreateFontW(
+        -Scale(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
     );
@@ -90,7 +103,28 @@ bool ContextMenuPopup::Create(HINSTANCE hInstance, HWND owner) {
 }
 
 void ContextMenuPopup::ComputeLayout(int& outW, int& outH) {
-    outW = Scale(204);
+    int minW = Scale(210);
+    int maxW = Scale(320);
+    outW = minW;
+
+    if (m_hwnd) {
+        HDC hdc = GetDC(m_hwnd);
+        if (hdc) {
+            HGDIOBJ oldFont = SelectObject(hdc, m_font);
+            for (const auto& item : m_items) {
+                SelectObject(hdc, item.bold && m_boldFont ? m_boldFont : m_font);
+                SIZE sz{};
+                if (GetTextExtentPoint32W(hdc, item.label.c_str(), static_cast<int>(item.label.size()), &sz)) {
+                    int needed = sz.cx + Scale(36);
+                    if (needed > outW) outW = needed;
+                }
+            }
+            SelectObject(hdc, oldFont);
+            ReleaseDC(m_hwnd, hdc);
+        }
+    }
+    if (outW > maxW) outW = maxW;
+
     int pad = Scale(6);
     int rowH = Scale(30);
     int sepH = Scale(9);
@@ -108,7 +142,15 @@ void ContextMenuPopup::ComputeLayout(int& outW, int& outH) {
 }
 
 void ContextMenuPopup::Show(POINT screenPt, const std::vector<ContextMenuItem>& items, SelectCallback onSelect) {
-    if (!m_hwnd || items.empty()) return;
+    if (!m_hwnd || items.empty()) {
+        if (onSelect) onSelect(-1);
+        return;
+    }
+    if (m_onSelect) {
+        auto prevCb = std::move(m_onSelect);
+        m_onSelect = nullptr;
+        prevCb(-1);
+    }
     m_dpi = GetDpiForWindow(m_owner);
     if (m_dpi == 0) m_dpi = 96;
     RebuildResources();
@@ -141,11 +183,18 @@ void ContextMenuPopup::Show(POINT screenPt, const std::vector<ContextMenuItem>& 
 }
 
 void ContextMenuPopup::Hide() {
-    if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
-    m_isHiding = true;
-    AnimateWindow(m_hwnd, 65, AW_HIDE | AW_BLEND);
-    if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
-    m_isHiding = false;
+    if (!m_hwnd) return;
+    if (IsWindowVisible(m_hwnd) && !m_isHiding) {
+        m_isHiding = true;
+        AnimateWindow(m_hwnd, 65, AW_HIDE | AW_BLEND);
+        if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
+        m_isHiding = false;
+    }
+    if (m_onSelect) {
+        auto cb = std::move(m_onSelect);
+        m_onSelect = nullptr;
+        cb(-1);
+    }
 }
 
 bool ContextMenuPopup::IsVisible() const {
@@ -178,8 +227,10 @@ void ContextMenuPopup::Paint(HDC screenDc) {
         }
 
         RECT tRc{ r.left + Scale(10), r.top, r.right - Scale(10), r.bottom };
-        SetTextColor(hdc, item.enabled ? kTextPrimary : kTextMuted);
-        DrawTextW(hdc, item.label.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, (item.bold && m_boldFont) ? m_boldFont : m_font);
+        COLORREF fg = item.enabled ? (item.accent ? kTextAccent : kTextPrimary) : kTextMuted;
+        SetTextColor(hdc, fg);
+        DrawTextW(hdc, item.label.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 
         if (item.separatorAfter && i + 1 < m_items.size()) {
             int divY = r.bottom + Scale(4);
@@ -262,7 +313,8 @@ LRESULT ContextMenuPopup::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 const RECT& r = m_itemRects[i];
                 if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom && m_items[i].enabled) {
                     int id = m_items[i].id;
-                    auto cb = m_onSelect;
+                    auto cb = std::move(m_onSelect);
+                    m_onSelect = nullptr;
                     Hide();
                     if (cb) cb(id);
                     return 0;

@@ -161,3 +161,22 @@ std::wstring CreateNewUserScript(bool isCss, const std::wstring& hostHint);
 bool SaveUserScriptContent(const std::wstring& id, const std::wstring& newCode);
 bool ImportUserScriptFile(const std::wstring& srcPath);
 bool DeleteUserScript(const std::wstring& id);
+
+// Persistent per-site element modifications & deletions (%LOCALAPPDATA%\NanamiBrowser\element_mods.tsv)
+struct ElementModEntry {
+    std::wstring id;
+    std::wstring host;     // normalized host (lowercase, leading "www." stripped)
+    std::wstring selector; // CSS selector
+    std::wstring action;   // "delete" or "modify"
+    std::wstring mode;     // "", "text", or "html"
+    std::wstring content;  // replacement textContent or innerHTML
+    std::wstring css;      // custom inline CSS declarations
+    std::wstring label;    // human-friendly short preview label
+};
+
+std::wstring NormalizeElementModHost(const std::wstring& urlOrHost);
+std::vector<ElementModEntry> LoadElementMods();
+std::vector<ElementModEntry> LoadElementModsForHost(const std::wstring& urlOrHost);
+bool UpsertElementMod(const ElementModEntry& entry);
+bool DeleteElementMod(const std::wstring& id);
+bool ClearElementModsForHost(const std::wstring& urlOrHost);

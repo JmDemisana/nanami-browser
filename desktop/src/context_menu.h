@@ -12,6 +12,8 @@ struct ContextMenuItem {
     std::wstring label;
     bool enabled = true;
     bool separatorAfter = false;
+    bool bold = false;
+    bool accent = false;
 };
 
 // Minimal dark One UI custom right-click context menu for WebView2.
@@ -49,6 +51,7 @@ private:
     SelectCallback m_onSelect;
 
     HFONT m_font = nullptr;
+    HFONT m_boldFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
     HPEN m_borderPen = nullptr;

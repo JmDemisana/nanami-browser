@@ -2001,3 +2001,195 @@ bool DeleteUserScript(const std::wstring& id) {
     WritePrivateProfileStringW(L"Enabled", id.c_str(), nullptr, ScriptsStateIniPath().c_str());
     return DeleteFileW(path.c_str()) != FALSE;
 }
+
+namespace {
+
+std::wstring ElementModsFilePath() {
+    return EnsureSubdir(L"") + L"\\element_mods.tsv";
+}
+
+std::wstring EscapeElModTsv(const std::wstring& in) {
+    std::wstring out;
+    out.reserve(in.size() + 8);
+    for (wchar_t ch : in) {
+        switch (ch) {
+            case L'\\': out += L"\\\\"; break;
+            case L'\t': out += L"\\t"; break;
+            case L'\r': out += L"\\r"; break;
+            case L'\n': out += L"\\n"; break;
+            default: out.push_back(ch); break;
+        }
+    }
+    return out;
+}
+
+std::wstring UnescapeElModTsv(const std::wstring& in) {
+    std::wstring out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == L'\\' && i + 1 < in.size()) {
+            wchar_t nxt = in[i + 1];
+            if (nxt == L'\\') { out.push_back(L'\\'); ++i; continue; }
+            if (nxt == L't') { out.push_back(L'\t'); ++i; continue; }
+            if (nxt == L'r') { out.push_back(L'\r'); ++i; continue; }
+            if (nxt == L'n') { out.push_back(L'\n'); ++i; continue; }
+        }
+        out.push_back(in[i]);
+    }
+    return out;
+}
+
+bool SaveAllElementMods(const std::vector<ElementModEntry>& entries) {
+    std::string body;
+    for (const auto& e : entries) {
+        if (e.id.empty() || e.host.empty() || e.selector.empty()) continue;
+        std::wstring line =
+            EscapeElModTsv(e.id) + L"\t" +
+            EscapeElModTsv(e.host) + L"\t" +
+            EscapeElModTsv(e.selector) + L"\t" +
+            EscapeElModTsv(e.action) + L"\t" +
+            EscapeElModTsv(e.mode) + L"\t" +
+            EscapeElModTsv(e.content) + L"\t" +
+            EscapeElModTsv(e.css) + L"\t" +
+            EscapeElModTsv(e.label) + L"\n";
+        body += WideToUtf8(line);
+    }
+    std::ofstream ofs(ElementModsFilePath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    ofs.write(body.data(), static_cast<std::streamsize>(body.size()));
+    return ofs.good();
+}
+
+std::wstring GenerateElementModId() {
+    static unsigned long s_counter = 0;
+    ULONGLONG ticks = GetTickCount64();
+    ++s_counter;
+    return L"m" + std::to_wstring(ticks) + L"_" + std::to_wstring(s_counter);
+}
+
+} // namespace
+
+std::wstring NormalizeElementModHost(const std::wstring& urlOrHost) {
+    std::wstring s = TrimW(urlOrHost);
+    if (s.empty()) return {};
+    if (s.find(L"://") != std::wstring::npos) {
+        s = ExtractHostFromUrl(s);
+    } else {
+        size_t end = s.find_first_of(L"/:?#");
+        if (end != std::wstring::npos) s = s.substr(0, end);
+        s = ToLowerW(s);
+    }
+    if (s.rfind(L"www.", 0) == 0 && s.find(L'.', 4) != std::wstring::npos) {
+        s = s.substr(4);
+    }
+    return s;
+}
+
+std::vector<ElementModEntry> LoadElementMods() {
+    std::vector<ElementModEntry> out;
+    std::ifstream ifs(ElementModsFilePath(), std::ios::binary);
+    if (!ifs) return out;
+    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (raw.empty()) return out;
+
+    std::wstring wide = Utf8ToWide(raw);
+    std::wistringstream iss(wide);
+    std::wstring line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        if (line.empty()) continue;
+
+        std::vector<std::wstring> cols;
+        size_t start = 0;
+        while (true) {
+            size_t tab = line.find(L'\t', start);
+            if (tab == std::wstring::npos) {
+                cols.push_back(UnescapeElModTsv(line.substr(start)));
+                break;
+            }
+            cols.push_back(UnescapeElModTsv(line.substr(start, tab - start)));
+            start = tab + 1;
+        }
+        if (cols.size() < 4) continue;
+
+        ElementModEntry e;
+        e.id = cols[0];
+        e.host = NormalizeElementModHost(cols[1]);
+        e.selector = cols[2];
+        e.action = (cols[3] == L"delete") ? L"delete" : L"modify";
+        e.mode = (cols.size() > 4) ? cols[4] : L"";
+        e.content = (cols.size() > 5) ? cols[5] : L"";
+        e.css = (cols.size() > 6) ? cols[6] : L"";
+        e.label = (cols.size() > 7) ? cols[7] : L"";
+        if (!e.id.empty() && !e.host.empty() && !e.selector.empty()) {
+            out.push_back(std::move(e));
+        }
+    }
+    return out;
+}
+
+std::vector<ElementModEntry> LoadElementModsForHost(const std::wstring& urlOrHost) {
+    std::wstring target = NormalizeElementModHost(urlOrHost);
+    std::vector<ElementModEntry> out;
+    if (target.empty()) return out;
+    for (auto& e : LoadElementMods()) {
+        if (e.host == target) out.push_back(std::move(e));
+    }
+    return out;
+}
+
+bool UpsertElementMod(const ElementModEntry& entry) {
+    ElementModEntry clean = entry;
+    clean.host = NormalizeElementModHost(clean.host);
+    clean.selector = TrimW(clean.selector);
+    if (clean.host.empty() || clean.selector.empty()) return false;
+    clean.action = (clean.action == L"delete") ? L"delete" : L"modify";
+    if (clean.action == L"delete") {
+        clean.mode.clear();
+        clean.content.clear();
+        clean.css.clear();
+    } else if (clean.mode != L"text" && clean.mode != L"html") {
+        clean.mode.clear();
+        clean.content.clear();
+    }
+    if (clean.label.size() > 80) clean.label = clean.label.substr(0, 80);
+
+    auto all = LoadElementMods();
+    bool updated = false;
+    for (auto& e : all) {
+        if ((!clean.id.empty() && e.id == clean.id) || (e.host == clean.host && e.selector == clean.selector)) {
+            if (clean.id.empty()) clean.id = e.id;
+            e = clean;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        if (clean.id.empty()) clean.id = GenerateElementModId();
+        all.push_back(std::move(clean));
+    }
+    return SaveAllElementMods(all);
+}
+
+bool DeleteElementMod(const std::wstring& id) {
+    if (id.empty()) return false;
+    auto all = LoadElementMods();
+    size_t before = all.size();
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const ElementModEntry& e) {
+        return e.id == id;
+    }), all.end());
+    if (all.size() == before) return false;
+    return SaveAllElementMods(all);
+}
+
+bool ClearElementModsForHost(const std::wstring& urlOrHost) {
+    std::wstring target = NormalizeElementModHost(urlOrHost);
+    if (target.empty()) return false;
+    auto all = LoadElementMods();
+    size_t before = all.size();
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const ElementModEntry& e) {
+        return e.host == target;
+    }), all.end());
+    if (all.size() == before) return false;
+    return SaveAllElementMods(all);
+}

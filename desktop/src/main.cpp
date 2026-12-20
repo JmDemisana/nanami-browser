@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -27,6 +28,7 @@
 #include "default_browser.h"
 #include "download_manager.h"
 #include "downloads_panel.h"
+#include "element_mods.h"
 #include "error_page.h"
 #include "history_panel.h"
 #include "nav_history_popup.h"
@@ -36,6 +38,7 @@
 #include "scripts_panel.h"
 #include "settings_panel.h"
 #include "shield_panel.h"
+#include "spell_checker.h"
 #include "spotlight.h"
 #include "start_page.h"
 #include "translate_panel.h"
@@ -667,6 +670,7 @@ public:
         );
         m_scripts->Create(m_hInstance, m_hwnd);
         m_cachedScripts = LoadUserScripts();
+        m_cachedElementMods = LoadElementMods();
 
         m_downloadManager = std::make_unique<DownloadManager>([this]() {
             if (IsWindow(m_hwnd)) {
@@ -1701,8 +1705,130 @@ private:
         }
     }
 
+    int CountElementModsForCurrentPage() const {
+        if (m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return 0;
+        std::wstring host = NormalizeElementModHost(m_currentUrl);
+        if (host.empty()) return 0;
+        int n = 0;
+        for (const auto& e : m_cachedElementMods) {
+            if (e.host == host) ++n;
+        }
+        return n;
+    }
+
+    void PushElementModsForCurrentPage() {
+        if (!m_webview || m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return;
+        std::wstring host = NormalizeElementModHost(m_currentUrl);
+        if (host.empty()) return;
+
+        std::wstring arr = L"[";
+        bool first = true;
+        for (const auto& e : m_cachedElementMods) {
+            if (e.host != host) continue;
+            if (!first) arr += L",";
+            first = false;
+            arr += L"{id:'" + EscapeJsString(e.id) +
+                   L"',host:'" + EscapeJsString(e.host) +
+                   L"',selector:'" + EscapeJsString(e.selector) +
+                   L"',action:'" + EscapeJsString(e.action) +
+                   L"',mode:'" + EscapeJsString(e.mode) +
+                   L"',content:'" + EscapeJsString(e.content) +
+                   L"',css:'" + EscapeJsString(e.css) +
+                   L"',label:'" + EscapeJsString(e.label) + L"'}";
+        }
+        arr += L"]";
+
+        std::wstring js = L"window.__nanamiElementMods && window.__nanamiElementMods.setRules('" +
+            EscapeJsString(host) + L"', " + arr + L");";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void OpenElementModifierAt(POINT loc) {
+        if (!m_webview || m_isStartPage || m_isShowingErrorPage) return;
+        PushElementModsForCurrentPage();
+        std::wstring js = L"(() => { const dpr = window.devicePixelRatio || 1; "
+            L"window.__nanamiElementMods && window.__nanamiElementMods.openAtPoint(" +
+            std::to_wstring(loc.x) + L" / dpr, " + std::to_wstring(loc.y) + L" / dpr); })();";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void OpenElementModifierRestoreList() {
+        if (!m_webview || m_isStartPage || m_isShowingErrorPage) return;
+        PushElementModsForCurrentPage();
+        m_webview->ExecuteScript(
+            L"window.__nanamiElementMods && window.__nanamiElementMods.openRestoreList();",
+            nullptr
+        );
+    }
+
+    void HandleElementModSave(const std::wstring& payload) {
+        if (m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return;
+        std::vector<std::wstring> parts;
+        size_t start = 0;
+        while (true) {
+            size_t sep = payload.find(L'\x1F', start);
+            if (sep == std::wstring::npos) {
+                parts.push_back(payload.substr(start));
+                break;
+            }
+            parts.push_back(payload.substr(start, sep - start));
+            start = sep + 1;
+        }
+        if (parts.size() < 4) return;
+        std::wstring curHost = NormalizeElementModHost(m_currentUrl);
+        std::wstring msgHost = NormalizeElementModHost(parts[1]);
+        if (curHost.empty() || msgHost != curHost) return;
+
+        ElementModEntry entry;
+        entry.id = parts[0].substr(0, 64);
+        entry.host = curHost;
+        entry.selector = parts[2].substr(0, 1024);
+        entry.action = (parts[3] == L"delete") ? L"delete" : L"modify";
+        entry.mode = (parts.size() > 4) ? parts[4] : L"";
+        if (entry.mode != L"text" && entry.mode != L"html") entry.mode.clear();
+        entry.content = (parts.size() > 5) ? parts[5].substr(0, 32768) : L"";
+        entry.css = (parts.size() > 6) ? parts[6].substr(0, 8192) : L"";
+        entry.label = (parts.size() > 7) ? parts[7].substr(0, 120) : L"";
+
+        if (UpsertElementMod(entry)) {
+            m_cachedElementMods = LoadElementMods();
+            PushElementModsForCurrentPage();
+        }
+    }
+
+    void HandleElementModDelete(const std::wstring& id) {
+        if (id.empty()) return;
+        if (DeleteElementMod(id)) {
+            m_cachedElementMods = LoadElementMods();
+            PushElementModsForCurrentPage();
+        }
+    }
+
+    void HandleElementModClear(const std::wstring& host) {
+        std::wstring curHost = NormalizeElementModHost(m_currentUrl);
+        std::wstring msgHost = NormalizeElementModHost(host);
+        if (curHost.empty() || msgHost != curHost) return;
+        if (ClearElementModsForHost(curHost)) {
+            m_cachedElementMods = LoadElementMods();
+            PushElementModsForCurrentPage();
+        }
+    }
+
     void InitWebView2() {
         std::wstring userData = GetProfileDataFolder();
+        // Suppress Edge's built-in proofing / Microsoft Editor mini popup card; proofing lives in our dark menu.
+        const wchar_t* kDisableEdgeProofing =
+            L"msUseSpellCheckCorrectionsCard,msEdgeEditor,msEdgeWritingAssistance,"
+            L"msEdgeCompose,msEdgeProofing,msSpellingAndGrammarCard,"
+            L"msEdgeSpellingCorrectionsCard,msEdgeGrammarCheck";
+        wchar_t existingArgs[4096]{};
+        DWORD existingLen = GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", existingArgs, 4096);
+        std::wstring argsStr = (existingLen > 0 && existingLen < 4096) ? std::wstring(existingArgs) : L"";
+        if (argsStr.find(L"msUseSpellCheckCorrectionsCard") == std::wstring::npos) {
+            if (!argsStr.empty()) argsStr += L" ";
+            argsStr += std::wstring(L"--disable-features=") + kDisableEdgeProofing;
+            SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", argsStr.c_str());
+        }
         auto* envHandler = MakeCallback<
             ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
             HRESULT,
@@ -1866,6 +1992,7 @@ private:
                 InjectCosmeticCss();
                 InjectUserScripts(true);
                 PushAutofillAccountsForCurrentPage();
+                PushElementModsForCurrentPage();
                 return S_OK;
             });
             m_webview2->add_DOMContentLoaded(domLoaded, &token);
@@ -1903,6 +2030,10 @@ private:
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(pipInitScript, nullptr);
         RegisterAutofillInitScript();
+        {
+            std::wstring elModScript = nanami::BuildElementModsScript();
+            m_webview->AddScriptToExecuteOnDocumentCreated(elModScript.c_str(), nullptr);
+        }
         m_webview->AddScriptToExecuteOnDocumentCreated(kNanamiYouTubeAdblockScript, nullptr);
 
         // 2a-bis-0. Defend against anti-adblock DGA popunders (e.g. capture-phase mousedown + hidden iframe.contentWindow.open)
@@ -2158,14 +2289,44 @@ html:not(.nanami-has-kg) #rhs {
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(responsiveGoogleScript, nullptr);
 
-        // 2b. Minimal dark custom right-click context menu
+        // 2b. Minimal dark custom right-click context menu (with native dark proofing + persistent Modify Elements)
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview11))) && m_webview11) {
             auto* ctxMenu = MakeCallback<
                 ICoreWebView2ContextMenuRequestedEventHandler,
                 ICoreWebView2*,
                 ICoreWebView2ContextMenuRequestedEventArgs*
             >([this](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                if (!args) return S_OK;
                 args->put_Handled(TRUE);
+
+                struct ContextMenuDeferralGuard {
+                    ICoreWebView2ContextMenuRequestedEventArgs* args = nullptr;
+                    ICoreWebView2Deferral* deferral = nullptr;
+                    bool completed = false;
+                    ~ContextMenuDeferralGuard() {
+                        Complete();
+                        if (deferral) { deferral->Release(); deferral = nullptr; }
+                        if (args) { args->Release(); args = nullptr; }
+                    }
+                    void SelectAndComplete(INT32 cmdId) {
+                        if (args && cmdId >= 0) args->put_SelectedCommandId(cmdId);
+                        Complete();
+                    }
+                    void Complete() {
+                        if (!completed && deferral) {
+                            completed = true;
+                            deferral->Complete();
+                        }
+                    }
+                };
+
+                auto guard = std::make_shared<ContextMenuDeferralGuard>();
+                args->AddRef();
+                guard->args = args;
+                ICoreWebView2Deferral* defRaw = nullptr;
+                if (SUCCEEDED(args->GetDeferral(&defRaw)) && defRaw) {
+                    guard->deferral = defRaw;
+                }
 
                 POINT loc{};
                 args->get_Location(&loc);
@@ -2207,6 +2368,143 @@ html:not(.nanami-has-kg) #rhs {
                 }
 
                 std::vector<ContextMenuItem> items;
+                std::map<int, INT32> wvCmdMap;
+                std::vector<std::wstring> winSuggestions;
+
+                if (isEdit) {
+                    auto toLower = [](std::wstring s) {
+                        for (auto& ch : s) ch = static_cast<wchar_t>(towlower(ch));
+                        return s;
+                    };
+                    auto stripAmp = [](std::wstring s) {
+                        std::wstring out;
+                        out.reserve(s.size());
+                        for (wchar_t ch : s) {
+                            if (ch != L'&') out.push_back(ch);
+                        }
+                        return out;
+                    };
+                    auto isBlockedProofItem = [&](const std::wstring& nLow, const std::wstring& lLow) {
+                        static const wchar_t* kSkip[] = {
+                            L"cut", L"copy", L"paste", L"undo", L"redo", L"selectall", L"select all",
+                            L"delete", L"emoji", L"inspect", L"devtools", L"print", L"save", L"reload",
+                            L"back", L"forward", L"search", L"translate", L"readaloud", L"read aloud",
+                            L"settings", L"options", L"language", L"writing", L"editor", L"copilot",
+                            L"assistance", L"synonym", L"grammar", L"enhance", L"microsoft", L"preferences",
+                            L"configure", L"more"
+                        };
+                        for (const wchar_t* tok : kSkip) {
+                            if (nLow.find(tok) != std::wstring::npos || lLow.find(tok) != std::wstring::npos) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                    auto isAddOrIgnore = [&](const std::wstring& nLow, const std::wstring& lLow) {
+                        return nLow.find(L"addto") != std::wstring::npos ||
+                               nLow.find(L"dictionary") != std::wstring::npos ||
+                               nLow.find(L"ignore") != std::wstring::npos ||
+                               lLow.find(L"add to dictionary") != std::wstring::npos ||
+                               lLow.find(L"ignore") != std::wstring::npos;
+                    };
+                    auto isSpellSubmenu = [&](const std::wstring& nLow, const std::wstring& lLow) {
+                        return nLow == L"spellcheck" || nLow.find(L"spelling") != std::wstring::npos ||
+                               nLow.find(L"proofing") != std::wstring::npos ||
+                               nLow.find(L"misspelledword") != std::wstring::npos ||
+                               lLow.find(L"spelling") != std::wstring::npos ||
+                               lLow.find(L"proofing") != std::wstring::npos;
+                    };
+
+                    int nextWvId = 1000;
+                    int sugCount = 0;
+                    bool addedDict = false;
+                    bool addedIgnore = false;
+
+                    auto collectFromCollection = [&](ICoreWebView2ContextMenuItemCollection* col, bool insideSpellMenu, auto&& self) -> void {
+                        if (!col) return;
+                        UINT32 cnt = 0;
+                        if (FAILED(col->get_Count(&cnt))) return;
+                        bool seenStandardEdit = false;
+                        for (UINT32 i = 0; i < cnt; ++i) {
+                            ICoreWebView2ContextMenuItem* mi = nullptr;
+                            if (FAILED(col->GetValueAtIndex(i, &mi)) || !mi) continue;
+
+                            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND kind{};
+                            mi->get_Kind(&kind);
+
+                            LPWSTR pName = nullptr, pLabel = nullptr;
+                            std::wstring name, label;
+                            if (SUCCEEDED(mi->get_Name(&pName)) && pName) { name = pName; CoTaskMemFree(pName); }
+                            if (SUCCEEDED(mi->get_Label(&pLabel)) && pLabel) { label = stripAmp(pLabel); CoTaskMemFree(pLabel); }
+                            std::wstring nLow = toLower(name);
+                            std::wstring lLow = toLower(label);
+
+                            if (!insideSpellMenu && (nLow == L"cut" || nLow == L"copy" || nLow == L"paste" || nLow == L"undo")) {
+                                seenStandardEdit = true;
+                            }
+
+                            if (kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU) {
+                                if (!insideSpellMenu && isSpellSubmenu(nLow, lLow)) {
+                                    ICoreWebView2ContextMenuItemCollection* children = nullptr;
+                                    if (SUCCEEDED(mi->get_Children(&children)) && children) {
+                                        self(children, true, self);
+                                        children->Release();
+                                    }
+                                }
+                                mi->Release();
+                                continue;
+                            }
+
+                            if (kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND && !label.empty()) {
+                                INT32 cmdId = -1;
+                                BOOL enabled = TRUE;
+                                mi->get_CommandId(&cmdId);
+                                mi->get_IsEnabled(&enabled);
+
+                                if (enabled && cmdId >= 0 && isAddOrIgnore(nLow, lLow)) {
+                                    bool isIgnore = (nLow.find(L"ignore") != std::wstring::npos || lLow.find(L"ignore") != std::wstring::npos);
+                                    if ((isIgnore && !addedIgnore) || (!isIgnore && !addedDict)) {
+                                        if (isIgnore) addedIgnore = true;
+                                        else addedDict = true;
+                                        int id = nextWvId++;
+                                        wvCmdMap[id] = cmdId;
+                                        items.push_back({ id, isIgnore ? L"Ignore word" : L"Add to dictionary", true, false, false, false });
+                                    }
+                                } else if (enabled && cmdId >= 0 && !seenStandardEdit && sugCount < 6 &&
+                                           !isBlockedProofItem(nLow, lLow) &&
+                                           (insideSpellMenu || nLow.find(L"spell") != std::wstring::npos || nLow.find(L"suggestion") != std::wstring::npos)) {
+                                    int id = nextWvId++;
+                                    wvCmdMap[id] = cmdId;
+                                    items.push_back({ id, label, true, false, true, true });
+                                    ++sugCount;
+                                }
+                            }
+                            mi->Release();
+                        }
+                    };
+
+                    ICoreWebView2ContextMenuItemCollection* menuItems = nullptr;
+                    if (SUCCEEDED(args->get_MenuItems(&menuItems)) && menuItems) {
+                        collectFromCollection(menuItems, false, collectFromCollection);
+                        menuItems->Release();
+                    }
+
+                    // Fallback to native Windows ISpellChecker when WebView2 didn't attach suggestions
+                    if (items.empty() && hasSel && NativeSpellChecker::IsSingleSpellableWord(selText)) {
+                        if (m_spellChecker.GetSuggestionsIfMisspelled(selText, winSuggestions, 5)) {
+                            for (size_t i = 0; i < winSuggestions.size(); ++i) {
+                                items.push_back({ 2000 + static_cast<int>(i), winSuggestions[i], true, false, true, true });
+                            }
+                            items.push_back({ 2100, L"Add to dictionary", true, false, false, false });
+                            items.push_back({ 2101, L"Ignore word", true, false, false, false });
+                        }
+                    }
+
+                    if (!items.empty()) {
+                        items.back().separatorAfter = true;
+                    }
+                }
+
                 if (isEdit) {
                     items.push_back({ 1, L"Cut", hasSel, false });
                 }
@@ -2229,62 +2527,106 @@ html:not(.nanami-has-kg) #rhs {
                     items.push_back({ 6, L"Copy URL", !m_isStartPage && !m_currentUrl.empty(), true });
                 }
 
-                items.push_back({ 7, L"Delete element", !m_isStartPage, false });
-                items.push_back({ 8, L"Inspect element", true, false });
+                bool canModify = !m_isStartPage && !m_isShowingErrorPage;
+                int modCount = CountElementModsForCurrentPage();
+                std::wstring modifyLabel = modCount > 0
+                    ? (L"Modify elements (" + std::to_wstring(modCount) + L")")
+                    : L"Modify elements";
+                items.push_back({ 7, modifyLabel, canModify, modCount == 0 });
+                if (modCount > 0) {
+                    items.push_back({ 10, L"Restore modified elements", canModify, true });
+                }
+                items.push_back({ 8, L"Open DevTools", true, false });
 
                 if (m_contextMenu) {
-                    m_contextMenu->Show(screenPt, items, [this, loc, hasLink, linkUri, selText](int id) {
-                        if (!m_webview) return;
-                        switch (id) {
-                            case 1: // Cut
-                                if (!selText.empty()) CopyTextToClipboard(selText);
-                                m_webview->ExecuteScript(L"document.execCommand('cut');", nullptr);
-                                break;
-                            case 2: // Copy
-                                if (!selText.empty()) CopyTextToClipboard(selText);
-                                break;
-                            case 3: // Paste
-                            case 4: { // Paste as plain text
-                                std::wstring clip = ReadClipboardText();
-                                if (!clip.empty()) {
-                                    std::wstring js = L"document.execCommand('insertText', false, '" + EscapeJsString(clip) + L"');";
+                    m_contextMenu->Show(
+                        screenPt,
+                        items,
+                        [this, loc, hasLink, linkUri, selText, guard, wvCmdMap = std::move(wvCmdMap), winSuggestions = std::move(winSuggestions)](int id) mutable {
+                            if (id >= 1000 && id < 2000) {
+                                auto it = wvCmdMap.find(id);
+                                if (it != wvCmdMap.end()) {
+                                    guard->SelectAndComplete(it->second);
+                                }
+                                guard.reset();
+                                FocusWebView();
+                                return;
+                            }
+                            guard.reset();
+                            if (id == -1 || !m_webview) return;
+
+                            if (id >= 2000 && id < 2100) {
+                                size_t idx = static_cast<size_t>(id - 2000);
+                                if (idx < winSuggestions.size()) {
+                                    std::wstring js = L"document.execCommand('insertText', false, '" + EscapeJsString(winSuggestions[idx]) + L"');";
                                     m_webview->ExecuteScript(js.c_str(), nullptr);
                                 }
-                                break;
+                                FocusWebView();
+                                return;
                             }
-                            case 5: // Open link in new window
-                                if (!linkUri.empty()) SpawnNewBrowserWindow(linkUri);
-                                break;
-                            case 6: // Copy URL
-                                CopyTextToClipboard((hasLink && !linkUri.empty()) ? linkUri : m_currentUrl);
-                                break;
-                            case 7: { // Delete element under cursor
-                                std::wstring js = L"(() => { const dpr = window.devicePixelRatio || 1; const el = document.elementFromPoint(" +
-                                    std::to_wstring(loc.x) + L" / dpr, " + std::to_wstring(loc.y) +
-                                    L" / dpr); if (el && el !== document.body && el !== document.documentElement) el.remove(); })();";
-                                m_webview->ExecuteScript(js.c_str(), nullptr);
-                                break;
+                            if (id == 2100) {
+                                m_spellChecker.AddToDictionary(selText);
+                                FocusWebView();
+                                return;
                             }
-                            case 8: // Inspect element
-                                m_webview->OpenDevToolsWindow();
-                                break;
-                            case 9: { // Picture in Picture
-                                std::wstring js = L"(() => {"
-                                    L"const dpr = window.devicePixelRatio || 1;"
-                                    L"const hit = document.elementFromPoint(" + std::to_wstring(loc.x) + L" / dpr, " + std::to_wstring(loc.y) + L" / dpr);"
-                                    L"const vid = (hit && hit.tagName === 'VIDEO') ? hit : (hit && hit.closest ? (hit.closest('#movie_player, .html5-video-player, ytd-player')?.querySelector('video') || document.querySelector('video')) : document.querySelector('video'));"
-                                    L"if (!vid) return;"
-                                    L"if (document.pictureInPictureElement === vid) document.exitPictureInPicture().catch(() => {});"
-                                    L"else { vid.disablePictureInPicture = false; vid.requestPictureInPicture().catch(() => {}); }"
-                                    L"})();";
-                                m_webview->ExecuteScript(js.c_str(), nullptr);
-                                break;
+                            if (id == 2101) {
+                                m_spellChecker.IgnoreWord(selText);
+                                FocusWebView();
+                                return;
                             }
-                            default:
-                                break;
+
+                            switch (id) {
+                                case 1: // Cut
+                                    if (!selText.empty()) CopyTextToClipboard(selText);
+                                    m_webview->ExecuteScript(L"document.execCommand('cut');", nullptr);
+                                    break;
+                                case 2: // Copy
+                                    if (!selText.empty()) CopyTextToClipboard(selText);
+                                    break;
+                                case 3: // Paste
+                                case 4: { // Paste as plain text
+                                    std::wstring clip = ReadClipboardText();
+                                    if (!clip.empty()) {
+                                        std::wstring js = L"document.execCommand('insertText', false, '" + EscapeJsString(clip) + L"');";
+                                        m_webview->ExecuteScript(js.c_str(), nullptr);
+                                    }
+                                    break;
+                                }
+                                case 5: // Open link in new window
+                                    if (!linkUri.empty()) SpawnNewBrowserWindow(linkUri);
+                                    break;
+                                case 6: // Copy URL
+                                    CopyTextToClipboard((hasLink && !linkUri.empty()) ? linkUri : m_currentUrl);
+                                    break;
+                                case 7: // Modify elements (persistent per-site editor & deleter)
+                                    OpenElementModifierAt(loc);
+                                    break;
+                                case 10: // Restore modified elements
+                                    OpenElementModifierRestoreList();
+                                    break;
+                                case 8: // Open DevTools
+                                    m_webview->OpenDevToolsWindow();
+                                    break;
+                                case 9: { // Picture in Picture
+                                    std::wstring js = L"(() => {"
+                                        L"const dpr = window.devicePixelRatio || 1;"
+                                        L"const hit = document.elementFromPoint(" + std::to_wstring(loc.x) + L" / dpr, " + std::to_wstring(loc.y) + L" / dpr);"
+                                        L"const vid = (hit && hit.tagName === 'VIDEO') ? hit : (hit && hit.closest ? (hit.closest('#movie_player, .html5-video-player, ytd-player')?.querySelector('video') || document.querySelector('video')) : document.querySelector('video'));"
+                                        L"if (!vid) return;"
+                                        L"if (document.pictureInPictureElement === vid) document.exitPictureInPicture().catch(() => {});"
+                                        L"else { vid.disablePictureInPicture = false; vid.requestPictureInPicture().catch(() => {}); }"
+                                        L"})();";
+                                    m_webview->ExecuteScript(js.c_str(), nullptr);
+                                    break;
+                                }
+                                default:
+                                    break;
+                            }
+                            FocusWebView();
                         }
-                        FocusWebView();
-                    });
+                    );
+                } else {
+                    guard.reset();
                 }
                 return S_OK;
             });
@@ -2579,6 +2921,7 @@ html:not(.nanami-has-kg) #rhs {
             InjectCosmeticCss();
             InjectUserScripts(true);
             PushAutofillAccountsForCurrentPage();
+            PushElementModsForCurrentPage();
             if (!m_isStartPage && !m_isShowingErrorPage && !m_currentUrl.empty()) {
                 RecordHistoryVisit(m_currentTitle, m_currentUrl);
                 m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
@@ -2604,6 +2947,7 @@ html:not(.nanami-has-kg) #rhs {
                 m_downloads->SetPageContext(m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
             }
             PushAutofillAccountsForCurrentPage();
+            PushElementModsForCurrentPage();
             InvalidateRailOnly();
             return S_OK;
         });
@@ -2731,6 +3075,12 @@ html:not(.nanami-has-kg) #rhs {
                     }
                 } else if (msg.rfind(L"AF_SAVE:", 0) == 0) {
                     HandleCapturedLoginPrompt(msg.substr(8));
+                } else if (msg.rfind(L"ELMOD_SAVE:", 0) == 0) {
+                    HandleElementModSave(msg.substr(11));
+                } else if (msg.rfind(L"ELMOD_DELETE:", 0) == 0) {
+                    HandleElementModDelete(msg.substr(13));
+                } else if (msg.rfind(L"ELMOD_CLEAR:", 0) == 0) {
+                    HandleElementModClear(msg.substr(12));
                 } else if (msg.rfind(L"TR:", 0) == 0) {
                     size_t sep = msg.find(L':', 3);
                     if (sep != std::wstring::npos) {
@@ -4195,6 +4545,8 @@ html:not(.nanami-has-kg) #rhs {
     bool m_youtubeAdblockEnabled = true;
     bool m_sidebarOnRight = false;
     bool m_useOsAutofill = false;
+    std::vector<ElementModEntry> m_cachedElementMods;
+    NativeSpellChecker m_spellChecker;
     std::wstring m_autofillInitScriptId;
     uint64_t m_autofillScriptGen = 0;
     std::wstring m_translateTargetLang = L"en";
