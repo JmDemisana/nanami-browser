@@ -367,58 +367,23 @@ void SettingsPanel::ComputeLayout() {
         { pad, g0Top + rowH * 2, w - pad, g0Top + rowH * 3 }
     });
 
-    // Group 1: General (Search engine + Sidebar position + Default Browser + Antigravity + Updates + Rotator + New Window)
+    // Group 1: General (Search engine + Sidebar position + Always in focus + Default Browser + Antigravity + Updates + Rotator + New Window)
     int g1Top = m_group0Rect.bottom + Scale(24);
-    m_group1Rect = { pad, g1Top, w - pad, g1Top + rowH * 7 };
-    m_rows.push_back({
-        SettingsItemId::OpenSearchEngines,
-        L"Search engine",
-        m_activeEngineName,
-        true, 1, true, false,
-        { pad, g1Top, w - pad, g1Top + rowH }
-    });
-    m_rows.push_back({
-        SettingsItemId::ToggleSidebarSide,
-        L"Sidebar position",
-        m_sidebarOnRight ? L"Right side" : L"Left side",
-        true, 1, false, false,
-        { pad, g1Top + rowH, w - pad, g1Top + rowH * 2 }
-    });
-    m_rows.push_back({
-        SettingsItemId::SetDefaultBrowser,
-        L"Default browser",
-        L"Set Nanami as your Windows default",
-        false, 1, false, false,
-        { pad, g1Top + rowH * 2, w - pad, g1Top + rowH * 3 }
-    });
-    m_rows.push_back({
-        SettingsItemId::ToggleAgentBridge,
-        L"Allow Antigravity control",
-        m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off",
-        m_agentBridgeEnabled, 1, false, false,
-        { pad, g1Top + rowH * 3, w - pad, g1Top + rowH * 4 }
-    });
-    m_rows.push_back({
-        SettingsItemId::CheckUpdates,
-        L"Check for updates",
-        L"Install latest stable release",
-        false, 1, false, false,
-        { pad, g1Top + rowH * 4, w - pad, g1Top + rowH * 5 }
-    });
-    m_rows.push_back({
-        SettingsItemId::InstallRotator,
-        L"Install latest rotator",
-        L"Install latest testing build",
-        true, 1, false, false,
-        { pad, g1Top + rowH * 5, w - pad, g1Top + rowH * 6 }
-    });
-    m_rows.push_back({
-        SettingsItemId::NewWindow,
-        L"New window",
-        L"Open a separate browser window (Ctrl+N)",
-        false, 1, false, true,
-        { pad, g1Top + rowH * 6, w - pad, g1Top + rowH * 7 }
-    });
+    int focusRowH = Scale(64);
+    int curY = g1Top;
+    auto pushG1 = [&](SettingsItemId id, std::wstring title, std::wstring sub, bool accent, bool isFirst, bool isLast, int hRow) {
+        m_rows.push_back({ id, std::move(title), std::move(sub), accent, 1, isFirst, isLast, { pad, curY, w - pad, curY + hRow } });
+        curY += hRow;
+    };
+    pushG1(SettingsItemId::OpenSearchEngines, L"Search engine", m_activeEngineName, true, true, false, rowH);
+    pushG1(SettingsItemId::ToggleSidebarSide, L"Sidebar position", m_sidebarOnRight ? L"Right side" : L"Left side", true, false, false, rowH);
+    pushG1(SettingsItemId::ToggleAlwaysFocus, L"Make site always in focus", L"Do not broadcast to the website that this window is out of focus or minimized.", m_alwaysFocusEnabled, false, false, focusRowH);
+    pushG1(SettingsItemId::SetDefaultBrowser, L"Default browser", L"Set Nanami as your Windows default", false, false, false, rowH);
+    pushG1(SettingsItemId::ToggleAgentBridge, L"Allow Antigravity control", m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off", m_agentBridgeEnabled, false, false, rowH);
+    pushG1(SettingsItemId::CheckUpdates, L"Check for updates", L"Install latest stable release", false, false, false, rowH);
+    pushG1(SettingsItemId::InstallRotator, L"Install latest rotator", L"Install latest testing build", true, false, false, rowH);
+    pushG1(SettingsItemId::NewWindow, L"New window", L"Open a separate browser window (Ctrl+N)", false, false, true, rowH);
+    m_group1Rect = { pad, g1Top, w - pad, curY };
 
     int contentBottom = (m_group1Rect.bottom + m_scrollY) + Scale(44);
     m_maxScrollY = (std::max)(0, contentBottom - h);
@@ -427,7 +392,7 @@ void SettingsPanel::ComputeLayout() {
     }
 }
 
-void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, const std::wstring& buildLabel) {
+void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, const std::wstring& buildLabel) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -438,6 +403,7 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_mobileSiteMode = mobileSiteMode;
     m_agentBridgeEnabled = agentBridgeEnabled;
     m_sidebarOnRight = sidebarOnRight;
+    m_alwaysFocusEnabled = alwaysFocusEnabled;
     m_rightSide = sidebarOnRight;
     m_buildLabel = buildLabel;
     m_searchEngineMode = false;
@@ -457,12 +423,13 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight) {
+void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled) {
     m_deviceName = deviceName;
     m_browserName = browserName;
     m_mobileSiteMode = mobileSiteMode;
     m_agentBridgeEnabled = agentBridgeEnabled;
     m_sidebarOnRight = sidebarOnRight;
+    m_alwaysFocusEnabled = alwaysFocusEnabled;
     m_rightSide = sidebarOnRight;
     ReloadEngines();
     if (IsVisible()) {
@@ -540,7 +507,7 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
             FillRect(hdc, &div, m_divBrush);
         }
 
-        bool isSwitch = (row.id == SettingsItemId::ToggleAgentBridge || row.id == SettingsItemId::ToggleMobileSite);
+        bool isSwitch = (row.id == SettingsItemId::ToggleAgentBridge || row.id == SettingsItemId::ToggleMobileSite || row.id == SettingsItemId::ToggleAlwaysFocus);
         int rightPad = isSwitch ? Scale(62) : Scale(34);
         RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(6), row.rect.right - rightPad, row.rect.top + Scale(24) };
         SelectObject(hdc, m_titleFont);
@@ -550,10 +517,15 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
         RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(24), row.rect.right - rightPad, row.rect.bottom - Scale(5) };
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, row.accentSubtitle ? kOneUiBlue : kTextMuted);
-        DrawTextW(hdc, row.subtitle.c_str(), -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        UINT subFlags = (row.id == SettingsItemId::ToggleAlwaysFocus)
+            ? (DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX)
+            : (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawTextW(hdc, row.subtitle.c_str(), -1, &rSub, subFlags);
 
         if (isSwitch) {
-            bool onState = (row.id == SettingsItemId::ToggleMobileSite) ? m_mobileSiteMode : m_agentBridgeEnabled;
+            bool onState = (row.id == SettingsItemId::ToggleMobileSite)
+                ? m_mobileSiteMode
+                : (row.id == SettingsItemId::ToggleAlwaysFocus ? m_alwaysFocusEnabled : m_agentBridgeEnabled);
             int swW = Scale(38);
             int swH = Scale(22);
             int swX = row.rect.right - Scale(14) - swW;

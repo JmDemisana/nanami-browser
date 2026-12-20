@@ -51,6 +51,8 @@ bool LoadSidebarOnRight();
 void SaveSidebarOnRight(bool onRight);
 bool LoadOsAutofillEnabled();
 void SaveOsAutofillEnabled(bool enabled);
+bool LoadAlwaysFocusEnabled();
+void SaveAlwaysFocusEnabled(bool enabled);
 bool InstallAntigravitySkillForUser();
 
 // Configurable Search Engines (only Bing and Google as built-in defaults, plus custom user engines)
@@ -86,6 +88,8 @@ void LoadPausedDomainsIntoCore(const CoreBridge& core);
 void SavePausedDomainToggle(const std::wstring& host, bool paused);
 bool LoadYouTubeAdblockEnabled();
 void SaveYouTubeAdblockEnabled(bool enabled);
+bool LoadAntiAdblockStealthEnabled();
+void SaveAntiAdblockStealthEnabled(bool enabled);
 
 // History & Bookmarks persistence
 void RecordHistoryVisit(const std::wstring& title, const std::wstring& url);

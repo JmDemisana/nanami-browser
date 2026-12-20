@@ -42,6 +42,7 @@ const FilterSource kOfficialFilterSources[] = {
     { L"peter_lowe.txt", L"pgl.yoyo.org", L"/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext" },
     { L"ublock_filters.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/filters.txt" },
     { L"ublock_filters_general.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/filters-general.txt" },
+    { L"ublock_quick_fixes.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/quick-fixes.txt" },
     { L"ublock_badware.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/badware.txt" },
     { L"ublock_privacy.txt", L"raw.githubusercontent.com", L"/uBlockOrigin/uAssets/master/filters/privacy.txt" },
     { L"easylist.txt", L"easylist.to", L"/easylist/easylist.txt" },
@@ -254,6 +255,22 @@ bool LoadYouTubeAdblockEnabled() {
 
 void SaveYouTubeAdblockEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Adblock", L"YouTubeAds", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
+bool LoadAntiAdblockStealthEnabled() {
+    return GetPrivateProfileIntW(L"Adblock", L"AntiAdblockStealth", 1, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveAntiAdblockStealthEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Adblock", L"AntiAdblockStealth", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
+bool LoadAlwaysFocusEnabled() {
+    return GetPrivateProfileIntW(L"Browser", L"AlwaysInFocus", 0, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveAlwaysFocusEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Browser", L"AlwaysInFocus", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
 void LoadPausedDomainsIntoCore(const CoreBridge& core) {

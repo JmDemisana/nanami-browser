@@ -364,6 +364,7 @@ private val ANDROID_FILTER_SOURCES = listOf(
     "peter_lowe.txt" to "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
     "ublock_filters.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
     "ublock_filters_general.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-general.txt",
+    "ublock_quick_fixes.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt",
     "ublock_badware.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/badware.txt",
     "ublock_privacy.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
     "easylist.txt" to "https://easylist.to/easylist/easylist.txt",
@@ -371,6 +372,151 @@ private val ANDROID_FILTER_SOURCES = listOf(
     "adguard_base.txt" to "https://filters.adtidy.org/extension/ublock/filters/2.txt",
     "hagezi_light.txt" to "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
 )
+
+private fun isStealthBaitScriptUrlAndroid(url: String): Boolean {
+    val low = url.lowercase()
+    return low.contains("adsbygoogle") ||
+        low.contains("/ads.js") ||
+        low.contains("/pagead.js") ||
+        low.contains("/show_ads.js") ||
+        low.contains("/prebid.js") ||
+        low.contains("/adframe.js") ||
+        low.contains("/gpt.js") ||
+        low.contains("fundingchoicesmessages") ||
+        low.contains("adblock") ||
+        low.contains("admiral")
+}
+
+private const val ANDROID_STEALTH_JS_STUB =
+    "window.canRunAds=true;window.isAdBlockActive=false;window.google_ad_status=1;window.adsbygoogle=window.adsbygoogle||{loaded:true,push:function(){}};"
+
+private const val ANDROID_ANTI_ADBLOCK_STEALTH_JS = """(() => {
+  if (window.__nanamiStealthBooted) return;
+  window.__nanamiStealthBooted = true;
+  const host = (location.hostname || '').toLowerCase();
+  if (/(^|\.)(accounts\.google\.|login\.microsoftonline\.com|login\.live\.com|account\.live\.com|account\.microsoft\.com|paypal\.com|stripe\.com|apple\.com|youtube\.com|youtu\.be)/.test(host)) return;
+  const isActive = () => window.__nanamiAntiAdblockStealth !== false && window.__nanamiShieldPaused !== true;
+  const installStubs = () => {
+    if (!isActive()) return;
+    try {
+      const defineFlag = (k, v) => {
+        try { Object.defineProperty(window, k, { configurable: true, enumerable: true, get: () => v, set: () => {} }); }
+        catch { try { window[k] = v; } catch {} }
+      };
+      defineFlag('canRunAds', true);
+      defineFlag('isAdBlockActive', false);
+      defineFlag('adBlockDetected', false);
+      defineFlag('adblock', false);
+      defineFlag('google_ad_status', 1);
+      if (!window.adsbygoogle) {
+        window.adsbygoogle = { loaded: true, push() { return 0; } };
+      } else if (Array.isArray(window.adsbygoogle)) {
+        try { window.adsbygoogle.loaded = true; } catch {}
+      }
+      const noopFab = {
+        on(detected, fn) { if (!detected && typeof fn === 'function') { try { setTimeout(fn, 0); } catch {} } return this; },
+        onDetected() { return this; },
+        onNotDetected(fn) { if (typeof fn === 'function') { try { setTimeout(fn, 0); } catch {} } return this; },
+        check() { return false; },
+        emitEvent() { return this; },
+        clearEvent() { return this; },
+        setOption() { return this; }
+      };
+      function FakeAdBlockCtor() { return noopFab; }
+      FakeAdBlockCtor.prototype = noopFab;
+      for (const name of ['FuckAdBlock', 'BlockAdBlock']) {
+        if (!window[name]) { try { window[name] = FakeAdBlockCtor; } catch {} }
+      }
+      for (const name of ['fuckAdBlock', 'blockAdBlock', 'sniffAdBlock']) {
+        if (!window[name]) { try { window[name] = noopFab; } catch {} }
+      }
+    } catch {}
+  };
+  installStubs();
+  const BAIT_SEL = '.adsbox, #adsbox, .pub_300x250, .pub_300x250m, .pub_728x90, .textAd, .text_ad, .text-ad, [data-ad-bait]';
+  const NAG_RE = /(disable|turn off|pause|whitelist|allowlist).{0,40}(ad\s?block|adblocker|ads)|ad\s?blocker\s+detected|we\s+noticed\s+you.{0,12}using\s+an?\s+ad\s?block|please\s+support\s+us\s+by\s+disabling/i;
+  const sweepStealth = () => {
+    if (!isActive()) return;
+    try {
+      document.querySelectorAll(BAIT_SEL).forEach((el) => {
+        if (!el || el.dataset.nanamiBaitOk === '1') return;
+        if (el.querySelector('img, iframe, video, a[href]')) return;
+        if (el.offsetHeight === 0 || (window.getComputedStyle && window.getComputedStyle(el).display === 'none')) {
+          el.dataset.nanamiBaitOk = '1';
+          el.style.setProperty('display', 'block', 'important');
+          el.style.setProperty('visibility', 'hidden', 'important');
+          el.style.setProperty('opacity', '0', 'important');
+          el.style.setProperty('pointer-events', 'none', 'important');
+          el.style.setProperty('position', 'absolute', 'important');
+          el.style.setProperty('left', '-9999px', 'important');
+          el.style.setProperty('width', '1px', 'important');
+          el.style.setProperty('height', '1px', 'important');
+        }
+      });
+      const candidates = document.querySelectorAll('.fc-ab-root, .fc-dialog-overlay, [class*="adblock" i], [id*="adblock" i], [class*="admiral" i], [role="dialog"], [role="alertdialog"]');
+      let unlocked = false;
+      for (const el of candidates) {
+        if (!el) continue;
+        if (el.classList && (el.classList.contains('fc-ab-root') || el.classList.contains('fc-dialog-overlay'))) {
+          el.style.setProperty('display', 'none', 'important');
+          unlocked = true;
+          continue;
+        }
+        const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (!st || st.display === 'none') continue;
+        const isOverlay = (st.position === 'fixed' || st.position === 'sticky' || el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'alertdialog');
+        if (!isOverlay) continue;
+        const txt = (el.innerText || '').trim();
+        if (!txt || txt.length > 900) continue;
+        if (NAG_RE.test(txt)) {
+          el.style.setProperty('display', 'none', 'important');
+          el.style.setProperty('visibility', 'hidden', 'important');
+          el.style.setProperty('pointer-events', 'none', 'important');
+          unlocked = true;
+        }
+      }
+      if (unlocked) {
+        if (document.documentElement) document.documentElement.style.setProperty('overflow', 'auto', 'important');
+        if (document.body) document.body.style.setProperty('overflow', 'auto', 'important');
+      }
+    } catch {}
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sweepStealth, { once: true });
+  else sweepStealth();
+  let moT = 0;
+  const mo = new MutationObserver(() => {
+    if (!isActive() || moT) return;
+    moT = setTimeout(() => { moT = 0; sweepStealth(); }, 180);
+  });
+  const startMo = () => { if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true }); };
+  startMo();
+  document.addEventListener('DOMContentLoaded', startMo, { once: true });
+})();"""
+
+private const val ANDROID_ALWAYS_FOCUS_JS = """(() => {
+  if (window.__nanamiAlwaysFocusBooted) return;
+  window.__nanamiAlwaysFocusBooted = true;
+  const isOn = () => window.__nanamiAlwaysInFocus === true;
+  const origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden') || Object.getOwnPropertyDescriptor(document, 'hidden');
+  const origVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState') || Object.getOwnPropertyDescriptor(document, 'visibilityState');
+  const origWebkitHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitHidden');
+  const origWebkitVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitVisibilityState');
+  const origHasFocus = Document.prototype.hasFocus;
+  try { Object.defineProperty(Document.prototype, 'hidden', { configurable: true, get() { if (isOn()) return false; return origHiddenDesc && origHiddenDesc.get ? origHiddenDesc.get.call(this) : false; } }); } catch {}
+  try { Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get() { if (isOn()) return 'visible'; return origVisDesc && origVisDesc.get ? origVisDesc.get.call(this) : 'visible'; } }); } catch {}
+  try { Object.defineProperty(Document.prototype, 'webkitHidden', { configurable: true, get() { if (isOn()) return false; return origWebkitHiddenDesc && origWebkitHiddenDesc.get ? origWebkitHiddenDesc.get.call(this) : false; } }); } catch {}
+  try { Object.defineProperty(Document.prototype, 'webkitVisibilityState', { configurable: true, get() { if (isOn()) return 'visible'; return origWebkitVisDesc && origWebkitVisDesc.get ? origWebkitVisDesc.get.call(this) : 'visible'; } }); } catch {}
+  try { if (typeof origHasFocus === 'function') { Document.prototype.hasFocus = function() { if (isOn()) return true; return origHasFocus.apply(this, arguments); }; } } catch {}
+  const blockIfOn = (e) => {
+    if (!isOn()) return;
+    if (e.type === 'blur' && e.target && e.target !== window && e.target !== document) return;
+    e.stopImmediatePropagation();
+  };
+  for (const ev of ['visibilitychange', 'webkitvisibilitychange', 'blur', 'pagehide', 'freeze']) {
+    window.addEventListener(ev, blockIfOn, true);
+    document.addEventListener(ev, blockIfOn, true);
+  }
+})();"""
 
 private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
   if (window.__nanamiPopunderShield) return;
@@ -2247,6 +2393,8 @@ fun NanamiBrowserScreen(
     var desktopSiteMode by remember { mutableStateOf(false) }
     var lanSyncEnabled by remember { mutableStateOf(prefs.getBoolean("lan_sync_enabled", true)) }
     var youtubeAdblockEnabled by remember { mutableStateOf(prefs.getBoolean("youtube_adblock_enabled", true)) }
+    var antiAdblockStealthEnabled by remember { mutableStateOf(prefs.getBoolean("anti_adblock_stealth", true)) }
+    var alwaysFocusEnabled by remember { mutableStateOf(prefs.getBoolean("always_in_focus", false)) }
     var sidebarOnRight by remember { mutableStateOf(prefs.getBoolean("sidebar_on_right", false)) }
     var searchEngines by remember { mutableStateOf(loadSearchEnginesMobile(prefs)) }
     var activeSearchEngineId by remember { mutableStateOf(prefs.getString("active_search_engine_id", "bing").orEmpty().ifBlank { "bing" }) }
@@ -2819,6 +2967,16 @@ fun NanamiBrowserScreen(
                                     val rt = androidInferResourceType(request, reqUrl)
                                     if (NanamiCore.adblockShouldBlock(reqUrl, pageUrl, rt)) {
                                         blockedOnPage += 1
+                                        if (antiAdblockStealthEnabled && !isYouTubeUrlMobile(pageUrl) && (rt == 2 || rt == 5) && isStealthBaitScriptUrlAndroid(reqUrl)) {
+                                            return WebResourceResponse(
+                                                "application/javascript",
+                                                "utf-8",
+                                                200,
+                                                "OK",
+                                                mapOf("Access-Control-Allow-Origin" to "*"),
+                                                ANDROID_STEALTH_JS_STUB.byteInputStream()
+                                            )
+                                        }
                                         return WebResourceResponse("text/plain", "utf-8", BlockedAbortStream())
                                     }
                                     return null
@@ -2866,8 +3024,10 @@ fun NanamiBrowserScreen(
                                         view?.setBackgroundColor(android.graphics.Color.WHITE)
                                         val pageHost = NanamiCore.formatHost(url)
                                         val shieldPaused = pageHost.isNotBlank() && NanamiCore.adblockIsSitePaused(pageHost)
-                                        view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused;", null)
+                                        view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused; window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled; window.__nanamiAlwaysInFocus = $alwaysFocusEnabled;", null)
                                         view?.evaluateJavascript(ANDROID_POPUNDER_SHIELD_JS, null)
+                                        view?.evaluateJavascript(ANDROID_ANTI_ADBLOCK_STEALTH_JS, null)
+                                        view?.evaluateJavascript(ANDROID_ALWAYS_FOCUS_JS, null)
                                         if (isBetterBingUrl(url)) {
                                             bingUiUpdating = true
                                             view?.evaluateJavascript(ANDROID_BETTER_BING_VEIL_JS, null)
@@ -3003,8 +3163,10 @@ fun NanamiBrowserScreen(
                                             view?.setBackgroundColor(android.graphics.Color.WHITE)
                                             val pageHost = NanamiCore.formatHost(url)
                                             val shieldPaused = pageHost.isNotBlank() && NanamiCore.adblockIsSitePaused(pageHost)
-                                            view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused;", null)
+                                            view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused; window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled; window.__nanamiAlwaysInFocus = $alwaysFocusEnabled;", null)
                                             view?.evaluateJavascript(ANDROID_POPUNDER_SHIELD_JS, null)
+                                            view?.evaluateJavascript(ANDROID_ANTI_ADBLOCK_STEALTH_JS, null)
+                                            view?.evaluateJavascript(ANDROID_ALWAYS_FOCUS_JS, null)
                                             view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
                                             view?.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
                                         }
@@ -4297,6 +4459,34 @@ fun NanamiBrowserScreen(
                                 if (isYouTubeUrlMobile(currentUrl)) webViewRef?.reload()
                             })
                         }
+                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    antiAdblockStealthEnabled = !antiAdblockStealthEnabled
+                                    prefs.edit().putBoolean("anti_adblock_stealth", antiAdblockStealthEnabled).apply()
+                                    webViewRef?.evaluateJavascript("window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled;", null)
+                                    if (!isStartPage) webViewRef?.reload()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Anti-Adblock Stealth", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (antiAdblockStealthEnabled) "Hide adblock from site detectors" else "Off (standard ad blocking)",
+                                    color = if (antiAdblockStealthEnabled) OneUiBlue else TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            OneUiSwitch(checked = antiAdblockStealthEnabled, onCheckedChange = {
+                                antiAdblockStealthEnabled = it
+                                prefs.edit().putBoolean("anti_adblock_stealth", it).apply()
+                                webViewRef?.evaluateJavascript("window.__nanamiAntiAdblockStealth = $it;", null)
+                                if (!isStartPage) webViewRef?.reload()
+                            })
+                        }
                     }
                 }
             }
@@ -4622,6 +4812,33 @@ fun NanamiBrowserScreen(
                                     ) {
                                         sidebarOnRight = !sidebarOnRight
                                         prefs.edit().putBoolean("sidebar_on_right", sidebarOnRight).apply()
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                alwaysFocusEnabled = !alwaysFocusEnabled
+                                                prefs.edit().putBoolean("always_in_focus", alwaysFocusEnabled).apply()
+                                                webViewRef?.evaluateJavascript("window.__nanamiAlwaysInFocus = $alwaysFocusEnabled;", null)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                            Text("Make site always in focus", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "Do not broadcast to the website that this window is out of focus or minimized.",
+                                                color = if (alwaysFocusEnabled) OneUiBlue else TextMuted,
+                                                fontSize = 11.sp,
+                                                lineHeight = 14.sp
+                                            )
+                                        }
+                                        OneUiSwitch(checked = alwaysFocusEnabled, onCheckedChange = {
+                                            alwaysFocusEnabled = it
+                                            prefs.edit().putBoolean("always_in_focus", it).apply()
+                                            webViewRef?.evaluateJavascript("window.__nanamiAlwaysInFocus = $it;", null)
+                                        })
                                     }
                                     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
                                     OneUiSettingsRow("Default browser", "Set Nanami as your default app") {

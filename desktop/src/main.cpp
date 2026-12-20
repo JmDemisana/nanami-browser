@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "agent_bridge.h"
+#include "anti_adblock_stealth.h"
 #include "autofill_script.h"
 #include "better_bing.h"
 #include "browser_store.h"
@@ -396,6 +397,8 @@ public:
         m_lanSyncEnabled = LoadLanSyncEnabled();
         m_agentBridgeEnabled = LoadAgentBridgeEnabled();
         m_youtubeAdblockEnabled = LoadYouTubeAdblockEnabled();
+        m_antiAdblockStealthEnabled = LoadAntiAdblockStealthEnabled();
+        m_alwaysFocusEnabled = LoadAlwaysFocusEnabled();
         m_translateTargetLang = LoadTranslateTargetLang();
         m_sidebarOnRight = LoadSidebarOnRight();
         m_useOsAutofill = LoadOsAutofillEnabled();
@@ -473,6 +476,8 @@ public:
                     CycleBrowserPreset();
                 } else if (item == SettingsItemId::ToggleSidebarSide) {
                     ToggleSidebarSide();
+                } else if (item == SettingsItemId::ToggleAlwaysFocus) {
+                    ToggleAlwaysFocus();
                 } else if (item == SettingsItemId::ToggleAgentBridge) {
                     ToggleAgentBridge();
                 } else if (item == SettingsItemId::CheckUpdates) {
@@ -514,6 +519,7 @@ public:
         m_shield = std::make_unique<ShieldPanel>(
             [this]() { ToggleShieldForCurrentSite(); },
             [this]() { ToggleYouTubeAdblock(); },
+            [this]() { ToggleAntiAdblockStealth(); },
             [this]() { StartFilterListUpdate(); },
             [this]() { FocusWebView(); }
         );
@@ -1291,7 +1297,17 @@ private:
         ResizeWebView();
         InvalidateRect(m_hwnd, nullptr, FALSE);
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
+        }
+    }
+
+    void ToggleAlwaysFocus() {
+        m_alwaysFocusEnabled = !m_alwaysFocusEnabled;
+        SaveAlwaysFocusEnabled(m_alwaysFocusEnabled);
+        RegisterStealthFlagsInitScript();
+        SyncStealthAndFocusFlagsToPage();
+        if (m_settings) {
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
         }
     }
 
@@ -1299,7 +1315,7 @@ private:
         m_mobileSiteMode = !m_mobileSiteMode;
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
         }
         if (!m_isStartPage && m_webview) {
             if (m_isShowingErrorPage && !m_lastFailedUrl.empty()) NavigateTo(m_lastFailedUrl);
@@ -1313,7 +1329,7 @@ private:
         SaveDevicePresetIndex(m_devicePresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -1323,7 +1339,7 @@ private:
         SaveBrowserPresetIndex(m_browserPresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -1340,7 +1356,7 @@ private:
             }
         }
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
         }
         if (m_agentBridgeEnabled && m_prompt) {
             if (m_settings && m_settings->IsVisible()) m_settings->Hide();
@@ -1554,12 +1570,76 @@ private:
         m_webview->ExecuteScript(js.c_str(), nullptr);
     }
 
+    static bool IsStealthBaitScriptUrl(const std::wstring& url) {
+        std::wstring low = url;
+        for (auto& ch : low) ch = static_cast<wchar_t>(towlower(ch));
+        return low.find(L"adsbygoogle") != std::wstring::npos ||
+               low.find(L"/ads.js") != std::wstring::npos ||
+               low.find(L"/pagead.js") != std::wstring::npos ||
+               low.find(L"/show_ads.js") != std::wstring::npos ||
+               low.find(L"/prebid.js") != std::wstring::npos ||
+               low.find(L"/adframe.js") != std::wstring::npos ||
+               low.find(L"/gpt.js") != std::wstring::npos ||
+               low.find(L"fundingchoicesmessages") != std::wstring::npos ||
+               low.find(L"adblock") != std::wstring::npos ||
+               low.find(L"admiral") != std::wstring::npos;
+    }
+
+    void RegisterStealthFlagsInitScript() {
+        if (!m_webview) return;
+        if (!m_stealthFlagsInitScriptId.empty()) {
+            m_webview->RemoveScriptToExecuteOnDocumentCreated(m_stealthFlagsInitScriptId.c_str());
+            m_stealthFlagsInitScriptId.clear();
+        }
+        uint64_t gen = ++m_stealthFlagsGen;
+        std::wstring js = std::wstring(L"window.__nanamiAntiAdblockStealth = ") +
+            (m_antiAdblockStealthEnabled ? L"true;" : L"false;") +
+            L"window.__nanamiAlwaysInFocus = " +
+            (m_alwaysFocusEnabled ? L"true;" : L"false;");
+        auto* cb = MakeCallback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, HRESULT, LPCWSTR>(
+            [this, gen](HRESULT hr, LPCWSTR id) -> HRESULT {
+                if (SUCCEEDED(hr) && id) {
+                    if (gen == m_stealthFlagsGen) {
+                        m_stealthFlagsInitScriptId = id;
+                    } else if (m_webview) {
+                        m_webview->RemoveScriptToExecuteOnDocumentCreated(id);
+                    }
+                }
+                return S_OK;
+            });
+        m_webview->AddScriptToExecuteOnDocumentCreated(js.c_str(), cb);
+        cb->Release();
+    }
+
+    void SyncStealthAndFocusFlagsToPage() {
+        if (!m_webview || m_isStartPage) return;
+        std::wstring js = std::wstring(L"window.__nanamiAntiAdblockStealth = ") +
+            (m_antiAdblockStealthEnabled ? L"true;" : L"false;") +
+            L"window.__nanamiAlwaysInFocus = " +
+            (m_alwaysFocusEnabled ? L"true;" : L"false;");
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void ToggleAntiAdblockStealth() {
+        m_antiAdblockStealthEnabled = !m_antiAdblockStealthEnabled;
+        SaveAntiAdblockStealthEnabled(m_antiAdblockStealthEnabled);
+        RegisterStealthFlagsInitScript();
+        SyncStealthAndFocusFlagsToPage();
+        std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+        if (m_shield) {
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+        }
+        if (m_webview && !m_isStartPage && !m_isShowingErrorPage) {
+            m_webview->Reload();
+        }
+    }
+
     void ToggleYouTubeAdblock() {
         m_youtubeAdblockEnabled = !m_youtubeAdblockEnabled;
         SaveYouTubeAdblockEnabled(m_youtubeAdblockEnabled);
         std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
         if (m_shield) {
-            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
         }
         SyncYouTubeAdblockFlagToPage();
         if (m_webview && !m_isStartPage && IsYouTubeUrl(m_currentUrl)) {
@@ -1575,7 +1655,7 @@ private:
         m_core.AdblockSetSitePaused(host, nowPaused);
         SavePausedDomainToggle(host, nowPaused);
         if (m_shield) {
-            m_shield->UpdateState(host, nowPaused, m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+            m_shield->UpdateState(host, nowPaused, m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
         }
         InvalidateRailOnly();
         if (m_webview) m_webview->Reload();
@@ -1586,7 +1666,7 @@ private:
         m_updatingFilters = true;
         std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
         if (m_shield) {
-            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), true);
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), true);
         }
 
         HWND targetHwnd = m_hwnd;
@@ -1941,12 +2021,24 @@ private:
                 bool skipAuth = IsAuthBypassUrl(pageUrl) || IsAuthBypassUrl(url);
                 bool shouldBlock = !skipYt && !skipAuth && (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
                 if (shouldBlock) {
-                    std::wstring params = L"{\"requestId\":\"" + reqId + L"\",\"errorReason\":\"BlockedByClient\"}";
-                    sender->CallDevToolsProtocolMethod(L"Fetch.failRequest", params.c_str(), nullptr);
+                    bool useStealthStub = m_antiAdblockStealthEnabled && !IsYouTubeUrl(pageUrl) && (rt == 2 || rt == 5) && IsStealthBaitScriptUrl(url);
+                    if (useStealthStub) {
+                        std::wstring params = L"{\"requestId\":\"" + reqId +
+                            L"\",\"responseCode\":200,"
+                            L"\"responseHeaders\":["
+                            L"{\"name\":\"Content-Type\",\"value\":\"application/javascript; charset=utf-8\"},"
+                            L"{\"name\":\"Access-Control-Allow-Origin\",\"value\":\"*\"}"
+                            L"],"
+                            L"\"body\":\"d2luZG93LmNhblJ1bkFkcz10cnVlO3dpbmRvdy5pc0FkQmxvY2tBY3RpdmU9ZmFsc2U7d2luZG93Lmdvb2dsZV9hZF9zdGF0dXM9MTt3aW5kb3cuYWRzYnlnb29nbGU9d2luZG93LmFkc2J5Z29vZ2xlfHx7bG9hZGVkOnRydWUscHVzaDpmdW5jdGlvbigpe319Ow==\"}";
+                        sender->CallDevToolsProtocolMethod(L"Fetch.fulfillRequest", params.c_str(), nullptr);
+                    } else {
+                        std::wstring params = L"{\"requestId\":\"" + reqId + L"\",\"errorReason\":\"BlockedByClient\"}";
+                        sender->CallDevToolsProtocolMethod(L"Fetch.failRequest", params.c_str(), nullptr);
+                    }
                     ++m_blockedOnPage;
                     if (m_shield && m_shield->IsVisible()) {
                         std::wstring host = m_core.FormatHost(m_currentUrl);
-                        m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                        m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
                     }
                 } else {
                     std::wstring params = L"{\"requestId\":\"" + reqId + L"\"}";
@@ -1988,6 +2080,7 @@ private:
                 ICoreWebView2DOMContentLoadedEventArgs*
             >([this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs*) -> HRESULT {
                 SyncPopunderShieldFlagToPage();
+                SyncStealthAndFocusFlagsToPage();
                 SyncYouTubeAdblockFlagToPage();
                 InjectCosmeticCss();
                 InjectUserScripts(true);
@@ -2030,6 +2123,9 @@ private:
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(pipInitScript, nullptr);
         RegisterAutofillInitScript();
+        RegisterStealthFlagsInitScript();
+        m_webview->AddScriptToExecuteOnDocumentCreated(nanami::kNanamiAntiAdblockStealthScript, nullptr);
+        m_webview->AddScriptToExecuteOnDocumentCreated(nanami::kNanamiAlwaysFocusScript, nullptr);
         {
             std::wstring elModScript = nanami::BuildElementModsScript();
             m_webview->AddScriptToExecuteOnDocumentCreated(elModScript.c_str(), nullptr);
@@ -2928,13 +3024,11 @@ html:not(.nanami-has-kg) #rhs {
             if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                 std::wstring u(uri);
                 CoTaskMemFree(uri);
-                if (u != L"about:blank" && u.rfind(L"data:", 0) != 0) {
+                if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0) {
                     m_currentUrl = u;
                     m_isStartPage = false;
                     m_isShowingErrorPage = false;
-                    if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0) {
-                        UpdateWebViewDefaultBackground(false);
-                    }
+                    UpdateWebViewDefaultBackground(false);
                 }
             }
             InvalidateRailOnly();
@@ -2979,17 +3073,16 @@ html:not(.nanami-has-kg) #rhs {
                 errStatus != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED &&
                 errStatus != COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED &&
                 errStatus != COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED) {
-                bool isPhantomUnknown = false;
-                if (errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN) {
-                    ULONGLONG now = GetTickCount64();
-                    bool recentDl = (m_lastDownloadCancelTick != 0) && (now - m_lastDownloadCancelTick < 3000);
-                    bool recentExt = (m_lastExternalUriTick != 0) && (now - m_lastExternalUriTick < 3000);
-                    bool liveSource = !rawSource.empty() && rawSource.rfind(L"chrome-error://", 0) != 0;
-                    if (recentDl || recentExt || liveSource) {
-                        isPhantomUnknown = true;
-                    }
-                }
-                if (!isPhantomUnknown) {
+                ULONGLONG now = GetTickCount64();
+                bool recentDl = (m_lastDownloadCancelTick != 0) && (now - m_lastDownloadCancelTick < 4000);
+                bool recentExt = (m_lastExternalUriTick != 0) && (now - m_lastExternalUriTick < 4000);
+                bool liveSource = !rawSource.empty() &&
+                                  rawSource.rfind(L"chrome-error://", 0) != 0 &&
+                                  (rawSource.rfind(L"http://", 0) == 0 || rawSource.rfind(L"https://", 0) == 0);
+                bool suppressErrorPage = recentDl || recentExt ||
+                    (liveSource && (errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN ||
+                                    errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED));
+                if (!suppressErrorPage) {
                     ShowCustomErrorPage(errStatus);
                     InvalidateRailOnly();
                     return S_OK;
@@ -3002,6 +3095,7 @@ html:not(.nanami-has-kg) #rhs {
             }
             RefreshWindowFavicon();
             SyncPopunderShieldFlagToPage();
+            SyncStealthAndFocusFlagsToPage();
             SyncYouTubeAdblockFlagToPage();
             InjectCosmeticCss();
             InjectUserScripts(true);
@@ -3111,7 +3205,7 @@ html:not(.nanami-has-kg) #rhs {
                         ++m_blockedOnPage;
                         if (m_shield && m_shield->IsVisible()) {
                             std::wstring host = m_core.FormatHost(m_currentUrl);
-                            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
                         }
                         return S_OK;
                     }
@@ -4053,7 +4147,7 @@ html:not(.nanami-has-kg) #rhs {
                 if (!toggleOff && m_shield) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
                     bool paused = !host.empty() && m_core.AdblockIsSitePaused(host);
-                    m_shield->Show(RailWidth(), host, paused, m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                    m_shield->Show(RailWidth(), host, paused, m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
                 }
                 break;
             }
@@ -4076,6 +4170,7 @@ html:not(.nanami-has-kg) #rhs {
                         m_mobileSiteMode,
                         m_agentBridgeEnabled,
                         m_sidebarOnRight,
+                        m_alwaysFocusEnabled,
                         GetInstalledBuildLabel()
                     );
                 }
@@ -4437,7 +4532,7 @@ html:not(.nanami-has-kg) #rhs {
                 m_updatingFilters = false;
                 if (m_shield && m_shield->IsVisible()) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
-                    m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), false);
+                    m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), false);
                 }
                 return 0;
             }
@@ -4658,6 +4753,10 @@ html:not(.nanami-has-kg) #rhs {
     bool m_updatingFilters = false;
     bool m_isTranslated = false;
     bool m_youtubeAdblockEnabled = true;
+    bool m_antiAdblockStealthEnabled = true;
+    bool m_alwaysFocusEnabled = false;
+    std::wstring m_stealthFlagsInitScriptId;
+    uint64_t m_stealthFlagsGen = 0;
     bool m_sidebarOnRight = false;
     bool m_useOsAutofill = false;
     std::vector<ElementModEntry> m_cachedElementMods;
