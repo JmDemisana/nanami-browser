@@ -39,5 +39,6 @@ bool DownloadAndUnpackChromeStoreExtension(
 void EnrichExtensionFromManifest(const std::wstring& folderPath, ExtensionEntry& entry);
 bool FolderHasExtensionManifest(const std::wstring& folderPath);
 bool FolderIsChromeTheme(const std::wstring& folderPath);
+std::wstring DetectChromeSpecificManifestFeatures(const std::wstring& folderPath);
 void DeleteManagedExtensionFolder(const std::wstring& folderPath);
 std::wstring PickExtensionFolderDialog(HWND owner);

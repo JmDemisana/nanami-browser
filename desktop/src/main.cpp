@@ -2036,16 +2036,44 @@ private:
         profile7->Release();
     }
 
-    void InstallExtensionFromFolder(const std::wstring& folderPath, bool isUnpacked, const std::wstring& storeId = L"") {
+    void InstallExtensionFromFolder(const std::wstring& folderPath, bool isUnpacked, const std::wstring& storeId = L"", bool skipChromeCheck = false) {
         if (!FolderHasExtensionManifest(folderPath)) {
             if (m_extensions) m_extensions->SetStatus(L"Selected folder has no manifest.json.", true, false);
             if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"error", L"Missing manifest.json");
             return;
         }
         if (FolderIsChromeTheme(folderPath)) {
+            if (!isUnpacked) DeleteManagedExtensionFolder(folderPath);
             if (m_extensions) m_extensions->SetStatus(L"Chrome themes are not supported on Nanami Browser.", true, false);
             if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"error", L"Themes are not supported");
             return;
+        }
+        if (!skipChromeCheck && m_prompt) {
+            std::wstring chromeFeats = DetectChromeSpecificManifestFeatures(folderPath);
+            if (!chromeFeats.empty()) {
+                ExtensionEntry preview;
+                EnrichExtensionFromManifest(folderPath, preview);
+                std::wstring extLabel = preview.name.empty() ? L"This extension" : (L"\"" + preview.name + L"\"");
+                if (m_extensions && m_extensions->IsVisible()) m_extensions->Hide();
+                m_prompt->Show(
+                    RailWidth(),
+                    L"Chrome-specific extension",
+                    extLabel + L" uses Chrome-only features (" + chromeFeats + L") and may not work properly on Nanami Browser.",
+                    L"Install Anyway",
+                    L"Cancel",
+                    [this, folderPath, isUnpacked, storeId](bool accepted) {
+                        if (accepted) {
+                            InstallExtensionFromFolder(folderPath, isUnpacked, storeId, true);
+                        } else {
+                            if (!isUnpacked) DeleteManagedExtensionFolder(folderPath);
+                            if (m_extensions) m_extensions->SetStatus(L"Installation canceled.", false, false);
+                            if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"error", L"Canceled");
+                        }
+                        FocusWebView();
+                    }
+                );
+                return;
+            }
         }
         ICoreWebView2Profile7* profile7 = GetProfile7();
         if (!profile7) {

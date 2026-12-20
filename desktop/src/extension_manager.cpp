@@ -536,6 +536,45 @@ bool FolderIsChromeTheme(const std::wstring& folderPath) {
     return !ExtractTopLevelJsonObject(json, "theme").empty();
 }
 
+std::wstring DetectChromeSpecificManifestFeatures(const std::wstring& folderPath) {
+    if (folderPath.empty()) return {};
+    std::string json = ReadSmallFileUtf8(fs::path(folderPath) / L"manifest.json");
+    if (json.empty()) return {};
+
+    std::vector<std::wstring> found;
+    auto addFeat = [&](const wchar_t* label) {
+        for (const auto& f : found) if (f == label) return;
+        found.push_back(label);
+    };
+
+    if (!ExtractTopLevelJsonObject(json, "chrome_url_overrides").empty()) {
+        addFeat(L"New Tab / URL overrides");
+    }
+    if (!ExtractTopLevelJsonObject(json, "chrome_settings_overrides").empty()) {
+        addFeat(L"Homepage / Search overrides");
+    }
+    if (!ExtractTopLevelJsonObject(json, "side_panel").empty() ||
+        json.find("\"sidePanel\"") != std::string::npos) {
+        addFeat(L"Side Panel");
+    }
+    if (!ExtractTopLevelJsonObject(json, "omnibox").empty()) {
+        addFeat(L"Omnibox");
+    }
+    if (json.find("\"tabGroups\"") != std::string::npos) {
+        addFeat(L"Tab Groups");
+    }
+    if (json.find("\"bookmarks\"") != std::string::npos) {
+        addFeat(L"Bookmarks");
+    }
+
+    std::wstring out;
+    for (size_t i = 0; i < found.size(); ++i) {
+        if (i > 0) out += L", ";
+        out += found[i];
+    }
+    return out;
+}
+
 bool DownloadAndUnpackChromeStoreExtension(
     const std::wstring& storeId,
     std::wstring& outFolder,
