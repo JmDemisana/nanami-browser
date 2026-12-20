@@ -3478,7 +3478,7 @@ fun NanamiBrowserScreen(
                             ) {
                                 Text("WHAT'S NEW", color = OneUiBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
-                            Text(BuildConfig.NANAMI_BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
                             "\u2022 Site Security Audit (A+ to F) inside Ad Blocking\n" +
@@ -3490,7 +3490,7 @@ fun NanamiBrowserScreen(
                             lineHeight = 18.sp
                         )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            DrawerTabChip("Don't show until next update", false) {
+                            DrawerTabChip("Don't show until next update", false, Modifier) {
                                 prefs.edit().putInt("whats_new_dismissed_code", BuildConfig.VERSION_CODE).apply()
                                 showWhatsNew = false
                             }
