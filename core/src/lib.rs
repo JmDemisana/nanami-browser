@@ -316,6 +316,8 @@ fn has_explicit_scheme(s: &str) -> bool {
         || lower.starts_with("file://")
         || lower.starts_with("about:")
         || lower.starts_with("nanami://")
+        || lower.starts_with("chrome-extension://")
+        || lower.starts_with("extension://")
 }
 
 fn is_local_or_ip_authority(s: &str) -> bool {

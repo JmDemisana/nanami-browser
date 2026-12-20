@@ -1026,6 +1026,18 @@ inline std::wstring GetBetterBingJs() {
         }
       });
     });
+    // Hide Microsoft Edge & Copilot promotional cards ("Promoted by Microsoft", etc.) without touching organic .b_algo results
+    document.querySelectorAll('#b_results > li, #b_context > li, #b_pole > div, #b_topw > div').forEach(el => {
+      if (el.classList.contains('nb-hide-rs') || el.classList.contains('b_algo')) return;
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 900) return;
+      if (/promoted\s+by\s+microsoft/i.test(t) ||
+          /without\s+switching\s+browsers/i.test(t) ||
+          /(?:try|switch\s+to|get|download)\s+microsoft\s+edge\b/i.test(t) ||
+          /(?:try|switch\s+to|meet|chat\s+with)\s+(?:microsoft\s+)?copilot\b/i.test(t)) {
+        el.classList.add('nb-hide-rs');
+      }
+    });
   };
 
   const syncKg = () => {
