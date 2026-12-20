@@ -229,7 +229,7 @@ void ExtensionsPanel::ComputeLayout() {
 
     m_listViewport = { 0, listTop, w, h - Scale(12) };
 
-    int cardH = Scale(76);
+    int cardH = Scale(88);
     int cardGap = Scale(8);
     int totalH = static_cast<int>(m_extensions.size()) * (cardH + cardGap);
     int availH = (std::max)(1, static_cast<int>(m_listViewport.bottom - m_listViewport.top));
@@ -248,21 +248,23 @@ void ExtensionsPanel::ComputeLayout() {
         int swW = Scale(38);
         int swH = Scale(22);
         int swX = row.cardRect.right - Scale(12) - swW;
-        int swY = row.cardRect.top + (cardH - swH) / 2;
+        int swY = row.cardRect.top + Scale(12);
         row.toggleRect = { swX, swY, swX + swW, swY + swH };
 
-        int iconSz = Scale(26);
-        int iconY = row.cardRect.top + (cardH - iconSz) / 2;
-        int remRight = swX - Scale(6);
-        row.removeRect = { remRight - iconSz, iconY, remRight, iconY + iconSz };
+        int iconSz = Scale(24);
+        int botY = row.cardRect.bottom - Scale(10) - iconSz;
+        row.removeRect = { row.cardRect.right - Scale(12) - iconSz, botY, row.cardRect.right - Scale(12), botY + iconSz };
 
-        std::wstring targetPage = !ext.popupPage.empty() ? ext.popupPage : ext.optionsPage;
+        bool hasPopup = !ext.popupPage.empty();
+        std::wstring targetPage = hasPopup ? ext.popupPage : ext.optionsPage;
         if (!targetPage.empty() && !ext.id.empty()) {
             while (!targetPage.empty() && targetPage[0] == L'/') targetPage.erase(0, 1);
             row.hasPage = true;
+            row.isPopup = hasPopup;
             row.pageUrl = L"chrome-extension://" + ext.id + L"/" + targetPage;
-            int openRight = row.removeRect.left - Scale(4);
-            row.openRect = { openRight - iconSz, iconY, openRight, iconY + iconSz };
+            int pillW = Scale(hasPopup ? 56 : 64);
+            int openRight = row.removeRect.left - Scale(6);
+            row.openRect = { openRight - pillW, botY, openRight, botY + iconSz };
         }
 
         m_rows.push_back(std::move(row));
@@ -444,13 +446,47 @@ void ExtensionsPanel::Paint(HDC hdc) {
             bool hov = (m_hoveredRow == static_cast<int>(i));
             FillSmoothRoundRect(mem, row.cardRect, cardR, hov ? kCardHover : kCardBg);
 
-            int textRight = (row.hasPage ? row.openRect.left : row.removeRect.left) - Scale(8);
-            int textLeft = row.cardRect.left + Scale(12);
+            // Extension icon box on the left (36x36 rounded slot)
+            int icoBox = Scale(36);
+            int icoX = row.cardRect.left + Scale(12);
+            int icoY = row.cardRect.top + Scale(12);
+            RECT icoRc{ icoX, icoY, icoX + icoBox, icoY + icoBox };
+            FillSmoothRoundRect(mem, icoRc, static_cast<float>(Scale(10)), kEditBg);
+
+            bool drewIcon = false;
+            if (!ext.iconPath.empty()) {
+                auto it = m_iconCache.find(ext.id);
+                if (it == m_iconCache.end()) {
+                    auto bmp = std::unique_ptr<Gdiplus::Bitmap>(Gdiplus::Bitmap::FromFile(ext.iconPath.c_str()));
+                    if (bmp && bmp->GetLastStatus() == Gdiplus::Ok) {
+                        it = m_iconCache.emplace(ext.id, std::move(bmp)).first;
+                    } else {
+                        it = m_iconCache.emplace(ext.id, nullptr).first;
+                    }
+                }
+                if (it != m_iconCache.end() && it->second) {
+                    Gdiplus::Graphics g(mem);
+                    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                    g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                    int inset = Scale(4);
+                    g.DrawImage(it->second.get(), icoX + inset, icoY + inset, icoBox - inset * 2, icoBox - inset * 2);
+                    drewIcon = true;
+                }
+            }
+            if (!drewIcon) {
+                SelectObject(mem, m_smallIconFont);
+                SetTextColor(mem, ext.enabled ? kOneUiBlue : kTextMuted);
+                DrawTextW(mem, L"\uEA86", 1, &icoRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+
+            int textLeft = icoRc.right + Scale(10);
+            int topRight = row.toggleRect.left - Scale(8);
+            int botRight = (row.hasPage ? row.openRect.left : row.removeRect.left) - Scale(8);
 
             // Title
             SelectObject(mem, m_titleFont);
             SetTextColor(mem, ext.enabled ? kTextPrimary : kTextMuted);
-            RECT nameRc{ textLeft, row.cardRect.top + Scale(10), textRight, row.cardRect.top + Scale(29) };
+            RECT nameRc{ textLeft, row.cardRect.top + Scale(10), topRight, row.cardRect.top + Scale(29) };
             std::wstring displayName = ext.name.empty() ? ext.id : ext.name;
             DrawTextW(mem, displayName.c_str(), -1, &nameRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
@@ -461,15 +497,15 @@ void ExtensionsPanel::Paint(HDC hdc) {
             DrawTextW(mem, badgeText.c_str(), -1, &badgeCalc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
             int badgeW = (badgeCalc.right - badgeCalc.left) + Scale(10);
             int badgeTop = row.cardRect.top + Scale(32);
-            RECT badgeRc{ textLeft, badgeTop, (std::min)(textRight, textLeft + badgeW), badgeTop + Scale(16) };
+            RECT badgeRc{ textLeft, badgeTop, (std::min)(topRight, textLeft + badgeW), badgeTop + Scale(16) };
             FillSmoothRoundRect(mem, badgeRc, static_cast<float>(Scale(5)), ext.isUnpacked ? kUnpackedBadgeBg : kStoreBadgeBg);
             SetTextColor(mem, ext.isUnpacked ? kUnpackedBadgeFg : kOneUiBlue);
             DrawTextW(mem, badgeText.c_str(), -1, &badgeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-            if (!ext.version.empty() && badgeRc.right + Scale(6) < textRight) {
+            if (!ext.version.empty() && badgeRc.right + Scale(6) < topRight) {
                 SelectObject(mem, m_subFont);
                 SetTextColor(mem, kTextMuted);
-                RECT verRc{ badgeRc.right + Scale(6), badgeTop - Scale(1), textRight, badgeTop + Scale(17) };
+                RECT verRc{ badgeRc.right + Scale(6), badgeTop - Scale(1), topRight, badgeTop + Scale(17) };
                 std::wstring vStr = L"v" + ext.version;
                 DrawTextW(mem, vStr.c_str(), -1, &verRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
             }
@@ -477,19 +513,19 @@ void ExtensionsPanel::Paint(HDC hdc) {
             // Description or ID line
             SelectObject(mem, m_subFont);
             SetTextColor(mem, kTextMuted);
-            RECT descRc{ textLeft, row.cardRect.top + Scale(52), textRight, row.cardRect.bottom - Scale(6) };
+            RECT descRc{ icoX, row.cardRect.bottom - Scale(30), botRight, row.cardRect.bottom - Scale(10) };
             std::wstring descText = !ext.description.empty() ? ext.description : ext.id;
             DrawTextW(mem, descText.c_str(), -1, &descRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-            // Optional Open Popup/Options button
+            // Optional Open Popup ("Menu") / "Options" pill button
             if (row.hasPage) {
-                if (hov && m_hoveredRowAction == 1) {
-                    FillSmoothRoundRect(mem, row.openRect, static_cast<float>(Scale(7)), kDividerCol);
-                }
-                SelectObject(mem, m_smallIconFont);
-                SetTextColor(mem, (hov && m_hoveredRowAction == 1) ? kOneUiBlue : kTextMuted);
+                COLORREF pillBg = (hov && m_hoveredRowAction == 1) ? kOneUiBlue : kStoreBadgeBg;
+                COLORREF pillFg = (hov && m_hoveredRowAction == 1) ? kThumbWhite : kOneUiBlue;
+                FillSmoothRoundRect(mem, row.openRect, static_cast<float>(Scale(8)), pillBg);
+                SelectObject(mem, m_badgeFont);
+                SetTextColor(mem, pillFg);
                 RECT oRc = row.openRect;
-                DrawTextW(mem, L"\uE8A7", 1, &oRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                DrawTextW(mem, row.isPopup ? L"Menu" : L"Options", -1, &oRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
 
             // Remove trash button

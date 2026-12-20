@@ -708,7 +708,7 @@ public:
         m_cachedElementMods = LoadElementMods();
 
         m_extensions = std::make_unique<ExtensionsPanel>(
-            [this]() { NavigateTo(L"https://chromewebstore.google.com/"); },
+            [this]() { NavigateTo(L"https://chromewebstore.google.com/category/extensions"); },
             [this](const std::wstring& urlOrId) { StartChromeStoreInstall(urlOrId); },
             [this]() { PromptLoadUnpackedExtension(); },
             [this](const std::wstring& id, bool enable) { ToggleBrowserExtension(id, enable); },
@@ -2014,6 +2014,12 @@ private:
                         break;
                     }
                 }
+                if (entry.folderPath.empty() && !entry.id.empty()) {
+                    std::wstring fallbackDir = GetManagedExtensionsDir() + L"\\" + entry.id;
+                    if (FolderHasExtensionManifest(fallbackDir)) {
+                        entry.folderPath = fallbackDir;
+                    }
+                }
                 if (!entry.folderPath.empty()) {
                     EnrichExtensionFromManifest(entry.folderPath, entry);
                 }
@@ -2034,6 +2040,11 @@ private:
         if (!FolderHasExtensionManifest(folderPath)) {
             if (m_extensions) m_extensions->SetStatus(L"Selected folder has no manifest.json.", true, false);
             if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"error", L"Missing manifest.json");
+            return;
+        }
+        if (FolderIsChromeTheme(folderPath)) {
+            if (m_extensions) m_extensions->SetStatus(L"Chrome themes are not supported on Nanami Browser.", true, false);
+            if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"error", L"Themes are not supported");
             return;
         }
         ICoreWebView2Profile7* profile7 = GetProfile7();
@@ -2469,7 +2480,7 @@ private:
             }
 
             function usesChromeSpecificFeatures(combined) {
-                const rx = /\b(tab\s*(manager|organizer|suspender|discarder|groups?|switcher|session|saver|bar|strip|counter|limiter|wrangler|search)|one\s*tab|onetab|session\s*buddy|workona|great\s*suspender|vertical\s*tabs|tree\s*style\s*tab|new\s*tab\s*(page|override|dashboard|wallpaper|theme)|momentum\s*dash|bookmark\s*(manager|organizer|bar|sync|sidebar)|side\s*panel|chrome\s*side\s*panel|omnibox|chrome\s*sync|tab\s*groups)\b/i;
+                const rx = /\b(tab\s*(manager|organizer|suspender|discarder|groups?|switcher|session|saver|bar|strip|counter|limiter|wrangler|search)|one\s*tab|onetab|session\s*buddy|workona|great\s*suspender|vertical\s*tabs|tree\s*style\s*tab|new\s*tab|newtab|homepage|home\s*page|start\s*page|startpage|speed\s*dial|default\s*search\s*engine|momentum\s*dash|bookmarks?|sidebar|side\s*panel|chrome\s*side\s*panel|omnibox|chrome\s*sync|tab\s*groups)\b/i;
                 return rx.test(combined);
             }
 
@@ -2479,6 +2490,25 @@ private:
                 return rx.test(combined);
             }
 )JS" LR"JS(
+
+            function isThemeDetailPage(combined) {
+                const h1 = getVisibleH1();
+                const root = h1 ? (h1.closest('main, [role="main"], c-wiz') || document.body) : document.body;
+                if (!root) return false;
+                // On Chrome Web Store, extension detail pages show an "Extension" badge chip; themes do not.
+                const chips = root.querySelectorAll('a, button, span, div');
+                let hasExtBadge = false;
+                let hasShareOrRatings = false;
+                for (const el of chips) {
+                    if (el.children.length > 0 || !isVisibleEl(el)) continue;
+                    const t = (el.textContent || '').trim().toLowerCase();
+                    if (t === 'extension') hasExtBadge = true;
+                    if (t === 'share' || t.endsWith(' ratings') || t.endsWith(' rating')) hasShareOrRatings = true;
+                }
+                if (hasExtBadge) return false;
+                if (hasShareOrRatings) return true;
+                return /\b(google\s+chrome\s+theme|chrome\s+theme|browser\s+theme)\b/i.test(combined);
+            }
 
             function ensureBar(extId) {
                 if (!bar) {
@@ -2506,20 +2536,27 @@ private:
                 if (curId !== extId) {
                     curId = extId;
                     btn.disabled = false;
+                    btn.style.display = 'inline-block';
                     btn.style.background = '#3E91FF';
                     btn.dataset.done = '';
                 }
                 if (!btn.disabled && !btn.dataset.done) {
                     const extTitle = getExtensionTitle();
                     const combined = getStoreTextSample(extTitle);
-                    if (usesChromeSpecificFeatures(combined)) {
+                    if (isThemeDetailPage(combined)) {
+                        lbl.textContent = 'Chrome themes are not supported on Nanami Browser';
+                        btn.style.display = 'none';
+                    } else if (usesChromeSpecificFeatures(combined)) {
                         lbl.textContent = 'This extension utilizes tabs or another Chrome specific feature';
+                        btn.style.display = 'inline-block';
                         btn.textContent = 'Install Anyway';
                     } else if (hasBuiltInOverlap(combined)) {
                         lbl.textContent = 'This extension has features that are already present on Nanami Browser';
+                        btn.style.display = 'inline-block';
                         btn.textContent = 'Install Anyway';
                     } else {
                         lbl.textContent = extTitle;
+                        btn.style.display = 'inline-block';
                         btn.textContent = 'Install';
                     }
                 }
@@ -2546,6 +2583,7 @@ private:
                 }
             };
 
+)JS" LR"JS(
             function ensureCleanCss() {
                 if (document.getElementById('nanami-cws-clean-css')) return;
                 const st = document.createElement('style');
@@ -2562,14 +2600,43 @@ private:
             }
 
             function cleanStoreUi() {
+                // 0. Always land on Extensions (never Discover) and filter search results to extensions only
+                if (location.pathname === '/' || location.pathname === '' || location.pathname === '/themes' || location.pathname.startsWith('/category/themes')) {
+                    if (window.__nanamiLastRedirect !== '/category/extensions') {
+                        window.__nanamiLastRedirect = '/category/extensions';
+                        location.replace('/category/extensions');
+                        return;
+                    }
+                }
+                if (location.pathname.startsWith('/search/')) {
+                    const usp = new URLSearchParams(location.search);
+                    if (usp.get('itemTypes') !== 'EXTENSION') {
+                        usp.set('itemTypes', 'EXTENSION');
+                        const nextUrl = location.pathname + '?' + usp.toString();
+                        if (window.__nanamiLastSearchFix !== nextUrl) {
+                            window.__nanamiLastSearchFix = nextUrl;
+                            location.replace(nextUrl);
+                            return;
+                        }
+                    }
+                }
+
                 ensureCleanCss();
 
-                // 1. Hide "Themes" nav tab and any Themes links/buttons
+                // 1. Hide the Discover / Extensions / Themes top tab strip entirely, plus any Themes links/buttons
+                const tabLists = document.querySelectorAll('[role="tablist"], nav');
+                for (const tl of tabLists) {
+                    if (tl.closest && tl.closest('#nanami-cws-bar')) continue;
+                    const txt = (tl.textContent || '').toLowerCase();
+                    if (txt.includes('discover') && txt.includes('extensions')) {
+                        hideEl(tl);
+                    }
+                }
                 const navs = document.querySelectorAll('a, button, [role="tab"], [role="menuitem"]');
                 for (const el of navs) {
                     if (el.closest && el.closest('#nanami-cws-bar')) continue;
                     const txt = (el.textContent || '').trim().toLowerCase();
-                    if (txt === 'themes' || txt === 'theme') {
+                    if (txt === 'themes' || txt === 'theme' || txt === 'discover') {
                         hideEl(el);
                         continue;
                     }
@@ -2608,7 +2675,7 @@ private:
                         const hd = el.querySelector('h1, h2, h3');
                         if (hd) {
                             const ht = (hd.textContent || '').trim().toLowerCase();
-                            if (ht === 'themes' || ht.endsWith(' themes') || ht.includes('chrome themes')) {
+                            if (ht === 'themes' || ht.includes('theme') || ht.includes('wallpaper') || ht.includes('dark & black')) {
                                 hideEl(el);
                             }
                         }
@@ -2632,21 +2699,23 @@ private:
                 }
 
                 // 4. Clean search box placeholder ("Search extensions and themes" -> "Search extensions")
-                const inputs = document.querySelectorAll('input[placeholder], input[aria-label]');
+                const inputs = document.querySelectorAll('input, [role="combobox"], [role="searchbox"]');
                 for (const inp of inputs) {
-                    const ph = inp.getAttribute('placeholder') || '';
-                    if (/and\s+themes/i.test(ph)) {
-                        inp.setAttribute('placeholder', ph.replace(/\s*and\s+themes/i, ''));
-                    }
-                    const al = inp.getAttribute('aria-label') || '';
-                    if (/and\s+themes/i.test(al)) {
-                        inp.setAttribute('aria-label', al.replace(/\s*and\s+themes/i, ''));
+                    for (const attr of ['placeholder', 'aria-label', 'aria-placeholder', 'data-placeholder']) {
+                        const v = inp.getAttribute(attr);
+                        if (v && /and\s+themes/i.test(v)) {
+                            inp.setAttribute(attr, v.replace(/\s*and\s+themes/gi, ''));
+                        }
                     }
                 }
-                const spans = document.querySelectorAll('span, label, div');
-                for (const sp of spans) {
-                    if (sp.children.length === 0 && (sp.textContent || '').trim().toLowerCase() === 'search extensions and themes') {
-                        sp.textContent = 'Search extensions';
+                const hdr = document.querySelector('header, [role="banner"]') || document.body;
+                if (hdr) {
+                    const tw = document.createTreeWalker(hdr, NodeFilter.SHOW_TEXT);
+                    let tn;
+                    while ((tn = tw.nextNode())) {
+                        if (tn.nodeValue && /search\s+extensions\s+and\s+themes/i.test(tn.nodeValue)) {
+                            tn.nodeValue = tn.nodeValue.replace(/\s*and\s+themes/gi, '');
+                        }
                     }
                 }
             }
@@ -4942,7 +5011,7 @@ html:not(.nanami-has-kg) #rhs {
                 if (!toggleOff && m_shield) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
                     bool paused = !host.empty() && m_core.AdblockIsSitePaused(host);
-                    m_shield->Show(RailWidth(), host, paused, m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                    m_shield->Show(RailWidth(), host, paused, m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters, m_isStartPage ? L"" : m_currentUrl);
                 }
                 break;
             }

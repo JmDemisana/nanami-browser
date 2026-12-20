@@ -1,12 +1,28 @@
 #pragma once
 
 #include <windows.h>
+#include <atomic>
 #include <functional>
 #include <string>
 
 #include "gdi_buffer.h"
 
-// Samsung One UI inspired Ad Blocking slideout with master pill toggle slider and grouped cards.
+struct SiteSecurityAudit {
+    std::wstring url;
+    bool audited = false;
+    bool auditing = false;
+    bool failed = false;
+    bool isHttps = false;
+    bool hasHsts = false;
+    bool hasCsp = false;
+    bool hasFrameGuard = false;
+    bool hasNoSniff = false;
+    bool hasReferrerPolicy = false;
+    std::wstring grade;
+    std::wstring summary;
+};
+
+// Samsung One UI inspired Ad Blocking slideout with master pill toggle slider, grouped cards, and Site Security Audit.
 class ShieldPanel {
 public:
     using ToggleSiteCallback = std::function<void()>;
@@ -20,8 +36,9 @@ public:
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
-    void Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating);
+    void Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating, const std::wstring& currentUrl = L"");
     void UpdateState(const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating);
+    void StartAuditForUrl(const std::wstring& url);
     void Hide();
     bool IsVisible() const;
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
@@ -89,4 +106,8 @@ private:
     RECT m_youtubeRowRect{};
     RECT m_stealthRowRect{};
     RECT m_updateRowRect{};
+    RECT m_auditCardRect{};
+
+    SiteSecurityAudit m_audit;
+    std::atomic<uint64_t> m_auditSeq{ 0 };
 };

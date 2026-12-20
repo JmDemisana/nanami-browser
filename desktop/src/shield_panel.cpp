@@ -1,11 +1,20 @@
 #include "shield_panel.h"
 
+#include <winhttp.h>
+
 #include <algorithm>
 #include <string>
+#include <thread>
 
 namespace {
 
 constexpr wchar_t kShieldPanelClass[] = L"NanamiShieldSlideout";
+constexpr UINT WM_SHIELD_AUDIT_DONE = WM_APP + 51;
+
+struct AuditJobPayload {
+    uint64_t seq = 0;
+    SiteSecurityAudit audit;
+};
 
 // Samsung One UI Dark palette
 constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
@@ -19,6 +28,127 @@ constexpr COLORREF kSwitchOffTrack = RGB(0x4A, 0x4E, 0x5C);
 constexpr COLORREF kThumbWhite = RGB(0xFA, 0xFB, 0xFF);
 constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
 constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
+constexpr COLORREF kOkGreen = RGB(0x3E, 0xCF, 0x8E);
+constexpr COLORREF kOkGreenBg = RGB(0x15, 0x30, 0x25);
+constexpr COLORREF kWarnAmber = RGB(0xFF, 0xB8, 0x4D);
+constexpr COLORREF kWarnAmberBg = RGB(0x33, 0x27, 0x14);
+constexpr COLORREF kBadRed = RGB(0xFF, 0x6B, 0x6B);
+constexpr COLORREF kBadRedBg = RGB(0x36, 0x1A, 0x1E);
+
+std::wstring ToLowerAuditW(std::wstring s) {
+    for (wchar_t& c : s) {
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    return s;
+}
+
+std::wstring QueryHeaderValueW(HINTERNET hRequest, const wchar_t* name) {
+    DWORD size = 0;
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CUSTOM, name, WINHTTP_NO_OUTPUT_BUFFER, &size, WINHTTP_NO_HEADER_INDEX);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || size < sizeof(wchar_t)) return {};
+    std::wstring val(size / sizeof(wchar_t), L'\0');
+    if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CUSTOM, name, val.data(), &size, WINHTTP_NO_HEADER_INDEX)) {
+        while (!val.empty() && val.back() == L'\0') val.pop_back();
+        return val;
+    }
+    return {};
+}
+
+SiteSecurityAudit RunSiteSecurityAuditSync(const std::wstring& url) {
+    SiteSecurityAudit out;
+    out.url = url;
+    out.audited = true;
+    out.auditing = false;
+    out.isHttps = (url.rfind(L"https://", 0) == 0);
+
+    auto probe = [&](const wchar_t* method, DWORD& outStatus) -> bool {
+        URL_COMPONENTSW uc{};
+        uc.dwStructSize = sizeof(uc);
+        wchar_t hostBuf[256]{};
+        wchar_t pathBuf[2048]{};
+        uc.lpszHostName = hostBuf;
+        uc.dwHostNameLength = 256;
+        uc.lpszUrlPath = pathBuf;
+        uc.dwUrlPathLength = 2048;
+        if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return false;
+
+        HINTERNET hSession = WinHttpOpen(
+            L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSession) return false;
+        WinHttpSetTimeouts(hSession, 4000, 4000, 4000, 5000);
+
+        HINTERNET hConnect = WinHttpConnect(hSession, hostBuf, uc.nPort, 0);
+        if (!hConnect) { WinHttpCloseHandle(hSession); return false; }
+
+        DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+        HINTERNET hReq = WinHttpOpenRequest(hConnect, method, pathBuf, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (!hReq) { WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession); return false; }
+
+        DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+
+        bool ok = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                  WinHttpReceiveResponse(hReq, nullptr);
+        if (ok) {
+            DWORD stSize = sizeof(outStatus);
+            WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &outStatus, &stSize, WINHTTP_NO_HEADER_INDEX);
+            std::wstring hsts = QueryHeaderValueW(hReq, L"Strict-Transport-Security");
+            std::wstring csp = QueryHeaderValueW(hReq, L"Content-Security-Policy");
+            std::wstring xfo = QueryHeaderValueW(hReq, L"X-Frame-Options");
+            std::wstring xcto = ToLowerAuditW(QueryHeaderValueW(hReq, L"X-Content-Type-Options"));
+            std::wstring refPol = QueryHeaderValueW(hReq, L"Referrer-Policy");
+
+            out.hasHsts = !hsts.empty();
+            out.hasCsp = !csp.empty();
+            out.hasFrameGuard = !xfo.empty() || (ToLowerAuditW(csp).find(L"frame-ancestors") != std::wstring::npos);
+            out.hasNoSniff = (xcto.find(L"nosniff") != std::wstring::npos);
+            out.hasReferrerPolicy = !refPol.empty();
+        }
+
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return ok;
+    };
+
+    DWORD status = 0;
+    bool ok = probe(L"HEAD", status);
+    if (!ok || status == 405 || status == 501 || status == 403) {
+        DWORD st2 = 0;
+        if (probe(L"GET", st2)) {
+            ok = true;
+            status = st2;
+        }
+    }
+
+    if (!ok) {
+        out.failed = true;
+        out.grade = out.isHttps ? L"?" : L"F";
+        out.summary = out.isHttps ? L"HTTPS active (headers blocked)" : L"Unencrypted HTTP connection";
+        return out;
+    }
+
+    if (!out.isHttps) {
+        out.grade = L"F";
+        out.summary = L"Unencrypted HTTP connection";
+        return out;
+    }
+
+    int score = 50;
+    if (out.hasHsts) score += 15;
+    if (out.hasCsp) score += 15;
+    if (out.hasFrameGuard) score += 10;
+    if (out.hasNoSniff) score += 5;
+    if (out.hasReferrerPolicy) score += 5;
+
+    if (score >= 95) { out.grade = L"A+"; out.summary = L"Strong security headers"; }
+    else if (score >= 80) { out.grade = L"A"; out.summary = L"Well-protected HTTPS site"; }
+    else if (score >= 65) { out.grade = L"B"; out.summary = L"HTTPS active, good baseline"; }
+    else if (score >= 50) { out.grade = L"C"; out.summary = L"HTTPS active, headers missing"; }
+    else { out.grade = L"D"; out.summary = L"Weak security posture"; }
+    return out;
+}
 
 HFONT CreateShieldFluentFont(int px) {
     HFONT f = CreateFontW(
@@ -167,13 +297,45 @@ void ShieldPanel::ComputeLayout() {
     m_stealthRowRect = { pad, groupTop + rowH * 2, w - pad, groupTop + rowH * 3 };
     m_updateRowRect = { pad, groupTop + rowH * 3, w - pad, groupTop + rowH * 4 };
     m_groupRect = { pad, groupTop, w - pad, groupTop + rowH * 4 };
+
+    int auditTop = m_groupRect.bottom + Scale(16);
+    int auditH = Scale(196);
+    m_auditCardRect = { pad, auditTop, w - pad, auditTop + auditH };
 }
 
 void ShieldPanel::DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const {
     DrawOneUiToggleAnimated(m_hwnd, hdc, static_cast<uint64_t>(trackRc.top), trackRc, isOn, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
 }
 
-void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating) {
+void ShieldPanel::StartAuditForUrl(const std::wstring& url) {
+    if (url.empty() || (url.rfind(L"http://", 0) != 0 && url.rfind(L"https://", 0) != 0)) {
+        ++m_auditSeq;
+        m_audit = {};
+        if (IsVisible()) InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (m_audit.url == url && (m_audit.audited || m_audit.auditing)) return;
+
+    uint64_t seq = ++m_auditSeq;
+    m_audit = {};
+    m_audit.url = url;
+    m_audit.auditing = true;
+    m_audit.isHttps = (url.rfind(L"https://", 0) == 0);
+    m_audit.summary = L"Auditing security headers...";
+    if (IsVisible()) InvalidateRect(m_hwnd, nullptr, FALSE);
+
+    HWND targetHwnd = m_hwnd;
+    std::thread([targetHwnd, seq, url]() {
+        auto* payload = new AuditJobPayload{ seq, RunSiteSecurityAuditSync(url) };
+        if (IsWindow(targetHwnd)) {
+            PostMessageW(targetHwnd, WM_SHIELD_AUDIT_DONE, 0, reinterpret_cast<LPARAM>(payload));
+        } else {
+            delete payload;
+        }
+    }).detach();
+}
+
+void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating, const std::wstring& currentUrl) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -189,6 +351,7 @@ void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, b
     m_hovered = HitZone::None;
     m_isHiding = false;
     Reposition(railWidthPx);
+    StartAuditForUrl(currentUrl);
 
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
     SetForegroundWindow(m_hwnd);
@@ -378,6 +541,91 @@ void ShieldPanel::Paint(HDC screenDc) {
     SetTextColor(hdc, kTextMuted);
     DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
+    // Site Security Audit One UI Card
+    if (m_auditCardRect.bottom <= h - Scale(6)) {
+        FillSmoothRoundRect(hdc, m_auditCardRect, static_cast<float>(Scale(16)), kCardBg);
+
+        int ax = m_auditCardRect.left + Scale(16);
+        int ay = m_auditCardRect.top + Scale(12);
+        int aRight = m_auditCardRect.right - Scale(16);
+
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT aTitleRc{ ax, ay, aRight - Scale(46), ay + Scale(20) };
+        DrawTextW(hdc, L"Site security audit", -1, &aTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        std::wstring aSub = m_host.empty()
+            ? L"Open a website to inspect headers"
+            : (m_audit.auditing ? L"Auditing security headers..." : (m_audit.summary.empty() ? m_host : m_audit.summary));
+        RECT aSubRc{ ax, ay + Scale(20), aRight - Scale(46), ay + Scale(36) };
+        DrawTextW(hdc, aSub.c_str(), -1, &aSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        // Grade badge pill on top right
+        if (!m_host.empty() && (m_audit.audited || m_audit.auditing)) {
+            std::wstring gText = m_audit.auditing ? L"..." : (m_audit.grade.empty() ? L"?" : m_audit.grade);
+            COLORREF gBg = kMasterOnBg;
+            COLORREF gFg = kOneUiBlue;
+            if (gText == L"A+" || gText == L"A") { gBg = kOkGreenBg; gFg = kOkGreen; }
+            else if (gText == L"B") { gBg = kMasterOnBg; gFg = kOneUiBlue; }
+            else if (gText == L"C" || gText == L"?") { gBg = kWarnAmberBg; gFg = kWarnAmber; }
+            else if (gText == L"D" || gText == L"F") { gBg = kBadRedBg; gFg = kBadRed; }
+
+            RECT badgeRc{ aRight - Scale(38), ay + Scale(2), aRight, ay + Scale(30) };
+            FillSmoothRoundRect(hdc, badgeRc, static_cast<float>(Scale(9)), gBg);
+            SelectObject(hdc, m_titleFont);
+            SetTextColor(hdc, gFg);
+            DrawTextW(hdc, gText.c_str(), -1, &badgeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+
+        RECT aDiv{ ax, ay + Scale(44), aRight, ay + Scale(45) };
+        FillRect(hdc, &aDiv, m_divBrush);
+
+        auto drawAuditRow = [&](int rowIdx, const wchar_t* label, const wchar_t* val, int state) {
+            // state: 0 muted, 1 ok, 2 warn, 3 bad
+            int ry = ay + Scale(52) + rowIdx * Scale(25);
+            COLORREF col = (state == 1) ? kOkGreen : (state == 2 ? kWarnAmber : (state == 3 ? kBadRed : kTextMuted));
+            const wchar_t* glyph = (state == 1) ? L"\uE73E" : (state == 2 ? L"\uE7BA" : (state == 3 ? L"\uE711" : L"\uE946"));
+
+            SelectObject(hdc, m_smallIconFont);
+            SetTextColor(hdc, col);
+            RECT gRc{ ax, ry, ax + Scale(16), ry + Scale(20) };
+            DrawTextW(hdc, glyph, 1, &gRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(hdc, m_subFont);
+            SetTextColor(hdc, kTextPrimary);
+            RECT lRc{ ax + Scale(22), ry, aRight - Scale(74), ry + Scale(20) };
+            DrawTextW(hdc, label, -1, &lRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            SetTextColor(hdc, col);
+            RECT vRc{ aRight - Scale(74), ry, aRight, ry + Scale(20) };
+            DrawTextW(hdc, val, -1, &vRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        };
+
+        if (m_host.empty()) {
+            drawAuditRow(0, L"HTTPS encryption", L"-", 0);
+            drawAuditRow(1, L"HSTS transport lock", L"-", 0);
+            drawAuditRow(2, L"Content Security Policy", L"-", 0);
+            drawAuditRow(3, L"Clickjacking guard", L"-", 0);
+            drawAuditRow(4, L"MIME sniff & Referrer", L"-", 0);
+        } else if (m_audit.auditing) {
+            drawAuditRow(0, L"HTTPS encryption", m_audit.isHttps ? L"Active" : L"HTTP", m_audit.isHttps ? 1 : 3);
+            drawAuditRow(1, L"HSTS transport lock", L"Checking...", 0);
+            drawAuditRow(2, L"Content Security Policy", L"Checking...", 0);
+            drawAuditRow(3, L"Clickjacking guard", L"Checking...", 0);
+            drawAuditRow(4, L"MIME sniff & Referrer", L"Checking...", 0);
+        } else {
+            drawAuditRow(0, L"HTTPS encryption", m_audit.isHttps ? L"Active" : L"Insecure", m_audit.isHttps ? 1 : 3);
+            drawAuditRow(1, L"HSTS transport lock", m_audit.failed ? L"Unknown" : (m_audit.hasHsts ? L"Enabled" : L"Missing"), m_audit.failed ? 0 : (m_audit.hasHsts ? 1 : 2));
+            drawAuditRow(2, L"Content Security Policy", m_audit.failed ? L"Unknown" : (m_audit.hasCsp ? L"Active" : L"Missing"), m_audit.failed ? 0 : (m_audit.hasCsp ? 1 : 2));
+            drawAuditRow(3, L"Clickjacking guard", m_audit.failed ? L"Unknown" : (m_audit.hasFrameGuard ? L"Protected" : L"Missing"), m_audit.failed ? 0 : (m_audit.hasFrameGuard ? 1 : 2));
+            int mrState = m_audit.failed ? 0 : ((m_audit.hasNoSniff && m_audit.hasReferrerPolicy) ? 1 : ((m_audit.hasNoSniff || m_audit.hasReferrerPolicy) ? 2 : 2));
+            const wchar_t* mrVal = m_audit.failed ? L"Unknown" : ((m_audit.hasNoSniff && m_audit.hasReferrerPolicy) ? L"Hardened" : ((m_audit.hasNoSniff || m_audit.hasReferrerPolicy) ? L"Partial" : L"Missing"));
+            drawAuditRow(4, L"MIME sniff & Referrer", mrVal, mrState);
+        }
+    }
+
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
     m_buf.End(screenDc, w, h);
@@ -398,6 +646,18 @@ LRESULT CALLBACK ShieldPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
 LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_SHIELD_AUDIT_DONE: {
+            auto* payload = reinterpret_cast<AuditJobPayload*>(lParam);
+            if (payload) {
+                if (payload->seq == m_auditSeq.load()) {
+                    m_audit = std::move(payload->audit);
+                    if (IsVisible()) InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                delete payload;
+            }
+            return 0;
+        }
+
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) Hide();
             return 0;

@@ -4451,10 +4451,97 @@ fun NanamiBrowserScreen(
         // Samsung One UI Ad Blocking drawer
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Shield, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             val host = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
+            val auditUrl = if (isStartPage) "" else currentUrl
             var paused by remember(host) { mutableStateOf(host.isNotEmpty() && NanamiCore.adblockIsSitePaused(host)) }
             val isOn = !paused
+            var auditBusy by remember(auditUrl) { mutableStateOf(false) }
+            var auditFailed by remember(auditUrl) { mutableStateOf(false) }
+            var auditHttps by remember(auditUrl) { mutableStateOf(auditUrl.startsWith("https://")) }
+            var auditHsts by remember(auditUrl) { mutableStateOf(false) }
+            var auditCsp by remember(auditUrl) { mutableStateOf(false) }
+            var auditFrame by remember(auditUrl) { mutableStateOf(false) }
+            var auditNoSniff by remember(auditUrl) { mutableStateOf(false) }
+            var auditReferrer by remember(auditUrl) { mutableStateOf(false) }
+            var auditGrade by remember(auditUrl) { mutableStateOf("") }
+            var auditSummary by remember(auditUrl) { mutableStateOf("") }
+
+            LaunchedEffect(activeDrawer, auditUrl) {
+                if (activeDrawer != ActiveDrawer.Shield) return@LaunchedEffect
+                if (!(auditUrl.startsWith("http://") || auditUrl.startsWith("https://"))) {
+                    auditBusy = false
+                    auditGrade = ""
+                    auditSummary = ""
+                    return@LaunchedEffect
+                }
+                auditBusy = true
+                auditFailed = false
+                auditHttps = auditUrl.startsWith("https://")
+                val res = withContext(Dispatchers.IO) {
+                    fun probe(method: String): Pair<Int, Map<String, String>>? {
+                        return runCatching {
+                            val conn = (java.net.URL(auditUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                requestMethod = method
+                                instanceFollowRedirects = true
+                                connectTimeout = 4000
+                                readTimeout = 4500
+                                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                            }
+                            val code = conn.responseCode
+                            val map = mutableMapOf<String, String>()
+                            conn.headerFields?.forEach { (k, v) ->
+                                if (k != null && !v.isNullOrEmpty()) map[k.lowercase()] = v.joinToString("; ")
+                            }
+                            conn.disconnect()
+                            code to map
+                        }.getOrNull()
+                    }
+                    var r = probe("HEAD")
+                    if (r == null || r.first == 405 || r.first == 501 || r.first == 403) {
+                        probe("GET")?.let { r = it }
+                    }
+                    r
+                }
+                auditBusy = false
+                if (res == null) {
+                    auditFailed = true
+                    auditGrade = if (auditHttps) "?" else "F"
+                    auditSummary = if (auditHttps) "HTTPS active (headers blocked)" else "Unencrypted HTTP connection"
+                } else {
+                    val hdrs = res.second
+                    val hsts = !hdrs["strict-transport-security"].isNullOrBlank()
+                    val csp = hdrs["content-security-policy"].orEmpty()
+                    val xfo = !hdrs["x-frame-options"].isNullOrBlank()
+                    val frame = xfo || csp.lowercase().contains("frame-ancestors")
+                    val nosniff = hdrs["x-content-type-options"].orEmpty().lowercase().contains("nosniff")
+                    val refPol = !hdrs["referrer-policy"].isNullOrBlank()
+                    auditHsts = hsts
+                    auditCsp = csp.isNotBlank()
+                    auditFrame = frame
+                    auditNoSniff = nosniff
+                    auditReferrer = refPol
+                    if (!auditHttps) {
+                        auditGrade = "F"
+                        auditSummary = "Unencrypted HTTP connection"
+                    } else {
+                        var score = 50
+                        if (hsts) score += 15
+                        if (csp.isNotBlank()) score += 15
+                        if (frame) score += 10
+                        if (nosniff) score += 5
+                        if (refPol) score += 5
+                        when {
+                            score >= 95 -> { auditGrade = "A+"; auditSummary = "Strong security headers" }
+                            score >= 80 -> { auditGrade = "A"; auditSummary = "Well-protected HTTPS site" }
+                            score >= 65 -> { auditGrade = "B"; auditSummary = "HTTPS active, good baseline" }
+                            score >= 50 -> { auditGrade = "C"; auditSummary = "HTTPS active, headers missing" }
+                            else -> { auditGrade = "D"; auditSummary = "Weak security posture" }
+                        }
+                    }
+                }
+            }
+
             SlideoutShell(railOffset, sidebarOnRight, "Ad Blocking", onDismiss = { activeDrawer = ActiveDrawer.None }) {
-                Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -4551,6 +4638,87 @@ fun NanamiBrowserScreen(
                                 webViewRef?.evaluateJavascript("window.__nanamiAntiAdblockStealth = $it;", null)
                                 if (!isStartPage) webViewRef?.reload()
                             })
+                        }
+                    }
+
+                    // Site Security Audit One UI Card
+                    val okCol = Color(0xFF3ECF8E)
+                    val okBg = Color(0xFF153025)
+                    val warnCol = Color(0xFFFFB84D)
+                    val warnBg = Color(0xFF332714)
+                    val badCol = Color(0xFFFF6B6B)
+                    val badBg = Color(0xFF361A1E)
+                    val gradeBg = when (auditGrade) {
+                        "A+", "A" -> okBg
+                        "B" -> MasterOnBg
+                        "C", "?" -> warnBg
+                        "D", "F" -> badBg
+                        else -> MasterOnBg
+                    }
+                    val gradeFg = when (auditGrade) {
+                        "A+", "A" -> okCol
+                        "B" -> OneUiBlue
+                        "C", "?" -> warnCol
+                        "D", "F" -> badCol
+                        else -> OneUiBlue
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Site security audit", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    when {
+                                        host.isEmpty() -> "Open a website to inspect headers"
+                                        auditBusy -> "Auditing security headers..."
+                                        auditSummary.isNotBlank() -> auditSummary
+                                        else -> host
+                                    },
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (host.isNotEmpty() && (auditBusy || auditGrade.isNotBlank())) {
+                                Box(
+                                    modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(gradeBg).padding(horizontal = 10.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(if (auditBusy) "..." else auditGrade, color = gradeFg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(RailDivider))
+                        @Composable
+                        fun AuditItemRow(label: String, value: String, color: Color) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                Text(value, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        if (host.isEmpty()) {
+                            AuditItemRow("HTTPS encryption", "-", TextMuted)
+                            AuditItemRow("HSTS transport lock", "-", TextMuted)
+                            AuditItemRow("Content Security Policy", "-", TextMuted)
+                            AuditItemRow("Clickjacking guard", "-", TextMuted)
+                            AuditItemRow("MIME sniff & Referrer", "-", TextMuted)
+                        } else if (auditBusy) {
+                            AuditItemRow("HTTPS encryption", if (auditHttps) "Active" else "HTTP", if (auditHttps) okCol else badCol)
+                            AuditItemRow("HSTS transport lock", "Checking...", TextMuted)
+                            AuditItemRow("Content Security Policy", "Checking...", TextMuted)
+                            AuditItemRow("Clickjacking guard", "Checking...", TextMuted)
+                            AuditItemRow("MIME sniff & Referrer", "Checking...", TextMuted)
+                        } else {
+                            AuditItemRow("HTTPS encryption", if (auditHttps) "Active" else "Insecure", if (auditHttps) okCol else badCol)
+                            AuditItemRow("HSTS transport lock", if (auditFailed) "Unknown" else if (auditHsts) "Enabled" else "Missing", if (auditFailed) TextMuted else if (auditHsts) okCol else warnCol)
+                            AuditItemRow("Content Security Policy", if (auditFailed) "Unknown" else if (auditCsp) "Active" else "Missing", if (auditFailed) TextMuted else if (auditCsp) okCol else warnCol)
+                            AuditItemRow("Clickjacking guard", if (auditFailed) "Unknown" else if (auditFrame) "Protected" else "Missing", if (auditFailed) TextMuted else if (auditFrame) okCol else warnCol)
+                            val mrText = if (auditFailed) "Unknown" else if (auditNoSniff && auditReferrer) "Hardened" else if (auditNoSniff || auditReferrer) "Partial" else "Missing"
+                            val mrCol = if (auditFailed) TextMuted else if (auditNoSniff && auditReferrer) okCol else warnCol
+                            AuditItemRow("MIME sniff & Referrer", mrText, mrCol)
                         }
                     }
                 }

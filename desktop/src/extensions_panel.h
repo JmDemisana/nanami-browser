@@ -1,7 +1,10 @@
 #pragma once
 
 #include <windows.h>
+#include <gdiplus.h>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -47,6 +50,7 @@ private:
         RECT removeRect{};
         RECT toggleRect{};
         bool hasPage = false;
+        bool isPopup = false;
         std::wstring pageUrl;
     };
 
@@ -103,6 +107,7 @@ private:
     int m_hoveredRowAction = 0; // 0 none, 1 open, 2 remove, 3 toggle
 
     GdiDoubleBuffer m_buf;
+    std::map<std::wstring, std::unique_ptr<Gdiplus::Bitmap>> m_iconCache;
     HFONT m_headerFont = nullptr;
     HFONT m_titleFont = nullptr;
     HFONT m_subFont = nullptr;

@@ -10,6 +10,7 @@ struct ExtensionEntry {
     std::wstring version;
     std::wstring description;
     std::wstring folderPath;
+    std::wstring iconPath;
     std::wstring popupPage;
     std::wstring optionsPage;
     bool enabled = true;
@@ -37,5 +38,6 @@ bool DownloadAndUnpackChromeStoreExtension(
 
 void EnrichExtensionFromManifest(const std::wstring& folderPath, ExtensionEntry& entry);
 bool FolderHasExtensionManifest(const std::wstring& folderPath);
+bool FolderIsChromeTheme(const std::wstring& folderPath);
 void DeleteManagedExtensionFolder(const std::wstring& folderPath);
 std::wstring PickExtensionFolderDialog(HWND owner);

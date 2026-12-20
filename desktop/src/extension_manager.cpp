@@ -529,6 +529,13 @@ bool FolderHasExtensionManifest(const std::wstring& folderPath) {
     return fs::exists(fs::path(folderPath) / L"manifest.json", ec);
 }
 
+bool FolderIsChromeTheme(const std::wstring& folderPath) {
+    if (folderPath.empty()) return false;
+    std::string json = ReadSmallFileUtf8(fs::path(folderPath) / L"manifest.json");
+    if (json.empty()) return false;
+    return !ExtractTopLevelJsonObject(json, "theme").empty();
+}
+
 bool DownloadAndUnpackChromeStoreExtension(
     const std::wstring& storeId,
     std::wstring& outFolder,
@@ -594,6 +601,12 @@ bool DownloadAndUnpackChromeStoreExtension(
         return false;
     }
 
+    if (FolderIsChromeTheme(targetDir.wstring())) {
+        fs::remove_all(targetDir, ec);
+        outError = L"Chrome themes are not supported on Nanami Browser.";
+        return false;
+    }
+
     outFolder = targetDir.wstring();
     return true;
 }
@@ -621,6 +634,39 @@ void EnrichExtensionFromManifest(const std::wstring& folderPath, ExtensionEntry&
     if (!actionObj.empty()) {
         std::string popup = ExtractTopLevelJsonString(actionObj, "default_popup");
         if (!popup.empty()) entry.popupPage = Utf8ToWide(popup);
+    }
+
+    // Resolve extension icon path from manifest.json ("icons" or action "default_icon")
+    auto tryResolveIconRel = [&](const std::string& rel) -> bool {
+        if (rel.empty()) return false;
+        std::wstring wrel = Utf8ToWide(rel);
+        while (!wrel.empty() && (wrel.front() == L'/' || wrel.front() == L'\\')) wrel.erase(0, 1);
+        for (auto& ch : wrel) if (ch == L'/') ch = L'\\';
+        std::error_code ec;
+        fs::path full = folder / wrel;
+        if (fs::exists(full, ec) && fs::is_regular_file(full, ec)) {
+            entry.iconPath = full.wstring();
+            return true;
+        }
+        return false;
+    };
+    std::string iconsObj = ExtractTopLevelJsonObject(json, "icons");
+    static const char* kIconSizes[] = { "48", "64", "32", "128", "96", "38", "24", "19", "16" };
+    if (!iconsObj.empty()) {
+        for (const char* sz : kIconSizes) {
+            if (tryResolveIconRel(ExtractTopLevelJsonString(iconsObj, sz))) break;
+        }
+    }
+    if (entry.iconPath.empty() && !actionObj.empty()) {
+        std::string defIconStr = ExtractTopLevelJsonString(actionObj, "default_icon");
+        if (!tryResolveIconRel(defIconStr)) {
+            std::string defIconObj = ExtractTopLevelJsonObject(actionObj, "default_icon");
+            if (!defIconObj.empty()) {
+                for (const char* sz : kIconSizes) {
+                    if (tryResolveIconRel(ExtractTopLevelJsonString(defIconObj, sz))) break;
+                }
+            }
+        }
     }
 
     std::string optPage = ExtractTopLevelJsonString(json, "options_page");
