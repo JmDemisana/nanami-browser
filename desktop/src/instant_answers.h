@@ -417,59 +417,87 @@ inline SpotlightInstantAnswer TryEvaluateInstantMath(const std::wstring& raw) {
 inline SpotlightInstantAnswer FetchQuickAnswer(const std::wstring& raw) {
     SpotlightInstantAnswer out;
     std::wstring trimmed = detail::TrimStrW(raw);
-    if (trimmed.size() < 4 || trimmed.size() > 140) return out;
+    if (trimmed.size() < 2 || trimmed.size() > 140) return out;
     if (trimmed.find(L"://") != std::wstring::npos || trimmed.find(L'.') != std::wstring::npos) return out;
 
     std::wstring low = detail::ToLowerStrW(trimmed);
 
-    // 1. Dictionary lookup: "define X", "definition of X", "meaning of X", "X definition", "X meaning"
-    std::wstring defWord;
-    if (low.rfind(L"define ", 0) == 0) defWord = detail::TrimStrW(low.substr(7));
-    else if (low.rfind(L"definition of ", 0) == 0) defWord = detail::TrimStrW(low.substr(14));
-    else if (low.rfind(L"meaning of ", 0) == 0) defWord = detail::TrimStrW(low.substr(11));
-    else if (low.size() > 11 && low.compare(low.size() - 11, 11, L" definition") == 0) defWord = detail::TrimStrW(low.substr(0, low.size() - 11));
-    else if (low.size() > 8 && low.compare(low.size() - 8, 8, L" meaning") == 0) defWord = detail::TrimStrW(low.substr(0, low.size() - 8));
+    // Strip optional conversational prefixes so we look up the actual concept/subject
+    // (e.g. "what is love" -> "love", "who is twice" -> "twice", "define empathy" -> "empathy")
+    bool explicitDefine = false;
+    bool strippedPrefix = false;
+    std::wstring subject = trimmed;
 
-    if (!defWord.empty() && defWord.find(L' ') == std::wstring::npos && defWord.size() <= 40) {
-        bool alphaOnly = true;
-        for (wchar_t ch : defWord) {
-            if (!iswalpha(ch) && ch != L'-') { alphaOnly = false; break; }
+    auto stripLeading = [&](const wchar_t* prefix, bool isDef) {
+        size_t len = wcslen(prefix);
+        if (low.size() > len && low.rfind(prefix, 0) == 0) {
+            subject = detail::TrimStrW(trimmed.substr(len));
+            strippedPrefix = true;
+            if (isDef) explicitDefine = true;
+            return true;
         }
-        if (alphaOnly) {
-            std::string body;
-            std::wstring url = L"https://api.dictionaryapi.dev/api/v2/entries/en/" + detail::UrlEncodeUtf8W(defWord);
-            if (DownloadUrlBytes(url, body) && !body.empty() && body[0] == '[') {
-                std::wstring word = detail::ExtractJsonStringField(body, "word");
-                std::wstring pos = detail::ExtractJsonStringField(body, "partOfSpeech");
-                std::wstring def = detail::ExtractJsonStringField(body, "definition");
-                if (!def.empty()) {
-                    out.valid = true;
-                    out.isMath = false;
-                    out.badge = L"DEFINE";
-                    out.title = (word.empty() ? defWord : word) + (pos.empty() ? L"" : (L" (" + pos + L")"));
-                    out.subtitle = def;
-                    out.copyText = def;
-                    return out;
-                }
-            }
+        return false;
+    };
+
+    if (!stripLeading(L"define ", true) &&
+        !stripLeading(L"definition of ", true) &&
+        !stripLeading(L"meaning of ", true) &&
+        !stripLeading(L"what is ", true) &&
+        !stripLeading(L"what's ", true) &&
+        !stripLeading(L"whats ", true) &&
+        !stripLeading(L"what are ", true) &&
+        !stripLeading(L"who is ", false) &&
+        !stripLeading(L"who was ", false) &&
+        !stripLeading(L"where is ", false)) {
+        if (low.size() > 11 && low.compare(low.size() - 11, 11, L" definition") == 0) {
+            subject = detail::TrimStrW(trimmed.substr(0, trimmed.size() - 11));
+            explicitDefine = true;
+            strippedPrefix = true;
+        } else if (low.size() > 8 && low.compare(low.size() - 8, 8, L" meaning") == 0) {
+            subject = detail::TrimStrW(trimmed.substr(0, trimmed.size() - 8));
+            explicitDefine = true;
+            strippedPrefix = true;
         }
     }
 
-    // 2. Quick factual answers for question-style queries
-    bool looksLikeQuestion =
-        low.rfind(L"what is ", 0) == 0 || low.rfind(L"what's ", 0) == 0 || low.rfind(L"whats ", 0) == 0 ||
-        low.rfind(L"who is ", 0) == 0 || low.rfind(L"who was ", 0) == 0 ||
-        low.rfind(L"where is ", 0) == 0 || low.rfind(L"when was ", 0) == 0 ||
-        low.rfind(L"capital of ", 0) == 0 || low.rfind(L"how many ", 0) == 0 ||
-        low.rfind(L"how tall ", 0) == 0 || low.rfind(L"how old ", 0) == 0 ||
-        (!low.empty() && low.back() == L'?');
+    while (!subject.empty() && (subject.back() == L'?' || subject.back() == L'.')) subject.pop_back();
+    if (strippedPrefix) {
+        std::wstring subLow = detail::ToLowerStrW(subject);
+        if (subLow.rfind(L"a ", 0) == 0) subject = subject.substr(2);
+        else if (subLow.rfind(L"an ", 0) == 0) subject = subject.substr(3);
+        else if (subLow.rfind(L"the ", 0) == 0) subject = subject.substr(4);
+    }
+    subject = detail::TrimStrW(subject);
+    if (subject.size() < 2) return out;
 
-    if (!looksLikeQuestion) return out;
-
-    // 2a. DuckDuckGo Instant Answer API
-    {
+    auto tryDictionary = [&](const std::wstring& wordRaw) -> bool {
+        std::wstring w = detail::ToLowerStrW(wordRaw);
+        if (w.empty() || w.find(L' ') != std::wstring::npos || w.size() > 40) return false;
+        for (wchar_t ch : w) {
+            if (!iswalpha(ch) && ch != L'-') return false;
+        }
         std::string body;
-        std::wstring ddgUrl = L"https://api.duckduckgo.com/?q=" + detail::UrlEncodeUtf8W(trimmed) + L"&format=json&no_html=1&skip_disambig=1";
+        std::wstring url = L"https://api.dictionaryapi.dev/api/v2/entries/en/" + detail::UrlEncodeUtf8W(w);
+        if (DownloadUrlBytes(url, body) && !body.empty() && body[0] == '[') {
+            std::wstring word = detail::ExtractJsonStringField(body, "word");
+            std::wstring pos = detail::ExtractJsonStringField(body, "partOfSpeech");
+            std::wstring def = detail::ExtractJsonStringField(body, "definition");
+            if (!def.empty()) {
+                out.valid = true;
+                out.isMath = false;
+                out.badge = L"DEFINE";
+                out.title = (word.empty() ? w : word) + (pos.empty() ? L"" : (L" (" + pos + L")"));
+                out.subtitle = def;
+                out.copyText = def;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto tryDuckDuckGo = [&](const std::wstring& q) -> bool {
+        std::string body;
+        std::wstring ddgUrl = L"https://api.duckduckgo.com/?q=" + detail::UrlEncodeUtf8W(q) + L"&format=json&no_html=1&skip_disambig=1";
         if (DownloadUrlBytes(ddgUrl, body) && !body.empty()) {
             std::wstring ans = detail::ExtractJsonStringField(body, "Answer");
             std::wstring absTxt = detail::ExtractJsonStringField(body, "AbstractText");
@@ -481,33 +509,26 @@ inline SpotlightInstantAnswer FetchQuickAnswer(const std::wstring& raw) {
                 out.valid = true;
                 out.isMath = false;
                 out.badge = L"ANSWER";
-                out.title = !heading.empty() ? heading : (!ans.empty() ? ans : trimmed);
+                out.title = !heading.empty() ? heading : (!ans.empty() ? ans : q);
                 out.subtitle = best;
                 out.copyText = best;
-                return out;
+                return true;
             }
         }
-    }
+        return false;
+    };
 
-    // 2b. Wikipedia REST Summary fallback for "what is X" / "who is X" / "who was X" / "where is X"
-    std::wstring topic;
-    if (low.rfind(L"what is ", 0) == 0) topic = detail::TrimStrW(trimmed.substr(8));
-    else if (low.rfind(L"who is ", 0) == 0) topic = detail::TrimStrW(trimmed.substr(7));
-    else if (low.rfind(L"who was ", 0) == 0) topic = detail::TrimStrW(trimmed.substr(8));
-    else if (low.rfind(L"where is ", 0) == 0) topic = detail::TrimStrW(trimmed.substr(9));
-    while (!topic.empty() && (topic.back() == L'?' || topic.back() == L'.')) topic.pop_back();
-    std::wstring topicLow = detail::ToLowerStrW(topic);
-    if (topicLow.rfind(L"a ", 0) == 0) topic = topic.substr(2);
-    else if (topicLow.rfind(L"an ", 0) == 0) topic = topic.substr(3);
-    else if (topicLow.rfind(L"the ", 0) == 0) topic = topic.substr(4);
-    topic = detail::TrimStrW(topic);
-
-    if (!topic.empty() && topic.size() <= 64) {
+    auto tryWikipedia = [&](const std::wstring& topic) -> bool {
+        if (topic.empty() || topic.size() > 64) return false;
         std::wstring slug = topic;
         for (auto& ch : slug) if (ch == L' ') ch = L'_';
         std::string body;
         std::wstring wikiUrl = L"https://en.wikipedia.org/api/rest_v1/page/summary/" + detail::UrlEncodeUtf8W(slug);
         if (DownloadUrlBytes(wikiUrl, body) && !body.empty()) {
+            std::wstring pageType = detail::ExtractJsonStringField(body, "type");
+            if (pageType == L"disambiguation" || pageType == L"https://mediawiki.org/wiki/HyperSwitch/errors/not_found") {
+                return false;
+            }
             std::wstring wTitle = detail::ExtractJsonStringField(body, "title");
             std::wstring extract = detail::ExtractJsonStringField(body, "extract");
             if (!extract.empty()) {
@@ -518,10 +539,24 @@ inline SpotlightInstantAnswer FetchQuickAnswer(const std::wstring& raw) {
                 out.title = wTitle.empty() ? topic : wTitle;
                 out.subtitle = extract;
                 out.copyText = extract;
-                return out;
+                return true;
             }
         }
-    }
+        return false;
+    };
+
+    // 1. If user explicitly asked for a definition ("define X", "what is X"), try Dictionary first for single words
+    if (explicitDefine && tryDictionary(subject)) return out;
+
+    // 2. Try DuckDuckGo Instant Answer for any query (using stripped subject if "what is / who is", else full query)
+    std::wstring ddgQuery = strippedPrefix ? subject : trimmed;
+    if (tryDuckDuckGo(ddgQuery)) return out;
+
+    // 3. Fallback: Wikipedia summary for the subject (works for any person, band, concept, place, game, etc.)
+    if (tryWikipedia(subject)) return out;
+
+    // 4. Final fallback: single-word dictionary definition even without typing "define"
+    if (!explicitDefine && tryDictionary(subject)) return out;
 
     return out;
 }
