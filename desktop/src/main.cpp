@@ -497,6 +497,9 @@ public:
                     StartUpdateCheck(false);
                 } else if (item == SettingsItemId::InstallRotator) {
                     StartUpdateCheck(true);
+                } else if (item == SettingsItemId::OpenMicrosoftReferral) {
+                    if (m_settings && m_settings->IsVisible()) m_settings->Hide();
+                    NavigateTo(L"https://rewards.bing.com/welcome?rh=7GJ-rluSLLA&ref=rafsrchae");
                 } else if (item == SettingsItemId::NewWindow) {
                     SpawnNewBrowserWindow(L"");
                 }

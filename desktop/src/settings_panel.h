@@ -22,7 +22,8 @@ enum class SettingsItemId {
     ToggleSidebarSide = 9,
     OpenSearchEngines = 10,
     ToggleAlwaysFocus = 11,
-    ToggleGlobalSpotlight = 12
+    ToggleGlobalSpotlight = 12,
+    OpenMicrosoftReferral = 13
 };
 
 // Samsung One UI inspired Settings slideout with grouped rounded cards + Search Engine sub-page.

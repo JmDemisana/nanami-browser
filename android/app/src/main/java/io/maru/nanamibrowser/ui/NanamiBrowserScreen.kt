@@ -4908,6 +4908,25 @@ fun NanamiBrowserScreen(
                                         checkUpdateChannel(rotator = true)
                                     }
                                     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                activeDrawer = ActiveDrawer.None
+                                                mobileRailOpen = false
+                                                navigate("https://rewards.bing.com/welcome?rh=7GJ-rluSLLA&ref=rafsrchae")
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    ) {
+                                        Text("Our Microsoft Referral", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "Consider signing up to Microsoft with our Rewards referral. This allows us to have rewards when you search as well. This is not a requirement.",
+                                            color = TextMuted,
+                                            fontSize = 11.sp,
+                                            lineHeight = 14.sp
+                                        )
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
                                     OneUiSettingsRow("New window", "Open a separate browser window") {
                                         activeDrawer = ActiveDrawer.None
                                         mobileRailOpen = false

@@ -383,6 +383,7 @@ void SettingsPanel::ComputeLayout() {
     pushG1(SettingsItemId::ToggleAgentBridge, L"Allow Antigravity control", m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off", m_agentBridgeEnabled, false, false, rowH);
     pushG1(SettingsItemId::CheckUpdates, L"Check for updates", L"Install latest stable release", false, false, false, rowH);
     pushG1(SettingsItemId::InstallRotator, L"Install latest rotator", L"Install latest testing build", true, false, false, rowH);
+    pushG1(SettingsItemId::OpenMicrosoftReferral, L"Our Microsoft Referral", L"Consider signing up to Microsoft with our Rewards referral. This allows us to have rewards when you search as well. This is not a requirement.", false, false, false, Scale(84));
     pushG1(SettingsItemId::NewWindow, L"New window", L"Open a separate browser window (Ctrl+N)", false, false, true, rowH);
     m_group1Rect = { pad, g1Top, w - pad, curY };
 
@@ -520,7 +521,7 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
         RECT rSub{ row.rect.left + Scale(16), row.rect.top + Scale(24), row.rect.right - rightPad, row.rect.bottom - Scale(5) };
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, row.accentSubtitle ? kOneUiBlue : kTextMuted);
-        UINT subFlags = (row.id == SettingsItemId::ToggleAlwaysFocus)
+        UINT subFlags = (row.id == SettingsItemId::ToggleAlwaysFocus || row.id == SettingsItemId::OpenMicrosoftReferral)
             ? (DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX)
             : (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         DrawTextW(hdc, row.subtitle.c_str(), -1, &rSub, subFlags);
