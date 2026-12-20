@@ -3746,6 +3746,11 @@ html:not(.nanami-has-kg) #rhs {
                         args->put_Cancel(TRUE);
                         std::wstring scheme = extTarget.substr(0, extTarget.find(L':'));
                         for (auto& ch : scheme) ch = static_cast<wchar_t>(towlower(ch));
+                        bool isExtScheme = (scheme == L"chrome-extension" || scheme == L"extension");
+                        if (isExtScheme) {
+                            NavigateTo(extTarget);
+                            return S_OK;
+                        }
                         bool unsafeScheme = (scheme == L"javascript" || scheme == L"vbscript" || scheme == L"file" ||
                                              scheme == L"ms-msdt" || scheme == L"search-ms");
                         if (!unsafeScheme) {
@@ -4078,6 +4083,10 @@ html:not(.nanami-has-kg) #rhs {
                     if (!isHttp) {
                         std::wstring scheme = target.substr(0, target.find(L':'));
                         for (auto& ch : scheme) ch = static_cast<wchar_t>(towlower(ch));
+                        if (scheme == L"chrome-extension" || scheme == L"extension") {
+                            SpawnNewBrowserWindow(target);
+                            return S_OK;
+                        }
                         if (!scheme.empty() && scheme != L"javascript" && scheme != L"vbscript" && scheme != L"file" &&
                             scheme != L"ms-msdt" && scheme != L"search-ms" && scheme != L"about") {
                             m_lastExternalUriTick = GetTickCount64();
