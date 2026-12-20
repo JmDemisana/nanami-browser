@@ -8,6 +8,7 @@
 
 #include "browser_store.h"
 #include "gdi_buffer.h"
+#include "instant_answers.h"
 
 class CoreBridge;
 
@@ -21,6 +22,7 @@ public:
     ~SpotlightWindow();
 
     bool Create(HINSTANCE hInstance, HWND owner);
+    void SetStandaloneMode(bool standalone) { m_standaloneMode = standalone; }
     void Show(const std::wstring& initialUrl, bool selectAll = true, const std::wstring& pageUrl = L"");
     void AppendTypedText(const std::wstring& typed);
     void Hide();
@@ -61,14 +63,17 @@ private:
     HFONT m_smallIconFont = nullptr;
     HFONT m_badgeFont = nullptr;
     HFONT m_labelFont = nullptr;
+    HFONT m_answerTitleFont = nullptr;
     HFONT m_hintFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
+    HBRUSH m_answerBgBrush = nullptr;
     HBRUSH m_pillBrush = nullptr;
     HBRUSH m_rowHoverBrush = nullptr;
     HPEN m_borderPen = nullptr;
     HPEN m_divPen = nullptr;
     GdiDoubleBuffer m_buf;
 
+    bool m_standaloneMode = false;
     std::wstring m_currentQuery;
     std::wstring m_pageUrl;
     std::wstring m_autoDomainUrl;
@@ -79,6 +84,11 @@ private:
     RECT m_copyBtnRect{};
     bool m_copyHover = false;
     bool m_copiedFeedback = false;
+
+    SpotlightInstantAnswer m_instantAnswer;
+    RECT m_answerRect{};
+    bool m_answerHover = false;
+    bool m_answerCopied = false;
 
     std::vector<SpotlightSuggestion> m_localSugs;
     std::vector<SpotlightSuggestion> m_webSugs;

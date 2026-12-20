@@ -21,7 +21,8 @@ enum class SettingsItemId {
     NewWindow = 8,
     ToggleSidebarSide = 9,
     OpenSearchEngines = 10,
-    ToggleAlwaysFocus = 11
+    ToggleAlwaysFocus = 11,
+    ToggleGlobalSpotlight = 12
 };
 
 // Samsung One UI inspired Settings slideout with grouped rounded cards + Search Engine sub-page.
@@ -37,8 +38,8 @@ public:
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
-    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, const std::wstring& buildLabel);
-    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled);
+    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, const std::wstring& buildLabel);
+    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled);
     void Hide();
     bool IsVisible() const;
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
@@ -123,6 +124,7 @@ private:
     bool m_agentBridgeEnabled = true;
     bool m_sidebarOnRight = false;
     bool m_alwaysFocusEnabled = false;
+    bool m_globalSpotlightEnabled = false;
     bool m_rightSide = false;
 
     HFONT m_headerFont = nullptr;

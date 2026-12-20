@@ -273,6 +273,39 @@ void SaveAlwaysFocusEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Browser", L"AlwaysInFocus", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool LoadGlobalSpotlightEnabled() {
+    return GetPrivateProfileIntW(L"Browser", L"GlobalSpotlight", 0, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveGlobalSpotlightEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Browser", L"GlobalSpotlight", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
+void SetGlobalSpotlightStartupRegistered(bool enable) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS || !hKey) {
+        return;
+    }
+    if (enable) {
+        wchar_t exePath[MAX_PATH]{};
+        DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        if (len > 0 && len < MAX_PATH) {
+            std::wstring val = std::wstring(L"\"") + exePath + L"\" --spotlight-daemon";
+            RegSetValueExW(
+                hKey,
+                L"NanamiSpotlight",
+                0,
+                REG_SZ,
+                reinterpret_cast<const BYTE*>(val.c_str()),
+                static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t))
+            );
+        }
+    } else {
+        RegDeleteValueW(hKey, L"NanamiSpotlight");
+    }
+    RegCloseKey(hKey);
+}
+
 void LoadPausedDomainsIntoCore(const CoreBridge& core) {
     std::ifstream ifs(PausedFilePath());
     if (!ifs) return;

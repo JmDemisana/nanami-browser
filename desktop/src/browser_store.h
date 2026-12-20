@@ -53,6 +53,9 @@ bool LoadOsAutofillEnabled();
 void SaveOsAutofillEnabled(bool enabled);
 bool LoadAlwaysFocusEnabled();
 void SaveAlwaysFocusEnabled(bool enabled);
+bool LoadGlobalSpotlightEnabled();
+void SaveGlobalSpotlightEnabled(bool enabled);
+void SetGlobalSpotlightStartupRegistered(bool enable);
 bool InstallAntigravitySkillForUser();
 
 // Configurable Search Engines (only Bing and Google as built-in defaults, plus custom user engines)

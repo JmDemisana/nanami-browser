@@ -1107,7 +1107,7 @@ html.nb-mode-videos .mc_vtvc_meta {
     const bar = document.createElement('header');
     bar.id = 'nanami-bing-bar';
     const hintText = window.innerWidth >= 720
-      ? 'Search with Ctrl+Space, Ctrl+L, or the address button on the sidebar'
+      ? 'Search with Ctrl+Space or the address button on the sidebar'
       : 'Search with a two-finger tap to open the menu';
     bar.innerHTML =
       '<div class="nb-m-top">' +

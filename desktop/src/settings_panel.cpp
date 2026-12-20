@@ -377,6 +377,7 @@ void SettingsPanel::ComputeLayout() {
     };
     pushG1(SettingsItemId::OpenSearchEngines, L"Search engine", m_activeEngineName, true, true, false, rowH);
     pushG1(SettingsItemId::ToggleSidebarSide, L"Sidebar position", m_sidebarOnRight ? L"Right side" : L"Left side", true, false, false, rowH);
+    pushG1(SettingsItemId::ToggleGlobalSpotlight, L"Allow Ctrl+Space trigger globally", m_globalSpotlightEnabled ? L"Summon Spotlight anywhere on Windows" : L"Off (only inside browser windows)", m_globalSpotlightEnabled, false, false, rowH);
     pushG1(SettingsItemId::ToggleAlwaysFocus, L"Make site always in focus", L"Do not broadcast to the website that this window is out of focus or minimized.", m_alwaysFocusEnabled, false, false, focusRowH);
     pushG1(SettingsItemId::SetDefaultBrowser, L"Default browser", L"Set Nanami as your Windows default", false, false, false, rowH);
     pushG1(SettingsItemId::ToggleAgentBridge, L"Allow Antigravity control", m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off", m_agentBridgeEnabled, false, false, rowH);
@@ -392,7 +393,7 @@ void SettingsPanel::ComputeLayout() {
     }
 }
 
-void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, const std::wstring& buildLabel) {
+void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, const std::wstring& buildLabel) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -404,6 +405,7 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_agentBridgeEnabled = agentBridgeEnabled;
     m_sidebarOnRight = sidebarOnRight;
     m_alwaysFocusEnabled = alwaysFocusEnabled;
+    m_globalSpotlightEnabled = globalSpotlightEnabled;
     m_rightSide = sidebarOnRight;
     m_buildLabel = buildLabel;
     m_searchEngineMode = false;
@@ -423,13 +425,14 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled) {
+void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled) {
     m_deviceName = deviceName;
     m_browserName = browserName;
     m_mobileSiteMode = mobileSiteMode;
     m_agentBridgeEnabled = agentBridgeEnabled;
     m_sidebarOnRight = sidebarOnRight;
     m_alwaysFocusEnabled = alwaysFocusEnabled;
+    m_globalSpotlightEnabled = globalSpotlightEnabled;
     m_rightSide = sidebarOnRight;
     ReloadEngines();
     if (IsVisible()) {
@@ -507,7 +510,7 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
             FillRect(hdc, &div, m_divBrush);
         }
 
-        bool isSwitch = (row.id == SettingsItemId::ToggleAgentBridge || row.id == SettingsItemId::ToggleMobileSite || row.id == SettingsItemId::ToggleAlwaysFocus);
+        bool isSwitch = (row.id == SettingsItemId::ToggleAgentBridge || row.id == SettingsItemId::ToggleMobileSite || row.id == SettingsItemId::ToggleAlwaysFocus || row.id == SettingsItemId::ToggleGlobalSpotlight);
         int rightPad = isSwitch ? Scale(62) : Scale(34);
         RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(6), row.rect.right - rightPad, row.rect.top + Scale(24) };
         SelectObject(hdc, m_titleFont);
@@ -525,7 +528,9 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
         if (isSwitch) {
             bool onState = (row.id == SettingsItemId::ToggleMobileSite)
                 ? m_mobileSiteMode
-                : (row.id == SettingsItemId::ToggleAlwaysFocus ? m_alwaysFocusEnabled : m_agentBridgeEnabled);
+                : (row.id == SettingsItemId::ToggleAlwaysFocus
+                    ? m_alwaysFocusEnabled
+                    : (row.id == SettingsItemId::ToggleGlobalSpotlight ? m_globalSpotlightEnabled : m_agentBridgeEnabled));
             int swW = Scale(38);
             int swH = Scale(22);
             int swX = row.rect.right - Scale(14) - swW;

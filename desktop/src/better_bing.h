@@ -1721,7 +1721,7 @@ inline std::wstring GetBetterBingJs() {
             '</svg>' +
             '<span class="nb-hint-textgroup">' +
               '<span id="nanami-bing-query-txt" class="nb-query-txt"></span>' +
-              '<span class="nb-hint-sub">Search with Ctrl+Space, Ctrl+L, or the address button on the sidebar</span>' +
+              '<span class="nb-hint-sub">Search with Ctrl+Space or the address button on the sidebar</span>' +
             '</span>' +
           '</button>' +
           '<div class="nb-actions">' +

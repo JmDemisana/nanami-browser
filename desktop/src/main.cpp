@@ -48,6 +48,16 @@
 namespace {
 
 constexpr wchar_t kMainClassName[] = L"NanamiBrowserMainWindow";
+constexpr wchar_t kSpotlightDaemonClassName[] = L"NanamiSpotlightDaemonWindow";
+constexpr wchar_t kSpotlightDaemonMutexName[] = L"Local\\NanamiBrowserSpotlightHost";
+constexpr int kGlobalSpotlightHotkeyId = 9001;
+constexpr UINT WM_APP_TRAY_ICON = WM_APP + 90;
+constexpr UINT kTrayCmdOpenSpotlight = 9101;
+constexpr UINT kTrayCmdNewWindow = 9102;
+constexpr UINT kTrayCmdQuit = 9103;
+
+void EnsureSpotlightDaemonRunning();
+void StopSpotlightDaemon();
 constexpr UINT WM_APP_OPEN_SPOTLIGHT = WM_APP + 1;
 constexpr UINT WM_APP_SPAWN_WINDOW = WM_APP + 2;
 constexpr UINT WM_APP_FILTERS_READY = WM_APP + 3;
@@ -399,6 +409,7 @@ public:
         m_youtubeAdblockEnabled = LoadYouTubeAdblockEnabled();
         m_antiAdblockStealthEnabled = LoadAntiAdblockStealthEnabled();
         m_alwaysFocusEnabled = LoadAlwaysFocusEnabled();
+        m_globalSpotlightEnabled = LoadGlobalSpotlightEnabled();
         m_translateTargetLang = LoadTranslateTargetLang();
         m_sidebarOnRight = LoadSidebarOnRight();
         m_useOsAutofill = LoadOsAutofillEnabled();
@@ -478,6 +489,8 @@ public:
                     ToggleSidebarSide();
                 } else if (item == SettingsItemId::ToggleAlwaysFocus) {
                     ToggleAlwaysFocus();
+                } else if (item == SettingsItemId::ToggleGlobalSpotlight) {
+                    ToggleGlobalSpotlight();
                 } else if (item == SettingsItemId::ToggleAgentBridge) {
                     ToggleAgentBridge();
                 } else if (item == SettingsItemId::CheckUpdates) {
@@ -1297,7 +1310,7 @@ private:
         ResizeWebView();
         InvalidateRect(m_hwnd, nullptr, FALSE);
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
         }
     }
 
@@ -1307,7 +1320,21 @@ private:
         RegisterStealthFlagsInitScript();
         SyncStealthAndFocusFlagsToPage();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
+        }
+    }
+
+    void ToggleGlobalSpotlight() {
+        m_globalSpotlightEnabled = !m_globalSpotlightEnabled;
+        SaveGlobalSpotlightEnabled(m_globalSpotlightEnabled);
+        SetGlobalSpotlightStartupRegistered(m_globalSpotlightEnabled);
+        if (m_globalSpotlightEnabled) {
+            EnsureSpotlightDaemonRunning();
+        } else {
+            StopSpotlightDaemon();
+        }
+        if (m_settings) {
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
         }
     }
 
@@ -1315,7 +1342,7 @@ private:
         m_mobileSiteMode = !m_mobileSiteMode;
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
         }
         if (!m_isStartPage && m_webview) {
             if (m_isShowingErrorPage && !m_lastFailedUrl.empty()) NavigateTo(m_lastFailedUrl);
@@ -1329,7 +1356,7 @@ private:
         SaveDevicePresetIndex(m_devicePresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -1339,7 +1366,7 @@ private:
         SaveBrowserPresetIndex(m_browserPresetIndex);
         ApplyUserAgentToWebView();
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
         }
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
@@ -1356,7 +1383,7 @@ private:
             }
         }
         if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled);
+            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
         }
         if (m_agentBridgeEnabled && m_prompt) {
             if (m_settings && m_settings->IsVisible()) m_settings->Hide();
@@ -3443,7 +3470,7 @@ html:not(.nanami-has-kg) #rhs {
             bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
-            if (ctrl && !alt && !shift && (vk == 'L' || vk == 'K' || vk == VK_SPACE)) {
+            if (ctrl && !alt && !shift && (vk == 'K' || vk == VK_SPACE)) {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_APP_OPEN_SPOTLIGHT, 0, 0);
             } else if (ctrl && vk == 'N') {
@@ -4120,7 +4147,7 @@ html:not(.nanami-has-kg) #rhs {
             y += btnSize + gap;
         };
 
-        pushTop(RailAction::Address, L"\uE774", L"Address (Ctrl+L or Ctrl+Space)");
+        pushTop(RailAction::Address, L"\uE774", L"Address (Ctrl+Space)");
         pushTop(RailAction::Back, L"\uE72B", L"Back (Right-click or hold for history)");
         pushTop(RailAction::Forward, L"\uE72A", L"Forward (Right-click or hold for history)");
         pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
@@ -4285,6 +4312,7 @@ html:not(.nanami-has-kg) #rhs {
                         m_agentBridgeEnabled,
                         m_sidebarOnRight,
                         m_alwaysFocusEnabled,
+                        m_globalSpotlightEnabled,
                         GetInstalledBuildLabel()
                     );
                 }
@@ -4595,7 +4623,7 @@ html:not(.nanami-has-kg) #rhs {
                     OpenSpotlightWithTyped(ReadClipboardText());
                     return 0;
                 }
-                if (ctrl && !alt && !shift && (wParam == 'L' || wParam == 'K' || wParam == VK_SPACE)) {
+                if (ctrl && !alt && !shift && (wParam == 'K' || wParam == VK_SPACE)) {
                     OpenSpotlight();
                     return 0;
                 }
@@ -4869,6 +4897,7 @@ html:not(.nanami-has-kg) #rhs {
     bool m_youtubeAdblockEnabled = true;
     bool m_antiAdblockStealthEnabled = true;
     bool m_alwaysFocusEnabled = false;
+    bool m_globalSpotlightEnabled = false;
     std::wstring m_stealthFlagsInitScriptId;
     uint64_t m_stealthFlagsGen = 0;
     bool m_sidebarOnRight = false;
@@ -4894,6 +4923,201 @@ html:not(.nanami-has-kg) #rhs {
     std::vector<RailItem> m_railItems;
 };
 
+void SpawnNanamiProcess(const std::wstring& args) {
+    wchar_t exePath[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return;
+    std::wstring cmd = std::wstring(L"\"") + exePath + L"\"";
+    if (!args.empty()) cmd += L" " + args;
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(exePath, cmdBuf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+void EnsureSpotlightDaemonRunning() {
+    HANDLE hExisting = OpenMutexW(SYNCHRONIZE, FALSE, kSpotlightDaemonMutexName);
+    if (hExisting) {
+        CloseHandle(hExisting);
+        return;
+    }
+    SpawnNanamiProcess(L"--spotlight-daemon");
+}
+
+void StopSpotlightDaemon() {
+    HWND hDaemon = FindWindowW(kSpotlightDaemonClassName, nullptr);
+    if (hDaemon) {
+        PostMessageW(hDaemon, WM_CLOSE, 0, 0);
+    }
+}
+
+struct SpotlightDaemonState {
+    HWND hwnd = nullptr;
+    NOTIFYICONDATAW nid{};
+    bool trayAdded = false;
+    CoreBridge core;
+    std::unique_ptr<SpotlightWindow> spotlight;
+
+    void RefreshSearchEngine() {
+        SearchEngineEntry active = GetActiveSearchEngine();
+        core.SetSearchEngine(active.name, active.urlTemplate);
+    }
+
+    void TriggerGlobalSpotlight() {
+        HWND fg = GetForegroundWindow();
+        if (fg) {
+            wchar_t cls[64]{};
+            if (GetClassNameW(fg, cls, 64) > 0 && wcscmp(cls, kMainClassName) == 0) {
+                PostMessageW(fg, WM_APP_OPEN_SPOTLIGHT, 0, 0);
+                return;
+            }
+        }
+        if (!spotlight) return;
+        if (spotlight->IsVisible()) {
+            spotlight->Hide();
+        } else {
+            RefreshSearchEngine();
+            spotlight->Show(L"", true, L"");
+        }
+    }
+};
+
+LRESULT CALLBACK SpotlightDaemonWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    SpotlightDaemonState* st = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        st = reinterpret_cast<SpotlightDaemonState*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+    } else {
+        st = reinterpret_cast<SpotlightDaemonState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+
+    if (!st) return DefWindowProcW(hwnd, msg, wParam, lParam);
+
+    switch (msg) {
+        case WM_HOTKEY:
+            if (wParam == kGlobalSpotlightHotkeyId) {
+                st->TriggerGlobalSpotlight();
+            }
+            return 0;
+
+        case WM_APP_TRAY_ICON:
+            if (lParam == WM_LBUTTONUP) {
+                st->TriggerGlobalSpotlight();
+            } else if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                HMENU menu = CreatePopupMenu();
+                if (menu) {
+                    AppendMenuW(menu, MF_STRING, kTrayCmdOpenSpotlight, L"Open Spotlight (Ctrl+Space)");
+                    AppendMenuW(menu, MF_STRING, kTrayCmdNewWindow, L"New Nanami Window");
+                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(menu, MF_STRING, kTrayCmdQuit, L"Quit Spotlight");
+                    SetForegroundWindow(hwnd);
+                    UINT cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, nullptr);
+                    DestroyMenu(menu);
+                    if (cmd == kTrayCmdOpenSpotlight) {
+                        st->TriggerGlobalSpotlight();
+                    } else if (cmd == kTrayCmdNewWindow) {
+                        SpawnNanamiProcess(L"");
+                    } else if (cmd == kTrayCmdQuit) {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            return 0;
+
+        case WM_CLOSE:
+            UnregisterHotKey(hwnd, kGlobalSpotlightHotkeyId);
+            if (st->trayAdded) {
+                Shell_NotifyIconW(NIM_DELETE, &st->nid);
+                st->trayAdded = false;
+            }
+            DestroyWindow(hwnd);
+            return 0;
+
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+int RunSpotlightDaemon(HINSTANCE hInstance) {
+    HANDLE hMutex = CreateMutexW(nullptr, TRUE, kSpotlightDaemonMutexName);
+    if (!hMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (hMutex) CloseHandle(hMutex);
+        return 0;
+    }
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = SpotlightDaemonWndProc;
+    wc.hInstance = hInstance;
+    wc.lpszClassName = kSpotlightDaemonClassName;
+    RegisterClassExW(&wc);
+
+    SpotlightDaemonState state;
+    state.core.Load();
+    state.RefreshSearchEngine();
+
+    state.hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        kSpotlightDaemonClassName,
+        L"Nanami Spotlight",
+        WS_POPUP,
+        0, 0, 0, 0,
+        nullptr, nullptr, hInstance, &state
+    );
+    if (!state.hwnd) {
+        ReleaseMutex(hMutex);
+        CloseHandle(hMutex);
+        return 1;
+    }
+
+    state.spotlight = std::make_unique<SpotlightWindow>(
+        state.core,
+        [&state](const std::wstring& rawInput, bool /*openInNewWindow*/) {
+            if (rawInput.empty()) return;
+            state.RefreshSearchEngine();
+            ResolvedNav nav = state.core.ResolveInput(rawInput);
+            if (!nav.url.empty()) {
+                SpawnNanamiProcess(L"\"" + nav.url + L"\"");
+            }
+        },
+        []() {}
+    );
+    state.spotlight->Create(hInstance, state.hwnd);
+    state.spotlight->SetStandaloneMode(true);
+
+    RegisterHotKey(state.hwnd, kGlobalSpotlightHotkeyId, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE);
+
+    state.nid.cbSize = sizeof(state.nid);
+    state.nid.hWnd = state.hwnd;
+    state.nid.uID = 1;
+    state.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    state.nid.uCallbackMessage = WM_APP_TRAY_ICON;
+    state.nid.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
+    wcscpy_s(state.nid.szTip, L"Nanami Spotlight (Ctrl+Space)");
+    state.trayAdded = Shell_NotifyIconW(NIM_ADD, &state.nid) != FALSE;
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    state.spotlight.reset();
+    ReleaseMutex(hMutex);
+    CloseHandle(hMutex);
+    return static_cast<int>(msg.wParam);
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
@@ -4907,14 +5131,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES };
     InitCommonControlsEx(&icc);
 
-    RegisterDefaultBrowserHKCU();
-
+    bool spotlightDaemonMode = false;
     std::wstring initialUrl;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
         for (int i = 1; i < argc; ++i) {
             std::wstring arg(argv[i]);
+            if (arg == L"--spotlight-daemon") {
+                spotlightDaemonMode = true;
+                break;
+            }
             if (arg == L"--register-default") {
                 OpenDefaultAppsSettings(nullptr);
                 LocalFree(argv);
@@ -4927,6 +5154,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             }
         }
         LocalFree(argv);
+    }
+
+    if (spotlightDaemonMode) {
+        int code = RunSpotlightDaemon(hInstance);
+        Gdiplus::GdiplusShutdown(gdipToken);
+        CoUninitialize();
+        return code;
+    }
+
+    RegisterDefaultBrowserHKCU();
+    if (LoadGlobalSpotlightEnabled()) {
+        SetGlobalSpotlightStartupRegistered(true);
+        EnsureSpotlightDaemonRunning();
     }
 
     BrowserWindow app(hInstance, std::move(initialUrl));

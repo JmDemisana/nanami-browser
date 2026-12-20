@@ -15,6 +15,8 @@ constexpr UINT_PTR kCopyToastTimerId = 2002;
 constexpr UINT WM_SPOTLIGHT_BING_READY = WM_APP + 40;
 
 constexpr COLORREF kCardBg = RGB(0x16, 0x17, 0x1C);
+constexpr COLORREF kAnswerBg = RGB(0x1B, 0x22, 0x31);
+constexpr COLORREF kAnswerHover = RGB(0x21, 0x2A, 0x3D);
 constexpr COLORREF kAccent = RGB(0x3E, 0x91, 0xFF);
 constexpr COLORREF kPillBg = RGB(0x18, 0x27, 0x42);
 constexpr COLORREF kCopiedGreen = RGB(0x34, 0xD3, 0x99);
@@ -34,7 +36,27 @@ constexpr COLORREF kTextMuted = RGB(0x7D, 0x84, 0x98);
 struct BingFetchResult {
     uint64_t seq = 0;
     std::vector<SpotlightSuggestion> items;
+    SpotlightInstantAnswer answer;
 };
+
+void CopyTextLocalClipboard(const std::wstring& text) {
+    if (text.empty()) return;
+    if (!OpenClipboard(nullptr)) return;
+    EmptyClipboard();
+    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (hMem) {
+        void* dst = GlobalLock(hMem);
+        if (dst) {
+            memcpy(dst, text.c_str(), bytes);
+            GlobalUnlock(hMem);
+            SetClipboardData(CF_UNICODETEXT, hMem);
+        } else {
+            GlobalFree(hMem);
+        }
+    }
+    CloseClipboard();
+}
 
 HFONT CreateFluentIconFont(int pixelHeight) {
     HFONT f = CreateFontW(
@@ -63,8 +85,10 @@ SpotlightWindow::~SpotlightWindow() {
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_badgeFont) DeleteObject(m_badgeFont);
     if (m_labelFont) DeleteObject(m_labelFont);
+    if (m_answerTitleFont) DeleteObject(m_answerTitleFont);
     if (m_hintFont) DeleteObject(m_hintFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
+    if (m_answerBgBrush) DeleteObject(m_answerBgBrush);
     if (m_pillBrush) DeleteObject(m_pillBrush);
     if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
@@ -85,8 +109,10 @@ void SpotlightWindow::RebuildResources() {
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_badgeFont) DeleteObject(m_badgeFont);
     if (m_labelFont) DeleteObject(m_labelFont);
+    if (m_answerTitleFont) DeleteObject(m_answerTitleFont);
     if (m_hintFont) DeleteObject(m_hintFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
+    if (m_answerBgBrush) DeleteObject(m_answerBgBrush);
     if (m_pillBrush) DeleteObject(m_pillBrush);
     if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
@@ -97,9 +123,11 @@ void SpotlightWindow::RebuildResources() {
     m_smallIconFont = CreateFluentIconFont(Scale(12));
     m_badgeFont = CreateFontW(-Scale(10), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_labelFont = CreateFontW(-Scale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_answerTitleFont = CreateFontW(-Scale(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     m_hintFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
     m_bgBrush = CreateSolidBrush(kCardBg);
+    m_answerBgBrush = CreateSolidBrush(kAnswerBg);
     m_pillBrush = CreateSolidBrush(kPillBg);
     m_rowHoverBrush = CreateSolidBrush(kRowHover);
     m_borderPen = CreatePen(PS_SOLID, 1, kAccent);
@@ -181,35 +209,68 @@ void SpotlightWindow::LayoutChildren() {
 }
 
 void SpotlightWindow::ResizeForSuggestions() {
-    if (!m_hwnd || !m_owner) return;
-    RECT ownerRect{};
-    GetWindowRect(m_owner, &ownerRect);
-    int ownerW = ownerRect.right - ownerRect.left;
-    int ownerH = ownerRect.bottom - ownerRect.top;
+    if (!m_hwnd) return;
+    RECT bounds{};
+    bool useMonitor = m_standaloneMode || !m_owner || !IsWindowVisible(m_owner);
+    if (useMonitor) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            bounds = mi.rcWork;
+        } else {
+            bounds = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+        }
+    } else {
+        GetWindowRect(m_owner, &bounds);
+    }
 
-    int targetW = (std::min)(Scale(580), (std::max)(Scale(320), ownerW - Scale(100)));
+    int ownerW = bounds.right - bounds.left;
+    int ownerH = bounds.bottom - bounds.top;
+
+    int targetW = (std::min)(Scale(600), (std::max)(Scale(340), ownerW - Scale(100)));
     int baseH = Scale(92);
-    int extraH = m_mergedSugs.empty() ? 0 : (Scale(8) + static_cast<int>(m_mergedSugs.size()) * Scale(36) + Scale(8));
-    int targetH = baseH + extraH;
+    int curY = baseH;
+    int pad = Scale(12);
 
-    int x = ownerRect.left + (ownerW - targetW) / 2;
-    int y = ownerRect.top + (std::max)(Scale(60), ownerH / 6);
-
-    SetWindowPos(m_hwnd, HWND_TOP, x, y, targetW, targetH, SWP_NOACTIVATE);
-    LayoutChildren();
+    if (m_instantAnswer.valid) {
+        int cardH = m_instantAnswer.isMath ? Scale(62) : Scale(86);
+        m_answerRect = { pad, curY + Scale(8), targetW - pad, curY + Scale(8) + cardH };
+        curY = m_answerRect.bottom + Scale(4);
+    } else {
+        m_answerRect = {};
+    }
 
     m_sugRects.clear();
-    int rowY = baseH + Scale(6);
-    int pad = Scale(10);
-    for (size_t i = 0; i < m_mergedSugs.size(); ++i) {
-        m_sugRects.push_back({ pad, rowY, targetW - pad, rowY + Scale(34) });
-        rowY += Scale(36);
+    if (!m_mergedSugs.empty()) {
+        int rowY = curY + Scale(6);
+        int sugPad = Scale(10);
+        for (size_t i = 0; i < m_mergedSugs.size(); ++i) {
+            m_sugRects.push_back({ sugPad, rowY, targetW - sugPad, rowY + Scale(34) });
+            rowY += Scale(36);
+        }
+        curY = rowY + Scale(6);
+    } else if (m_instantAnswer.valid) {
+        curY += Scale(8);
     }
+
+    int targetH = curY;
+    int x = bounds.left + (ownerW - targetW) / 2;
+    int y = bounds.top + (std::max)(Scale(60), ownerH / 6);
+
+    SetWindowPos(m_hwnd, useMonitor ? HWND_TOPMOST : HWND_TOP, x, y, targetW, targetH, SWP_NOACTIVATE);
+    LayoutChildren();
 }
 
 void SpotlightWindow::Reposition() {
-    if (!m_hwnd || !m_owner) return;
-    m_dpi = GetDpiForWindow(m_owner);
+    if (!m_hwnd) return;
+    if (m_owner && IsWindowVisible(m_owner) && !m_standaloneMode) {
+        m_dpi = GetDpiForWindow(m_owner);
+    } else {
+        m_dpi = GetDpiForWindow(m_hwnd);
+    }
     if (m_dpi == 0) m_dpi = 96;
     RebuildResources();
     ResizeForSuggestions();
@@ -221,6 +282,9 @@ void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll, const
     m_pageUrl = pageUrl;
     m_copyHover = false;
     m_copiedFeedback = false;
+    m_instantAnswer = {};
+    m_answerHover = false;
+    m_answerCopied = false;
     KillTimer(m_hwnd, kCopyToastTimerId);
     m_localSugs.clear();
     m_webSugs.clear();
@@ -277,6 +341,8 @@ void SpotlightWindow::Hide() {
     KillTimer(m_hwnd, kCopyToastTimerId);
     m_copiedFeedback = false;
     m_copyHover = false;
+    m_answerHover = false;
+    m_answerCopied = false;
     ++m_querySeq;
     m_lastHideTick = GetTickCount64();
     AnimateWindow(m_hwnd, 80, AW_HIDE | AW_BLEND);
@@ -320,6 +386,9 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
     m_currentQuery = buf;
     m_autoDomainUrl.clear();
     m_selectedIndex = -1;
+    m_answerHover = false;
+    m_answerCopied = false;
+    m_instantAnswer = {};
 
     if (buf.empty()) {
         m_previewLabel = L"Enter address or search";
@@ -329,10 +398,11 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
         KillTimer(m_hwnd, kBingDebounceTimerId);
         ++m_querySeq;
     } else {
+        m_instantAnswer = nanami::TryEvaluateInstantMath(buf);
         ResolvedNav nav = m_core.ResolveInput(buf);
-        m_previewLabel = nav.label;
+        m_previewLabel = m_instantAnswer.valid ? (L"= " + m_instantAnswer.title + L"  (Enter to copy)") : nav.label;
         m_previewKind = static_cast<int>(nav.kind);
-        if (nav.kind == NavKind::Search) {
+        if (!m_instantAnswer.valid && nav.kind == NavKind::Search) {
             std::wstring autoHost = FindBestDomainAutocomplete(buf);
             if (!autoHost.empty()) {
                 m_autoDomainUrl = L"https://" + autoHost;
@@ -340,10 +410,10 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
                 m_previewLabel = L"Open " + autoHost;
             }
         }
-        m_localSugs = QueryLocalSiteSuggestions(buf, 3);
+        m_localSugs = m_instantAnswer.valid ? std::vector<SpotlightSuggestion>{} : QueryLocalSiteSuggestions(buf, 3);
         m_webSugs.clear();
         KillTimer(m_hwnd, kBingDebounceTimerId);
-        if (buf.size() >= 2 && buf[0] != L':' && buf[0] != L'!' && nav.kind != NavKind::Url) {
+        if (!m_instantAnswer.valid && buf.size() >= 2 && buf[0] != L':' && buf[0] != L'!' && nav.kind != NavKind::Url) {
             SetTimer(m_hwnd, kBingDebounceTimerId, 130, nullptr);
         }
     }
@@ -351,6 +421,13 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
 }
 
 void SpotlightWindow::SubmitSelection(bool openInNewWindow) {
+    if (m_selectedIndex == -1 && m_instantAnswer.valid && m_instantAnswer.isMath && !openInNewWindow) {
+        CopyTextLocalClipboard(m_instantAnswer.copyText);
+        m_answerCopied = true;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        SetTimer(m_hwnd, kCopyToastTimerId, 420, nullptr);
+        return;
+    }
     std::wstring chosen;
     if (m_selectedIndex >= 0 && static_cast<size_t>(m_selectedIndex) < m_mergedSugs.size()) {
         chosen = m_mergedSugs[static_cast<size_t>(m_selectedIndex)].value;
@@ -430,9 +507,46 @@ void SpotlightWindow::Paint(HDC screenDc) {
     SetTextColor(hdc, kTextMuted);
     DrawTextW(hdc, L"Enter  |  Shift+Enter New", -1, &hintRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
+    // Instant Answer card (Math / Unit conversion / Definition / Quick Answer)
+    if (m_instantAnswer.valid && !IsRectEmpty(&m_answerRect)) {
+        int ansDivY = Scale(92);
+        SelectObject(hdc, m_divPen);
+        MoveToEx(hdc, Scale(14), ansDivY, nullptr);
+        LineTo(hdc, w - Scale(14), ansDivY);
+        SelectObject(hdc, GetStockObject(NULL_PEN));
+
+        FillSmoothRoundRect(hdc, m_answerRect, static_cast<float>(Scale(10)), m_answerHover ? kAnswerHover : kAnswerBg);
+        RECT stripeRc{ m_answerRect.left, m_answerRect.top + Scale(8), m_answerRect.left + Scale(3), m_answerRect.bottom - Scale(8) };
+        FillSmoothRoundRect(hdc, stripeRc, static_cast<float>(Scale(2)), m_answerCopied ? kCopiedGreen : kAccent);
+
+        RECT aBadgeRc{ m_answerRect.left + Scale(12), m_answerRect.top + Scale(9), m_answerRect.left + Scale(70), m_answerRect.top + Scale(26) };
+        FillSmoothRoundRect(hdc, aBadgeRc, static_cast<float>(Scale(5)), kPillBg);
+        SelectObject(hdc, m_badgeFont);
+        SetTextColor(hdc, m_answerCopied ? kCopiedGreen : kAccent);
+        DrawTextW(hdc, m_answerCopied ? L"COPIED" : m_instantAnswer.badge.c_str(), -1, &aBadgeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        RECT aTitleRc{ m_answerRect.left + Scale(78), m_answerRect.top + Scale(6), m_answerRect.right - Scale(76), m_answerRect.top + Scale(30) };
+        SelectObject(hdc, m_answerTitleFont);
+        SetTextColor(hdc, kTextPrimary);
+        DrawTextW(hdc, m_instantAnswer.title.c_str(), -1, &aTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        RECT aHintRc{ m_answerRect.right - Scale(74), m_answerRect.top + Scale(8), m_answerRect.right - Scale(12), m_answerRect.top + Scale(26) };
+        SelectObject(hdc, m_hintFont);
+        SetTextColor(hdc, m_answerCopied ? kCopiedGreen : kTextMuted);
+        DrawTextW(hdc, m_answerCopied ? L"Copied!" : L"Copy", -1, &aHintRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        RECT aSubRc{ m_answerRect.left + Scale(12), m_answerRect.top + Scale(32), m_answerRect.right - Scale(12), m_answerRect.bottom - Scale(6) };
+        SelectObject(hdc, m_hintFont);
+        SetTextColor(hdc, kTextSecondary);
+        UINT subFlags = m_instantAnswer.isMath
+            ? (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX)
+            : (DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawTextW(hdc, m_instantAnswer.subtitle.c_str(), -1, &aSubRc, subFlags);
+    }
+
     // Suggestions list (local bookmarks/history + live Bing autocomplete)
     if (!m_mergedSugs.empty()) {
-        int sugDivY = Scale(92);
+        int sugDivY = m_instantAnswer.valid ? (m_answerRect.bottom + Scale(2)) : Scale(92);
         SelectObject(hdc, m_divPen);
         MoveToEx(hdc, Scale(14), sugDivY, nullptr);
         LineTo(hdc, w - Scale(14), sugDivY);
@@ -546,8 +660,9 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 HWND targetHwnd = m_hwnd;
                 std::thread([targetHwnd, seq, query = std::move(query)]() {
                     auto items = FetchBingSuggestions(query, 4);
+                    auto ans = nanami::FetchQuickAnswer(query);
                     if (IsWindow(targetHwnd)) {
-                        auto* res = new BingFetchResult{ seq, std::move(items) };
+                        auto* res = new BingFetchResult{ seq, std::move(items), std::move(ans) };
                         PostMessageW(targetHwnd, WM_SPOTLIGHT_BING_READY, 0, reinterpret_cast<LPARAM>(res));
                     }
                 }).detach();
@@ -559,6 +674,9 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (res) {
                 if (res->seq == m_querySeq.load() && IsVisible()) {
                     m_webSugs = std::move(res->items);
+                    if (!m_instantAnswer.isMath && res->answer.valid) {
+                        m_instantAnswer = std::move(res->answer);
+                    }
                     MergeSuggestions();
                 }
                 delete res;
@@ -572,6 +690,9 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             bool newCopyHov = HasCopyablePageUrl() &&
                 x >= m_copyBtnRect.left && x <= m_copyBtnRect.right &&
                 y >= m_copyBtnRect.top && y <= m_copyBtnRect.bottom;
+            bool newAnsHov = m_instantAnswer.valid &&
+                x >= m_answerRect.left && x <= m_answerRect.right &&
+                y >= m_answerRect.top && y <= m_answerRect.bottom;
             int newSel = -1;
             for (size_t i = 0; i < m_sugRects.size(); ++i) {
                 const RECT& r = m_sugRects[i];
@@ -580,9 +701,10 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     break;
                 }
             }
-            if (newSel != m_selectedIndex || newCopyHov != m_copyHover) {
+            if (newSel != m_selectedIndex || newCopyHov != m_copyHover || newAnsHov != m_answerHover) {
                 m_selectedIndex = newSel;
                 m_copyHover = newCopyHov;
+                m_answerHover = newAnsHov;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -598,6 +720,15 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     m_onCopyLink(m_pageUrl);
                 }
                 m_copiedFeedback = true;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                SetTimer(hwnd, kCopyToastTimerId, 420, nullptr);
+                return 0;
+            }
+            if (m_instantAnswer.valid &&
+                x >= m_answerRect.left && x <= m_answerRect.right &&
+                y >= m_answerRect.top && y <= m_answerRect.bottom) {
+                CopyTextLocalClipboard(m_instantAnswer.copyText);
+                m_answerCopied = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 SetTimer(hwnd, kCopyToastTimerId, 420, nullptr);
                 return 0;
