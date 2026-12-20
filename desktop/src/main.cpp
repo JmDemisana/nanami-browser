@@ -2436,10 +2436,11 @@ private:
             function hasBuiltInOverlap(title) {
                 const bodySample = ((document.querySelector('main') || document.body)?.innerText || '').slice(0, 1200);
                 const combined = (title + ' ' + bodySample).toLowerCase();
-                // Adblockers, Translators, Password Managers, Download Managers, Userscript/Style Managers
-                const rx = /\b(ad\s*block(er|ing)?|adblock(er| plus)?|ublock|adguard|ghostery|pop[\s-]*up\s*block(er|ing)?|translat(e|or|ion)|google translate|deepl|immersive translate|password\s*manager|bitwarden|1password|lastpass|dashlane|keeper password|nordpass|proton pass|download\s*manager|video\s*downloader|idm integration|tampermonkey|violentmonkey|greasemonkey|stylus|userstyles)\b/i;
+                // Adblockers, Translators, Password Managers, Download Managers, Userscript/Style/Element Editors, UA Switchers, Always-in-Focus, PiP
+                const rx = /\b(ad\s*block(er|ing)?|adblock(er| plus)?|ublock|adguard|ghostery|pop[\s-]*up\s*block(er|ing)?|anti[\s-]*adblock|translat(e|or|ion)|google translate|deepl|immersive translate|password\s*manager|bitwarden|1password|lastpass|dashlane|keeper password|nordpass|proton pass|download\s*manager|video\s*downloader|youtube\s*downloader|idm integration|tampermonkey|violentmonkey|greasemonkey|stylus|userstyles|user[\s-]*agent|ua\s*switcher|agent\s*switcher|always\s*active\s*window|always\s*in\s*focus|disable\s*page\s*visibility|picture[\s-]*in[\s-]*picture|element\s*(zapper|remover|hider|blocker|editor)|click\s*to\s*remove\s*element|(delete|remove|hide|modify)\s*elements?)\b/i;
                 return rx.test(combined);
             }
+)JS" LR"JS(
 
             function ensureBar(extId) {
                 if (!bar) {
