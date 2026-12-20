@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "favicon_cache.h"
 #include "gdi_buffer.h"
 
 struct NavHistoryChoice {
@@ -139,6 +140,7 @@ private:
         if (m_titleFont) { DeleteObject(m_titleFont); m_titleFont = nullptr; }
         if (m_subFont) { DeleteObject(m_subFont); m_subFont = nullptr; }
         if (m_badgeFont) { DeleteObject(m_badgeFont); m_badgeFont = nullptr; }
+        if (m_iconFont) { DeleteObject(m_iconFont); m_iconFont = nullptr; }
         if (m_bgBrush) { DeleteObject(m_bgBrush); m_bgBrush = nullptr; }
         if (m_divBrush) { DeleteObject(m_divBrush); m_divBrush = nullptr; }
     }
@@ -152,6 +154,8 @@ private:
         m_titleFont = CreateFontW(-Scale(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
         m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
         m_badgeFont = CreateFontW(-Scale(10), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        m_iconFont = CreateFontW(-Scale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons");
+        if (!m_iconFont) m_iconFont = CreateFontW(-Scale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets");
         m_bgBrush = CreateSolidBrush(RGB(0x14, 0x16, 0x1D));
         m_divBrush = CreateSolidBrush(RGB(0x25, 0x29, 0x36));
     }
@@ -217,12 +221,19 @@ private:
             SetTextColor(hdc, RGB(0x4D, 0x9B, 0xFF));
             DrawTextW(hdc, badgeTxt.c_str(), -1, &badgeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-            RECT titleRc{ r.left + Scale(10), r.top + Scale(4), badgeRc.left - Scale(8), r.top + Scale(22) };
+            int icoSz = Scale(18);
+            int icoX = r.left + Scale(10);
+            int icoY = r.top + ((r.bottom - r.top) - icoSz) / 2;
+            RECT icoRc{ icoX, icoY, icoX + icoSz, icoY + icoSz };
+            nanami::FaviconCache::Instance().DrawFavicon(hdc, m_hwnd, m_items[i].subtitle, icoRc, m_iconFont, RGB(0x8E, 0x96, 0xAA));
+
+            int textX = icoRc.right + Scale(10);
+            RECT titleRc{ textX, r.top + Scale(4), badgeRc.left - Scale(8), r.top + Scale(22) };
             SelectObject(hdc, m_titleFont);
             SetTextColor(hdc, RGB(0xF5, 0xF6, 0xFA));
             DrawTextW(hdc, m_items[i].title.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-            RECT subRc{ r.left + Scale(10), r.top + Scale(22), badgeRc.left - Scale(8), r.bottom - Scale(4) };
+            RECT subRc{ textX, r.top + Scale(22), badgeRc.left - Scale(8), r.bottom - Scale(4) };
             SelectObject(hdc, m_subFont);
             SetTextColor(hdc, RGB(0x8E, 0x96, 0xAA));
             DrawTextW(hdc, m_items[i].subtitle.c_str(), -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -347,6 +358,7 @@ private:
     HFONT m_titleFont = nullptr;
     HFONT m_subFont = nullptr;
     HFONT m_badgeFont = nullptr;
+    HFONT m_iconFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
     GdiDoubleBuffer m_buf;

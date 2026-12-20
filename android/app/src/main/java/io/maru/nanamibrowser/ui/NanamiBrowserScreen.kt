@@ -1,5 +1,6 @@
 package io.maru.nanamibrowser.ui
 
+import androidx.compose.ui.graphics.asImageBitmap
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.KeyguardManager
@@ -4744,14 +4745,14 @@ fun NanamiBrowserScreen(
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (tab == 0) {
                             items(historyList) { (t, u) ->
-                                SettingsActionRow(Icons.Rounded.History, t, u) {
+                                FaviconHistoryRow(url = u, title = t, subtitle = u) {
                                     activeDrawer = ActiveDrawer.None
                                     navigate(u)
                                 }
                             }
                         } else {
                             items(peers) { peer ->
-                                SettingsActionRow(Icons.Rounded.Public, peer.title, "${peer.deviceName} (${peer.platform})") {
+                                FaviconHistoryRow(url = peer.url, title = peer.title, subtitle = "${peer.deviceName} (${peer.platform})") {
                                     activeDrawer = ActiveDrawer.None
                                     navigate(peer.url)
                                 }
@@ -6236,6 +6237,60 @@ private fun NanamiNavigationRail(
         RailIconButton(Icons.Rounded.History, "History & Devices", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.History) })
         Spacer(Modifier.height(4.dp))
         RailIconButton(Icons.Rounded.Settings, "Settings", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Settings) })
+    }
+}
+
+private val androidFaviconCache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
+
+@Composable
+private fun FaviconHistoryRow(url: String, title: String, subtitle: String, onClick: () -> Unit) {
+    val host = remember(url) {
+        runCatching { android.net.Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
+    }
+    var bmp by remember(host) { mutableStateOf(if (host.isNotBlank()) androidFaviconCache[host] else null) }
+    LaunchedEffect(host) {
+        if (host.isBlank() || bmp != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = (java.net.URL("https://www.google.com/s2/favicons?domain=$host&sz=64").openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    instanceFollowRedirects = true
+                }
+                val bytes = if (conn.responseCode in 200..299) conn.inputStream.use { it.readBytes() } else null
+                conn.disconnect()
+                if (bytes != null && bytes.size >= 32) android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            androidFaviconCache[host] = loaded
+            bmp = loaded
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CardBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val img = bmp
+        if (img != null) {
+            androidx.compose.foundation.Image(
+                bitmap = img.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
+            )
+        } else {
+            Icon(Icons.Rounded.Public, contentDescription = null, tint = TextMuted, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title.ifBlank { subtitle }, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

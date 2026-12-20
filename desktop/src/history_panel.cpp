@@ -1,4 +1,5 @@
 #include "history_panel.h"
+#include "favicon_cache.h"
 
 #include <algorithm>
 
@@ -291,18 +292,27 @@ void HistoryPanel::Paint(HDC screenDc) {
             bool hov = (static_cast<int>(i) == m_hoveredRow);
             FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(12)), hov ? kRowHover : kRowBg);
 
-            std::wstring line1, line2, rightTag;
+            std::wstring line1, line2, rightTag, favUrl;
             if (m_activeTab == 0) {
                 line1 = m_history[i].title;
                 line2 = m_history[i].url;
+                favUrl = m_history[i].url;
                 rightTag = m_history[i].timeLabel;
             } else {
                 line1 = m_peers[i].title;
                 line2 = m_peers[i].deviceName + L"  |  " + m_peers[i].url;
+                favUrl = m_peers[i].url;
                 rightTag = m_peers[i].platform;
             }
 
-            RECT r1{ r.left + Scale(12), r.top + Scale(6), r.right - Scale(74), r.top + Scale(25) };
+            int icoSz = Scale(18);
+            int icoX = r.left + Scale(10);
+            int icoY = r.top + ((r.bottom - r.top) - icoSz) / 2;
+            RECT icoRc{ icoX, icoY, icoX + icoSz, icoY + icoSz };
+            nanami::FaviconCache::Instance().DrawFavicon(hdc, m_hwnd, favUrl, icoRc, m_smallIconFont, kTextMuted);
+
+            int textX = icoRc.right + Scale(10);
+            RECT r1{ textX, r.top + Scale(6), r.right - Scale(74), r.top + Scale(25) };
             SelectObject(hdc, m_titleFont);
             SetTextColor(hdc, kTextPrimary);
             DrawTextW(hdc, line1.c_str(), -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -312,7 +322,7 @@ void HistoryPanel::Paint(HDC screenDc) {
             SetTextColor(hdc, m_activeTab == 1 ? kAccentFg : kTextMuted);
             DrawTextW(hdc, rightTag.c_str(), -1, &rTag, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-            RECT r2{ r.left + Scale(12), r.top + Scale(26), r.right - Scale(12), r.bottom - Scale(5) };
+            RECT r2{ textX, r.top + Scale(26), r.right - Scale(12), r.bottom - Scale(5) };
             SetTextColor(hdc, kTextMuted);
             DrawTextW(hdc, line2.c_str(), -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
