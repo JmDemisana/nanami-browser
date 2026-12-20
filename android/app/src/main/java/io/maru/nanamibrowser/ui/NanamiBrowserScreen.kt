@@ -3482,7 +3482,7 @@ fun NanamiBrowserScreen(
                         }
                         Text(
                             "\u2022 What's New card on the Start Page with \"Don't show until next update\"\n" +
-                                "\u2022 Shared Release 19 stability & Rotator updates",
+                                "\u2022 Release 20 stability & under-the-hood improvements",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp
