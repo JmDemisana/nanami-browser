@@ -2799,7 +2799,8 @@ fun NanamiBrowserScreen(
                     hasRunningScripts = runningScriptsCount > 0,
                     onBrandClick = {
                         activeDrawer = ActiveDrawer.None
-                        loadStartPage(webViewRef)
+                        mobileRailOpen = false
+                        onOpenNewWindow(null)
                     },
                     onOpenSpotlight = {
                         activeDrawer = ActiveDrawer.None
@@ -3412,7 +3413,8 @@ fun NanamiBrowserScreen(
                     hasRunningScripts = runningScriptsCount > 0,
                     onBrandClick = {
                         activeDrawer = ActiveDrawer.None
-                        loadStartPage(webViewRef)
+                        mobileRailOpen = false
+                        onOpenNewWindow(null)
                     },
                     onOpenSpotlight = {
                         activeDrawer = ActiveDrawer.None

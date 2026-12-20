@@ -4136,7 +4136,7 @@ html:not(.nanami-has-kg) #rhs {
         m_railItems.push_back({
             RailAction::Brand,
             L"",
-            L"Nanami Browser (Home)",
+            L"New window (Ctrl+N)",
             { padX, y, padX + btnSize, y + btnSize }
         });
         y += btnSize + Scale(10);
@@ -4227,7 +4227,7 @@ html:not(.nanami-has-kg) #rhs {
         switch (action) {
             case RailAction::Brand:
                 HideAllOverlays();
-                NavigateToStartPage();
+                SpawnNewBrowserWindow(L"");
                 break;
             case RailAction::Address: {
                 bool toggleOff = m_spotlight && (m_spotlight->IsVisible() || m_spotlight->WasJustHidden());
