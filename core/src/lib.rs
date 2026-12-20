@@ -314,6 +314,9 @@ fn has_explicit_scheme(s: &str) -> bool {
         return false;
     }
     let lower = s.to_ascii_lowercase();
+    if lower.starts_with("edge://") || lower.starts_with("chrome://") {
+        return false;
+    }
     if lower.starts_with("about:") || lower.starts_with("mailto:") {
         return true;
     }

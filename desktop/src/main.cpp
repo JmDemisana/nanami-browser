@@ -3894,7 +3894,16 @@ html:not(.nanami-has-kg) #rhs {
             if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                 std::wstring u(uri);
                 CoTaskMemFree(uri);
-                if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0) {
+                std::wstring uLow = u;
+                for (auto& ch : uLow) ch = static_cast<wchar_t>(towlower(ch));
+                if (uLow.rfind(L"edge://", 0) == 0 || uLow.rfind(L"chrome://", 0) == 0) {
+                    args->put_Cancel(TRUE);
+                    m_isLoading = false;
+                    KillTimer(m_hwnd, kLoadingAnimTimerId);
+                    InvalidateRailOnly();
+                    return S_OK;
+                }
+                if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0 || uLow.rfind(L"chrome-extension://", 0) == 0) {
                     m_currentUrl = u;
                     m_isStartPage = false;
                     m_isShowingErrorPage = false;
