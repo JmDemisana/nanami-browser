@@ -382,6 +382,95 @@ int DownloadManager::StartDownload(
     return task->id;
 }
 
+int DownloadManager::RegisterExternalDownload(
+    const std::wstring& url,
+    const std::wstring& suggestedFilename,
+    int64_t totalBytes,
+    std::wstring& outSavePath,
+    std::function<void()> onCancel
+) {
+    auto task = std::make_shared<DownloadTask>();
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        task->id = m_nextId++;
+        task->url = url;
+        task->finalUrl = url;
+        task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
+        task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+        outSavePath = task->savePath;
+        task->totalBytes = totalBytes > 0 ? totalBytes : 0;
+        task->status = static_cast<int>(DownloadStatus::Downloading);
+        task->isExternalNative = true;
+        task->externalCancelFn = std::move(onCancel);
+        auto seg = std::make_shared<SegmentRuntime>();
+        seg->start = 0;
+        seg->end = totalBytes > 0 ? (totalBytes - 1) : -1;
+        seg->downloaded = 0;
+        task->segments.push_back(std::move(seg));
+        task->statusDetail = L"Direct stream";
+        m_tasks.insert(m_tasks.begin(), task);
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
+    return task->id;
+}
+
+void DownloadManager::UpdateExternalDownloadProgress(int id, int64_t downloadedBytes, int64_t totalBytes, double speedBytesPerSec) {
+    std::shared_ptr<DownloadTask> target;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id) { target = t; break; }
+        }
+    }
+    if (!target) return;
+    target->downloadedBytes = downloadedBytes;
+    if (totalBytes > 0) target->totalBytes = totalBytes;
+    target->speedBytesPerSec = speedBytesPerSec;
+    {
+        std::lock_guard<std::mutex> mlk(target->metaMutex);
+        if (!target->segments.empty()) {
+            target->segments[0]->downloaded = downloadedBytes;
+            if (totalBytes > 0) target->segments[0]->end = totalBytes - 1;
+        }
+    }
+    NotifyChanged();
+}
+
+void DownloadManager::CompleteExternalDownload(int id, bool success, bool canceled, const std::wstring& errorMessage) {
+    std::shared_ptr<DownloadTask> target;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id) { target = t; break; }
+        }
+    }
+    if (!target) return;
+    target->speedBytesPerSec = 0.0;
+    {
+        std::lock_guard<std::mutex> mlk(target->metaMutex);
+        target->externalCancelFn = nullptr;
+        target->statusDetail.clear();
+        if (!success && !canceled) {
+            target->errorMessage = errorMessage.empty() ? L"Download interrupted" : errorMessage;
+        }
+    }
+    if (canceled) {
+        target->status = static_cast<int>(DownloadStatus::Canceled);
+    } else if (success) {
+        int64_t dl = target->downloadedBytes.load();
+        if (target->totalBytes.load() <= 0 && dl > 0) target->totalBytes = dl;
+        target->status = static_cast<int>(DownloadStatus::Completed);
+    } else {
+        target->status = static_cast<int>(DownloadStatus::Failed);
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
+}
+
 int DownloadManager::StartYouTubeDownload(
     const std::wstring& videoUrl,
     const std::wstring& suggestedTitle,
@@ -414,6 +503,95 @@ int DownloadManager::StartYouTubeDownload(
     NotifyChanged();
     LaunchTaskThread(task, false);
     return task->id;
+}
+
+int DownloadManager::RegisterExternalDownload(
+    const std::wstring& url,
+    const std::wstring& suggestedFilename,
+    int64_t totalBytes,
+    std::wstring& outSavePath,
+    std::function<void()> onCancel
+) {
+    auto task = std::make_shared<DownloadTask>();
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        task->id = m_nextId++;
+        task->url = url;
+        task->finalUrl = url;
+        task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
+        task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+        outSavePath = task->savePath;
+        task->totalBytes = totalBytes > 0 ? totalBytes : 0;
+        task->status = static_cast<int>(DownloadStatus::Downloading);
+        task->isExternalNative = true;
+        task->externalCancelFn = std::move(onCancel);
+        auto seg = std::make_shared<SegmentRuntime>();
+        seg->start = 0;
+        seg->end = totalBytes > 0 ? (totalBytes - 1) : -1;
+        seg->downloaded = 0;
+        task->segments.push_back(std::move(seg));
+        task->statusDetail = L"Direct stream";
+        m_tasks.insert(m_tasks.begin(), task);
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
+    return task->id;
+}
+
+void DownloadManager::UpdateExternalDownloadProgress(int id, int64_t downloadedBytes, int64_t totalBytes, double speedBytesPerSec) {
+    std::shared_ptr<DownloadTask> target;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id) { target = t; break; }
+        }
+    }
+    if (!target) return;
+    target->downloadedBytes = downloadedBytes;
+    if (totalBytes > 0) target->totalBytes = totalBytes;
+    target->speedBytesPerSec = speedBytesPerSec;
+    {
+        std::lock_guard<std::mutex> mlk(target->metaMutex);
+        if (!target->segments.empty()) {
+            target->segments[0]->downloaded = downloadedBytes;
+            if (totalBytes > 0) target->segments[0]->end = totalBytes - 1;
+        }
+    }
+    NotifyChanged();
+}
+
+void DownloadManager::CompleteExternalDownload(int id, bool success, bool canceled, const std::wstring& errorMessage) {
+    std::shared_ptr<DownloadTask> target;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id) { target = t; break; }
+        }
+    }
+    if (!target) return;
+    target->speedBytesPerSec = 0.0;
+    {
+        std::lock_guard<std::mutex> mlk(target->metaMutex);
+        target->externalCancelFn = nullptr;
+        target->statusDetail.clear();
+        if (!success && !canceled) {
+            target->errorMessage = errorMessage.empty() ? L"Download interrupted" : errorMessage;
+        }
+    }
+    if (canceled) {
+        target->status = static_cast<int>(DownloadStatus::Canceled);
+    } else if (success) {
+        int64_t dl = target->downloadedBytes.load();
+        if (target->totalBytes.load() <= 0 && dl > 0) target->totalBytes = dl;
+        target->status = static_cast<int>(DownloadStatus::Completed);
+    } else {
+        target->status = static_cast<int>(DownloadStatus::Failed);
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        SaveHistoryLocked();
+    }
+    NotifyChanged();
 }
 
 void DownloadManager::LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume) {
@@ -877,39 +1055,51 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     NotifyChanged();
 }
 
-void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume) {
+void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume, bool forceSingleStream) {
     task->pauseRequested = false;
     task->cancelRequested = false;
     task->status = static_cast<int>(DownloadStatus::Connecting);
     task->speedBytesPerSec = 0.0;
     NotifyChanged();
 
-    if (!isResume || task->segments.empty()) {
-        ProbeInfo probe = ProbeDownloadUrl(task->url, task->userAgent, task->cookieHeader);
-        if (task->cancelRequested.load() || m_shuttingDown.load()) {
-            task->status = static_cast<int>(DownloadStatus::Canceled);
-            NotifyChanged();
-            return;
-        }
-
-        if (!probe.ok) {
-            // Even if Range probe returned non-200 (some servers dislike Range: 0-0), fall back to direct single stream!
+    if (!isResume || task->segments.empty() || forceSingleStream) {
+        if (forceSingleStream) {
+            // Single-stream fallback: skip ProbeDownloadUrl to avoid burning a rotating/rate-limited token
             task->finalUrl = task->url;
             task->supportsRanges = false;
             task->totalBytes = 0;
+            task->downloadedBytes = 0;
+            {
+                std::lock_guard<std::mutex> mlk(task->metaMutex);
+                task->statusDetail = L"Single-stream fallback";
+            }
         } else {
-            task->finalUrl = probe.finalUrl;
-            task->supportsRanges = probe.supportsRanges;
-            if (probe.contentLength > 0) task->totalBytes = probe.contentLength;
-            if (!probe.dispFilename.empty()) {
-                std::lock_guard<std::mutex> lk(m_mutex);
-                task->filename = probe.dispFilename;
-                task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+            ProbeInfo probe = ProbeDownloadUrl(task->url, task->userAgent, task->cookieHeader);
+            if (task->cancelRequested.load() || m_shuttingDown.load()) {
+                task->status = static_cast<int>(DownloadStatus::Canceled);
+                NotifyChanged();
+                return;
+            }
+
+            if (!probe.ok) {
+                // Even if Range probe returned non-200 (some servers dislike Range: 0-0), fall back to direct single stream!
+                task->finalUrl = task->url;
+                task->supportsRanges = false;
+                task->totalBytes = 0;
+            } else {
+                task->finalUrl = probe.finalUrl;
+                task->supportsRanges = probe.supportsRanges;
+                if (probe.contentLength > 0) task->totalBytes = probe.contentLength;
+                if (!probe.dispFilename.empty()) {
+                    std::lock_guard<std::mutex> lk(m_mutex);
+                    task->filename = probe.dispFilename;
+                    task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+                }
             }
         }
 
         int64_t total = task->totalBytes.load();
-        int segCount = (task->supportsRanges.load() && total >= kMinSplitSizeBytes) ? kDefaultSegments : 1;
+        int segCount = (!forceSingleStream && task->supportsRanges.load() && total >= kMinSplitSizeBytes) ? kDefaultSegments : 1;
         {
             std::lock_guard<std::mutex> mlk(task->metaMutex);
             task->segments.clear();
@@ -982,6 +1172,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume)
     }
 
     std::atomic<bool> anyFailed{ false };
+    std::atomic<bool> rangeRejected{ false };
     std::atomic<bool> speedStop{ false };
 
     // Speed meter thread (samples downloaded bytes every 400ms)
@@ -1007,7 +1198,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume)
     std::vector<std::thread> workers;
     workers.reserve(segs.size());
     for (auto& seg : segs) {
-        workers.emplace_back([this, task, seg, cu, multiSegment, &anyFailed]() {
+        workers.emplace_back([this, task, seg, cu, multiSegment, &anyFailed, &rangeRejected]() {
             int64_t segLen = (seg->end >= seg->start) ? (seg->end - seg->start + 1) : -1;
             if (segLen > 0 && seg->downloaded.load() >= segLen) {
                 return; // Segment already finished before pause
@@ -1058,7 +1249,11 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume)
                 DWORD stSz = sizeof(status);
                 WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSz, WINHTTP_NO_HEADER_INDEX);
 
-                if (status >= 200 && status < 300) {
+                bool statusOk = multiSegment ? (status == 206) : (status >= 200 && status < 300);
+                if (multiSegment && !statusOk) {
+                    rangeRejected = true;
+                }
+                if (statusOk) {
                     if (!multiSegment && task->totalBytes.load() <= 0) {
                         std::wstring cl = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_LENGTH);
                         if (!cl.empty()) {
@@ -1080,7 +1275,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume)
                         std::vector<char> buf(64 * 1024);
                         int64_t writeOffset = resumePos;
                         ok = true;
-                        while (!task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load()) {
+                        while (!task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load() && !rangeRejected.load()) {
                             DWORD bytesRead = 0;
                             if (!WinHttpReadData(hReq, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead)) {
                                 ok = false;
@@ -1115,6 +1310,18 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume)
     speedStop = true;
     if (speedThread.joinable()) speedThread.join();
     task->speedBytesPerSec = 0.0;
+
+    // Automatic single-stream fallback when parallel Range requests are rejected or fail on rotating/rate-limited links
+    if (multiSegment && !forceSingleStream && (rangeRejected.load() || anyFailed.load()) &&
+        !task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load()) {
+        RunTask(task, false, true);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        task->statusDetail.clear();
+    }
 
     if (task->cancelRequested.load() || m_shuttingDown.load()) {
         task->status = static_cast<int>(DownloadStatus::Canceled);
@@ -1189,12 +1396,18 @@ void DownloadManager::ResumeDownload(int id) {
 
 void DownloadManager::CancelDownload(int id) {
     std::shared_ptr<DownloadTask> toKill;
+    std::function<void()> extCancel;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         for (auto& t : m_tasks) {
             if (t->id == id) {
                 t->cancelRequested = true;
                 toKill = t;
+                {
+                    std::lock_guard<std::mutex> mlk(t->metaMutex);
+                    extCancel = std::move(t->externalCancelFn);
+                    t->externalCancelFn = nullptr;
+                }
                 if (static_cast<DownloadStatus>(t->status.load()) == DownloadStatus::Paused) {
                     t->status = static_cast<int>(DownloadStatus::Canceled);
                     DeleteFileW(t->savePath.c_str());
@@ -1204,6 +1417,7 @@ void DownloadManager::CancelDownload(int id) {
             }
         }
     }
+    if (extCancel) extCancel();
     if (toKill) TerminateTaskChildTree(toKill);
     NotifyChanged();
 }

@@ -2826,7 +2826,8 @@ html:not(.nanami-has-kg) #rhs {
             ctxMenu->Release();
         }
 
-        // 2c. Intercept all downloads and route HTTP/HTTPS files to our 8-segment IDM-style Split Download Manager
+        // 2c. Intercept downloads: preserve 1-shot / rotating token links on WebView2's live stream,
+        // and route standard HTTP/HTTPS files to our 8-segment IDM-style Split Download Manager (with auto single-stream fallback)
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview4))) && m_webview4) {
             auto* dlStarting = MakeCallback<
                 ICoreWebView2DownloadStartingEventHandler,
@@ -2837,13 +2838,14 @@ html:not(.nanami-has-kg) #rhs {
                 ICoreWebView2DownloadOperation* op = nullptr;
                 std::wstring uri;
                 std::wstring suggestedName;
+                INT64 totalBytes = 0;
                 if (SUCCEEDED(args->get_DownloadOperation(&op)) && op) {
                     LPWSTR uPtr = nullptr;
                     if (SUCCEEDED(op->get_Uri(&uPtr)) && uPtr) {
                         uri = uPtr;
                         CoTaskMemFree(uPtr);
                     }
-                    op->Release();
+                    op->get_TotalBytesToReceive(&totalBytes);
                 }
                 LPWSTR pPtr = nullptr;
                 if (SUCCEEDED(args->get_ResultFilePath(&pPtr)) && pPtr) {
@@ -2853,11 +2855,123 @@ html:not(.nanami-has-kg) #rhs {
                     suggestedName = (sl == std::wstring::npos) ? full : full.substr(sl + 1);
                 }
 
-                if (uri.rfind(L"http://", 0) == 0 || uri.rfind(L"https://", 0) == 0) {
+                auto isLikelySingleUseLink = [](const std::wstring& u) {
+                    std::wstring low = u;
+                    for (auto& ch : low) ch = static_cast<wchar_t>(towlower(ch));
+                    static const wchar_t* kOneShotTokens[] = {
+                        L"one_time", L"onetime", L"nonce=", L"ticket=", L"dl_token=", L"download_token=",
+                        L"download_key=", L"&ot=", L"?ot=",
+                        L"buzzheavier.", L"gofile.io", L"1fichier.", L"rapidgator.", L"katfile.",
+                        L"uploadhaven.", L"vikingfile.", L"datanodes.", L"qiwi.gg", L"mediafire.com/file",
+                        L"drive.usercontent.google.com", L"pixeldrain.com/api/file/"
+                    };
+                    for (const wchar_t* tok : kOneShotTokens) {
+                        if (low.find(tok) != std::wstring::npos) return true;
+                    }
+                    return false;
+                };
+
+                bool isHttp = (uri.rfind(L"http://", 0) == 0 || uri.rfind(L"https://", 0) == 0);
+                if (isHttp && !isLikelySingleUseLink(uri)) {
                     m_lastDownloadCancelTick = GetTickCount64();
                     args->put_Handled(TRUE);
                     args->put_Cancel(TRUE);
+                    if (op) op->Release();
                     StartSplitDownloadWithCookies(uri, suggestedName);
+                    return S_OK;
+                }
+
+                // Preserve WebView2's already-open single stream for 1-shot/rotating links (and blob:/data:),
+                // hiding Edge's native bar and tracking progress in Nanami's Downloads panel!
+                if (op && m_downloadManager) {
+                    args->put_Handled(TRUE);
+                    op->AddRef();
+                    std::wstring savePath;
+                    struct NativeDlTracker {
+                        ICoreWebView2DownloadOperation* op = nullptr;
+                        int dlId = 0;
+                        ULONGLONG prevTick = 0;
+                        int64_t prevBytes = 0;
+                        double speed = 0.0;
+                        ~NativeDlTracker() {
+                            if (op) { op->Release(); op = nullptr; }
+                        }
+                    };
+                    auto tracker = std::make_shared<NativeDlTracker>();
+                    tracker->op = op;
+                    tracker->prevTick = GetTickCount64();
+
+                    tracker->dlId = m_downloadManager->RegisterExternalDownload(
+                        uri,
+                        suggestedName,
+                        totalBytes,
+                        savePath,
+                        [tracker]() {
+                            if (tracker->op) tracker->op->Cancel();
+                        }
+                    );
+                    if (!savePath.empty()) {
+                        args->put_ResultFilePath(savePath.c_str());
+                    }
+
+                    EventRegistrationToken bTok{}, sTok{};
+                    auto* bytesCb = MakeCallback<
+                        ICoreWebView2BytesReceivedChangedEventHandler,
+                        ICoreWebView2DownloadOperation*,
+                        IUnknown*
+                    >([this, tracker](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
+                        if (!sender || !m_downloadManager) return S_OK;
+                        INT64 rec = 0, tot = 0;
+                        sender->get_BytesReceived(&rec);
+                        sender->get_TotalBytesToReceive(&tot);
+                        ULONGLONG now = GetTickCount64();
+                        ULONGLONG dt = now - tracker->prevTick;
+                        if (dt >= 250) {
+                            double inst = static_cast<double>(rec - tracker->prevBytes) * 1000.0 / static_cast<double>(dt);
+                            tracker->speed = (tracker->speed <= 0.1) ? inst : (tracker->speed * 0.6 + inst * 0.4);
+                            tracker->prevBytes = rec;
+                            tracker->prevTick = now;
+                        }
+                        m_downloadManager->UpdateExternalDownloadProgress(tracker->dlId, rec, tot, tracker->speed);
+                        return S_OK;
+                    });
+                    op->add_BytesReceivedChanged(bytesCb, &bTok);
+                    bytesCb->Release();
+
+                    auto* stateCb = MakeCallback<
+                        ICoreWebView2StateChangedEventHandler,
+                        ICoreWebView2DownloadOperation*,
+                        IUnknown*
+                    >([this, tracker](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
+                        if (!sender || !m_downloadManager) return S_OK;
+                        COREWEBVIEW2_DOWNLOAD_STATE st{};
+                        sender->get_State(&st);
+                        if (st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
+                            INT64 rec = 0, tot = 0;
+                            sender->get_BytesReceived(&rec);
+                            sender->get_TotalBytesToReceive(&tot);
+                            m_downloadManager->UpdateExternalDownloadProgress(tracker->dlId, rec, tot, 0.0);
+                            m_downloadManager->CompleteExternalDownload(tracker->dlId, true, false);
+                            if (tracker->op) { tracker->op->Release(); tracker->op = nullptr; }
+                        } else if (st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) {
+                            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason{};
+                            sender->get_InterruptReason(&reason);
+                            bool wasCanceled = (reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED);
+                            m_downloadManager->CompleteExternalDownload(tracker->dlId, false, wasCanceled, L"Download interrupted");
+                            if (tracker->op) { tracker->op->Release(); tracker->op = nullptr; }
+                        }
+                        return S_OK;
+                    });
+                    op->add_StateChanged(stateCb, &sTok);
+                    stateCb->Release();
+
+                    if (m_downloads && !m_downloads->IsVisible()) {
+                        HideAllOverlays();
+                        m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+                    }
+                    op->Release();
+                } else if (op) {
+                    op->Release();
                 }
                 return S_OK;
             });

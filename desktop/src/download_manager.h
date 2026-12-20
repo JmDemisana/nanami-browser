@@ -62,6 +62,17 @@ public:
         const std::wstring& format
     );
 
+    // Track a native WebView2 single-stream download (used for 1-shot / rotating token links)
+    int RegisterExternalDownload(
+        const std::wstring& url,
+        const std::wstring& suggestedFilename,
+        int64_t totalBytes,
+        std::wstring& outSavePath,
+        std::function<void()> onCancel
+    );
+    void UpdateExternalDownloadProgress(int id, int64_t downloadedBytes, int64_t totalBytes, double speedBytesPerSec);
+    void CompleteExternalDownload(int id, bool success, bool canceled, const std::wstring& errorMessage = L"");
+
     void PauseDownload(int id);
     void ResumeDownload(int id);
     void CancelDownload(int id);
@@ -112,13 +123,15 @@ private:
         std::wstring statusDetail;
         std::wstring errorMessage;
         std::vector<std::shared_ptr<SegmentRuntime>> segments;
+        bool isExternalNative = false;
+        std::function<void()> externalCancelFn;
     };
 
     void LoadHistory();
     void SaveHistoryLocked() const;
     void TerminateTaskChildTree(const std::shared_ptr<DownloadTask>& task);
     void LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume);
-    void RunTask(std::shared_ptr<DownloadTask> task, bool isResume);
+    void RunTask(std::shared_ptr<DownloadTask> task, bool isResume, bool forceSingleStream = false);
     void RunYouTubeTask(std::shared_ptr<DownloadTask> task);
     void NotifyChanged();
 
