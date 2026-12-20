@@ -2478,6 +2478,7 @@ fun NanamiBrowserScreen(
     var editingPassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingSaveCred by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingNewWindowUrl by remember { mutableStateOf<String?>(null) }
+    var showWhatsNew by remember { mutableStateOf(prefs.getInt("whats_new_dismissed_code", 0) < BuildConfig.VERSION_CODE) }
     var pendingSaveIsUpdate by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<ConfirmActionState?>(null) }
     var bingUiUpdating by remember { mutableStateOf(false) }
@@ -3452,6 +3453,50 @@ fun NanamiBrowserScreen(
                     animationSpec = tween(160),
                     label = "pageProgress"
                 )
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isStartPage && showWhatsNew,
+                    enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.96f),
+                    exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.96f),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 18.dp, vertical = 28.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 420.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF14161D))
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF182B49))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text("WHAT'S NEW", color = OneUiBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Text(BuildConfig.NANAMI_BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            "\u2022 Site Security Audit (A+ to F) inside Ad Blocking\n" +
+                                "\u2022 Cached site favicons in History & Devices\n" +
+                                "\u2022 New-window confirmation card & linked-image link fix\n" +
+                                "\u2022 Direct Facebook image URL fix & Bing promo removal",
+                            color = Color(0xFFC7CDDC),
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            DrawerTabChip("Don't show until next update", false) {
+                                prefs.edit().putInt("whats_new_dismissed_code", BuildConfig.VERSION_CODE).apply()
+                                showWhatsNew = false
+                            }
+                        }
+                    }
+                }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = isLoading && !isStartPage,
                     enter = fadeIn(tween(110)),

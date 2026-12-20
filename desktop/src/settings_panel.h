@@ -23,7 +23,16 @@ enum class SettingsItemId {
     OpenSearchEngines = 10,
     ToggleAlwaysFocus = 11,
     ToggleGlobalSpotlight = 12,
-    OpenMicrosoftReferral = 13
+    OpenMicrosoftReferral = 13,
+    OpenSitePermissions = 14
+};
+
+struct SitePermissionEntry {
+    std::wstring origin;
+    std::wstring hostLabel;
+    int kind = 0; // COREWEBVIEW2_PERMISSION_KIND
+    std::wstring kindLabel;
+    bool allowed = false;
 };
 
 // Samsung One UI inspired Settings slideout with grouped rounded cards + Search Engine sub-page.
@@ -32,6 +41,7 @@ public:
     using ActionCallback = std::function<void(SettingsItemId)>;
     using SearchEngineChangedCallback = std::function<void()>;
     using DeleteEngineCallback = std::function<void(const std::wstring& id, const std::wstring& name)>;
+    using PermissionChangeCallback = std::function<void(const SitePermissionEntry& entry, int newState)>; // 0=Reset, 1=Allow, 2=Block
     using DismissCallback = std::function<void()>;
 
     SettingsPanel(ActionCallback onAction, SearchEngineChangedCallback onSearchEngineChanged, DeleteEngineCallback onDeleteEngine, DismissCallback onDismiss);
@@ -39,6 +49,8 @@ public:
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
+    void SetPermissionChangeCallback(PermissionChangeCallback cb) { m_onPermissionChange = std::move(cb); }
+    void UpdateSitePermissions(std::vector<SitePermissionEntry> perms);
     void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, const std::wstring& buildLabel);
     void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled);
     void Hide();
@@ -66,6 +78,13 @@ private:
         RECT deleteRect{};
     };
 
+    struct PermRowRect {
+        size_t permIndex = 0;
+        RECT cardRect{};
+        RECT badgeRect{};
+        RECT resetRect{};
+    };
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK ChildEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -73,17 +92,20 @@ private:
     void RebuildResources();
     void ReloadEngines();
     void SetSearchEngineMode(bool enable);
+    void SetPermissionsMode(bool enable);
     void HandleAddCustomEngine();
     void ComputeLayout();
     void Paint(HDC hdc);
     void PaintMainSettings(HDC hdc, int w, int h);
     void PaintSearchEngines(HDC hdc, int w, int h);
+    void PaintSitePermissions(HDC hdc, int w, int h);
     SettingsItemId HitTest(int x, int y) const;
     int Scale(int px) const;
 
     ActionCallback m_onAction;
     SearchEngineChangedCallback m_onSearchEngineChanged;
     DeleteEngineCallback m_onDeleteEngine;
+    PermissionChangeCallback m_onPermissionChange;
     DismissCallback m_onDismiss;
 
     HWND m_owner = nullptr;
@@ -99,10 +121,17 @@ private:
     SettingsItemId m_hovered = SettingsItemId::None;
 
     bool m_searchEngineMode = false;
+    bool m_permissionsMode = false;
     int m_scrollY = 0;
     int m_maxScrollY = 0;
     int m_engineScrollY = 0;
     int m_engineMaxScrollY = 0;
+    int m_permScrollY = 0;
+    int m_permMaxScrollY = 0;
+    std::vector<SitePermissionEntry> m_perms;
+    std::vector<PermRowRect> m_permRects;
+    int m_hoveredPermIdx = -1;
+    bool m_hoveredPermReset = false;
 
     std::wstring m_deviceName = L"My PC (Windows)";
     std::wstring m_browserName = L"Nanami Browser";

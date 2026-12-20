@@ -1,6 +1,9 @@
 #pragma once
 
-inline constexpr wchar_t kStartPageHtml[] = LR"HTML(<!doctype html>
+#include <string>
+
+inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& buildLabel) {
+    std::wstring html = LR"HTML(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -14,23 +17,130 @@ inline constexpr wchar_t kStartPageHtml[] = LR"HTML(<!doctype html>
     color: #ffffff;
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 22px;
+    padding: 20px;
+    box-sizing: border-box;
     user-select: none;
   }
-  p {
+  .hint {
     margin: 0;
     font-size: 15px;
     font-weight: 400;
     letter-spacing: 0.01em;
     color: #ffffff;
     opacity: 0.92;
+    text-align: center;
+  }
+  .wn-card {
+    width: 100%;
+    max-width: 440px;
+    background: #14161D;
+    border: 1px solid #262934;
+    border-radius: 18px;
+    padding: 18px 20px 16px;
+    box-sizing: border-box;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+  .wn-card.hiding {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+    pointer-events: none;
+  }
+  .wn-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .wn-badge {
+    background: #182B49;
+    color: #3E91FF;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 4px 9px;
+    border-radius: 8px;
+    text-transform: uppercase;
+  }
+  .wn-ver {
+    font-size: 14px;
+    font-weight: 600;
+    color: #F5F6FA;
+  }
+  .wn-list {
+    margin: 0 0 14px 0;
+    padding: 0 0 0 18px;
+    color: #C7CDDC;
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .wn-list li {
+    margin-bottom: 5px;
+  }
+  .wn-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .wn-btn {
+    border: 1px solid #2D3242;
+    background: #1D202A;
+    color: #E2E7F3;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 13px;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .wn-btn:hover {
+    background: #272B38;
+    color: #FFFFFF;
   }
 </style>
 </head>
 <body>
-  <p>Open a site by clicking on the address button</p>
-  <script>
+  <p class="hint">Open a site by clicking on the address button</p>)HTML";
+
+    if (showWhatsNew) {
+        std::wstring safeLabel;
+        for (wchar_t ch : buildLabel) {
+            if (ch == L'<') safeLabel += L"&lt;";
+            else if (ch == L'>') safeLabel += L"&gt;";
+            else if (ch == L'&') safeLabel += L"&amp;";
+            else safeLabel.push_back(ch);
+        }
+        html += L"\n  <div class=\"wn-card\" id=\"wn-card\">"
+            L"<div class=\"wn-head\"><span class=\"wn-badge\">What's New</span><span class=\"wn-ver\">" + safeLabel + L"</span></div>"
+            L"<ul class=\"wn-list\">"
+            L"<li>Chrome Extensions panel with icons, Menu launcher &amp; Uninstall on Web Store</li>"
+            L"<li>Site Permissions manager in Settings &amp; unified One UI permission prompts</li>"
+            L"<li>Site Security Audit (A+ to F) right inside Ad Blocking</li>"
+            L"<li>Cached site favicons in History &amp; Back/Forward long-press popups</li>"
+            L"<li>Fixed Windows video edge artifacts &amp; smarter all-query Spotlight answers</li>"
+            L"</ul>"
+            L"<div class=\"wn-actions\"><button type=\"button\" class=\"wn-btn\" id=\"wn-dismiss\">Don't show until next update</button></div>"
+            L"</div>\n";
+    }
+
+    html += LR"HTML(  <script>
+    const btn = document.getElementById('wn-dismiss');
+    if (btn) {
+      btn.addEventListener('click', () => {
+        const card = document.getElementById('wn-card');
+        if (card) {
+          card.classList.add('hiding');
+          setTimeout(() => card.remove(), 190);
+        }
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.postMessage('WHATS_NEW_DISMISS:');
+        }
+      });
+    }
     document.addEventListener('keydown', (e) => {
       if (!window.chrome || !window.chrome.webview) return;
       if (e.ctrlKey || e.altKey || e.metaKey) {
@@ -48,3 +158,5 @@ inline constexpr wchar_t kStartPageHtml[] = LR"HTML(<!doctype html>
   </script>
 </body>
 </html>)HTML";
+    return html;
+}

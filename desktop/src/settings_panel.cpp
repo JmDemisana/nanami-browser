@@ -194,6 +194,7 @@ bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
 
 void SettingsPanel::SetSearchEngineMode(bool enable) {
     m_searchEngineMode = enable;
+    if (enable) m_permissionsMode = false;
     m_engineScrollY = 0;
     m_engineStatus.clear();
     m_engineStatusError = false;
@@ -339,6 +340,35 @@ void SettingsPanel::ComputeLayout() {
         return;
     }
 
+    if (m_permissionsMode) {
+        m_backRect = { Scale(10), Scale(12), Scale(38), Scale(40) };
+        int listTop = Scale(56);
+        int listBottom = h - Scale(14);
+        int itemH = Scale(54);
+        int gap = Scale(8);
+        int totalH = static_cast<int>(m_perms.size()) * (itemH + gap);
+        int availH = (std::max)(1, listBottom - listTop);
+        m_permMaxScrollY = (std::max)(0, totalH - availH);
+        m_permScrollY = (std::min)(m_permScrollY, m_permMaxScrollY);
+        if (m_permScrollY < 0) m_permScrollY = 0;
+
+        m_permRects.clear();
+        int y = listTop - m_permScrollY;
+        for (size_t i = 0; i < m_perms.size(); ++i) {
+            PermRowRect pr;
+            pr.permIndex = i;
+            pr.cardRect = { pad, y, w - pad, y + itemH };
+            int delSz = Scale(26);
+            pr.resetRect = { pr.cardRect.right - Scale(10) - delSz, y + (itemH - delSz) / 2, pr.cardRect.right - Scale(10), y + (itemH + delSz) / 2 };
+            int badgeW = Scale(62);
+            int badgeH = Scale(24);
+            pr.badgeRect = { pr.resetRect.left - Scale(6) - badgeW, y + (itemH - badgeH) / 2, pr.resetRect.left - Scale(6), y + (itemH + badgeH) / 2 };
+            m_permRects.push_back(pr);
+            y += itemH + gap;
+        }
+        return;
+    }
+
     int contentTop = Scale(66);
     int g0Top = contentTop - m_scrollY;
     m_rows.clear();
@@ -392,6 +422,7 @@ void SettingsPanel::ComputeLayout() {
     std::wstring alwaysFocusSub = L"Do not broadcast to the website that this window is out of focus or minimized.";
     std::wstring referralSub = L"Consider signing up to Microsoft with our Rewards referral. This allows us to have rewards when you search as well. This is not a requirement.";
     pushRow(1, SettingsItemId::OpenSearchEngines, L"Search engine", m_activeEngineName, true, false, true, false);
+    pushRow(1, SettingsItemId::OpenSitePermissions, L"Site permissions", L"Manage saved Allow / Block choices", false, false, false, false);
     pushRow(1, SettingsItemId::ToggleSidebarSide, L"Sidebar position", m_sidebarOnRight ? L"Right side" : L"Left side", true, false, false, false);
     pushRow(1, SettingsItemId::ToggleGlobalSpotlight, L"Allow Ctrl+Space trigger globally", m_globalSpotlightEnabled ? L"Summon Spotlight anywhere on Windows" : L"Off (only inside browser windows)", m_globalSpotlightEnabled, true, false, false);
     pushRow(1, SettingsItemId::ToggleAlwaysFocus, L"Make site always in focus", alwaysFocusSub, m_alwaysFocusEnabled, true, false, false);
@@ -426,8 +457,10 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_rightSide = sidebarOnRight;
     m_buildLabel = buildLabel;
     m_searchEngineMode = false;
+    m_permissionsMode = false;
     m_scrollY = 0;
     m_engineScrollY = 0;
+    m_permScrollY = 0;
     m_engineStatus.clear();
     if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
     if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
@@ -717,6 +750,111 @@ void SettingsPanel::PaintSearchEngines(HDC hdc, int w, int h) {
     }
 }
 
+void SettingsPanel::SetPermissionsMode(bool enable) {
+    m_permissionsMode = enable;
+    if (enable) {
+        m_searchEngineMode = false;
+        if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
+        if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
+        m_permScrollY = 0;
+    }
+    m_hoveredPermIdx = -1;
+    m_hoveredPermReset = false;
+    m_hoveredBack = false;
+    ComputeLayout();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SettingsPanel::UpdateSitePermissions(std::vector<SitePermissionEntry> perms) {
+    m_perms = std::move(perms);
+    ComputeLayout();
+    if (IsVisible()) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void SettingsPanel::PaintSitePermissions(HDC hdc, int w, int h) {
+    int listTop = Scale(52);
+    int listBottom = h - Scale(12);
+
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, 0, listTop, w, listBottom);
+    if (m_perms.empty()) {
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT et{ Scale(20), listTop + Scale(44), w - Scale(20), listTop + Scale(68) };
+        DrawTextW(hdc, L"No saved permissions", -1, &et, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT es{ Scale(24), et.bottom + Scale(6), w - Scale(24), et.bottom + Scale(84) };
+        DrawTextW(hdc, L"Permissions you Allow or Block on websites (location, camera, mic, notifications, etc.) will appear here.", -1, &es, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+    } else {
+        float cardR = static_cast<float>(Scale(14));
+        for (size_t i = 0; i < m_permRects.size() && i < m_perms.size(); ++i) {
+            const auto& pr = m_permRects[i];
+            const auto& p = m_perms[pr.permIndex];
+            if (pr.cardRect.bottom < listTop || pr.cardRect.top > listBottom) continue;
+
+            bool hov = (m_hoveredPermIdx == static_cast<int>(i));
+            FillSmoothRoundRect(hdc, pr.cardRect, cardR, hov ? kCardHover : kCardBg);
+
+            int textRight = pr.badgeRect.left - Scale(8);
+            RECT hostRc{ pr.cardRect.left + Scale(14), pr.cardRect.top + Scale(8), textRight, pr.cardRect.top + Scale(27) };
+            SelectObject(hdc, m_titleFont);
+            SetTextColor(hdc, kTextPrimary);
+            std::wstring hostDisp = p.hostLabel.empty() ? p.origin : p.hostLabel;
+            DrawTextW(hdc, hostDisp.c_str(), -1, &hostRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            RECT kindRc{ pr.cardRect.left + Scale(14), pr.cardRect.top + Scale(28), textRight, pr.cardRect.bottom - Scale(6) };
+            SelectObject(hdc, m_subFont);
+            SetTextColor(hdc, kTextMuted);
+            DrawTextW(hdc, p.kindLabel.c_str(), -1, &kindRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            // Allow / Block status pill (click row or pill to toggle)
+            COLORREF pillBg = p.allowed ? RGB(0x15, 0x30, 0x25) : RGB(0x36, 0x1A, 0x1E);
+            COLORREF pillFg = p.allowed ? kSuccessCol : kDangerCol;
+            FillSmoothRoundRect(hdc, pr.badgeRect, static_cast<float>(Scale(8)), pillBg);
+            SelectObject(hdc, m_subFont);
+            SetTextColor(hdc, pillFg);
+            RECT bRc = pr.badgeRect;
+            DrawTextW(hdc, p.allowed ? L"Allowed" : L"Blocked", -1, &bRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+            // Trash / Reset to Ask icon
+            if (hov && m_hoveredPermReset) {
+                FillSmoothRoundRect(hdc, pr.resetRect, static_cast<float>(Scale(7)), kDividerCol);
+            }
+            SelectObject(hdc, m_smallIconFont);
+            SetTextColor(hdc, (hov && m_hoveredPermReset) ? kDangerCol : kTextMuted);
+            RECT rRc = pr.resetRect;
+            DrawTextW(hdc, L"\uE74D", 1, &rRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
+    RestoreDC(hdc, saved);
+
+    // Sticky header with Back arrow + title + Close
+    RECT hdrBg{ 0, 0, w - 1, listTop };
+    FillRect(hdc, &hdrBg, m_bgBrush);
+    if (m_hoveredBack) {
+        FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hoveredBack ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE72B", 1, &m_backRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, m_headerFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ Scale(44), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Site permissions", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_hovered == SettingsItemId::Close) {
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hovered == SettingsItemId::Close ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
 void SettingsPanel::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
@@ -737,6 +875,8 @@ void SettingsPanel::Paint(HDC screenDc) {
 
     if (m_searchEngineMode) {
         PaintSearchEngines(hdc, w, h);
+    } else if (m_permissionsMode) {
+        PaintSitePermissions(hdc, w, h);
     } else {
         PaintMainSettings(hdc, w, h);
     }
@@ -824,6 +964,7 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
                 if (m_searchEngineMode) SetSearchEngineMode(false);
+                else if (m_permissionsMode) SetPermissionsMode(false);
                 else Hide();
                 return 0;
             }
@@ -834,6 +975,8 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             int step = Scale(36);
             if (m_searchEngineMode) {
                 m_engineScrollY = (std::clamp)(m_engineScrollY - (delta > 0 ? step : -step), 0, m_engineMaxScrollY);
+            } else if (m_permissionsMode) {
+                m_permScrollY = (std::clamp)(m_permScrollY - (delta > 0 ? step : -step), 0, m_permMaxScrollY);
             } else {
                 m_scrollY = (std::clamp)(m_scrollY - (delta > 0 ? step : -step), 0, m_maxScrollY);
             }
@@ -881,6 +1024,28 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 if (prevBack != m_hoveredBack || prevAdd != m_hoveredAddBtn || prevIdx != m_hoveredEngineIdx || prevDel != m_hoveredEngineDelete || prevPill != m_hoveredAcPill || prevClose != m_hovered) {
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+            } else if (m_permissionsMode) {
+                bool prevBack = m_hoveredBack;
+                int prevIdx = m_hoveredPermIdx;
+                bool prevReset = m_hoveredPermReset;
+                SettingsItemId prevClose = m_hovered;
+                auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+                m_hoveredBack = inRect(m_backRect);
+                m_hovered = inRect(m_closeRect) ? SettingsItemId::Close : SettingsItemId::None;
+                m_hoveredPermIdx = -1;
+                m_hoveredPermReset = false;
+                if (y >= Scale(52)) {
+                    for (size_t i = 0; i < m_permRects.size(); ++i) {
+                        if (inRect(m_permRects[i].cardRect)) {
+                            m_hoveredPermIdx = static_cast<int>(i);
+                            if (inRect(m_permRects[i].resetRect)) m_hoveredPermReset = true;
+                            break;
+                        }
+                    }
+                }
+                if (prevBack != m_hoveredBack || prevIdx != m_hoveredPermIdx || prevReset != m_hoveredPermReset || prevClose != m_hovered) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             } else {
                 SettingsItemId hit = HitTest(x, y);
                 if (hit != m_hovered) {
@@ -903,6 +1068,8 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             m_hoveredAddBtn = false;
             m_hoveredEngineIdx = -1;
             m_hoveredEngineDelete = false;
+            m_hoveredPermIdx = -1;
+            m_hoveredPermReset = false;
             m_hoveredAcPill = 0;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -996,11 +1163,40 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return 0;
             }
 
+            if (m_permissionsMode) {
+                auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+                if (inRect(m_closeRect)) {
+                    Hide();
+                    return 0;
+                }
+                if (inRect(m_backRect)) {
+                    SetPermissionsMode(false);
+                    return 0;
+                }
+                if (y >= Scale(52)) {
+                    for (size_t i = 0; i < m_permRects.size() && i < m_perms.size(); ++i) {
+                        const auto& pr = m_permRects[i];
+                        if (!inRect(pr.cardRect)) continue;
+                        const auto& p = m_perms[pr.permIndex];
+                        if (inRect(pr.resetRect)) {
+                            if (m_onPermissionChange) m_onPermissionChange(p, 0); // Reset to default
+                        } else {
+                            if (m_onPermissionChange) m_onPermissionChange(p, p.allowed ? 2 : 1); // Toggle Allow <-> Block
+                        }
+                        return 0;
+                    }
+                }
+                return 0;
+            }
+
             SettingsItemId hit = HitTest(x, y);
             if (hit == SettingsItemId::Close) {
                 Hide();
             } else if (hit == SettingsItemId::OpenSearchEngines) {
                 SetSearchEngineMode(true);
+            } else if (hit == SettingsItemId::OpenSitePermissions) {
+                SetPermissionsMode(true);
+                if (m_onAction) m_onAction(hit);
             } else if (hit == SettingsItemId::ToggleMobileSite ||
                        hit == SettingsItemId::CycleDeviceUa ||
                        hit == SettingsItemId::CycleBrowserAs ||

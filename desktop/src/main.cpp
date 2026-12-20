@@ -510,6 +510,8 @@ public:
                     StartUpdateCheck(false);
                 } else if (item == SettingsItemId::InstallRotator) {
                     StartUpdateCheck(true);
+                } else if (item == SettingsItemId::OpenSitePermissions) {
+                    RefreshSitePermissions();
                 } else if (item == SettingsItemId::OpenMicrosoftReferral) {
                     if (m_settings && m_settings->IsVisible()) m_settings->Hide();
                     NavigateTo(L"https://rewards.bing.com/welcome?rh=7GJ-rluSLLA&ref=rafsrchae");
@@ -544,6 +546,9 @@ public:
             [this]() { FocusWebView(); }
         );
         m_settings->Create(m_hInstance, m_hwnd);
+        m_settings->SetPermissionChangeCallback([this](const SitePermissionEntry& entry, int newState) {
+            UpdateSitePermissionState(entry, newState);
+        });
 
         m_shield = std::make_unique<ShieldPanel>(
             [this]() { ToggleShieldForCurrentSite(); },
@@ -1951,6 +1956,98 @@ private:
         }
     }
 
+    ICoreWebView2Profile4* GetProfile4() {
+        if (!m_webview) return nullptr;
+        ICoreWebView2_13* wv13 = nullptr;
+        if (FAILED(m_webview->QueryInterface(IID_PPV_ARGS(&wv13))) || !wv13) return nullptr;
+        ICoreWebView2Profile* profile = nullptr;
+        HRESULT hr = wv13->get_Profile(&profile);
+        wv13->Release();
+        if (FAILED(hr) || !profile) return nullptr;
+        ICoreWebView2Profile4* profile4 = nullptr;
+        hr = profile->QueryInterface(IID_PPV_ARGS(&profile4));
+        profile->Release();
+        return SUCCEEDED(hr) ? profile4 : nullptr;
+    }
+
+    static std::wstring ShortPermissionKindName(COREWEBVIEW2_PERMISSION_KIND kind) {
+        switch (kind) {
+            case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE: return L"Microphone";
+            case COREWEBVIEW2_PERMISSION_KIND_CAMERA: return L"Camera";
+            case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION: return L"Location";
+            case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS: return L"Notifications";
+            case COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS: return L"Motion & sensors";
+            case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ: return L"Clipboard read";
+            case COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS: return L"Multiple downloads";
+            case COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE: return L"File read & edit";
+            case COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY: return L"Autoplay media";
+            case COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS: return L"Local fonts";
+            case COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES: return L"MIDI devices";
+            case COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT: return L"Window management";
+            default: return L"Special links / permission";
+        }
+    }
+
+    void RefreshSitePermissions() {
+        ICoreWebView2Profile4* profile4 = GetProfile4();
+        if (!profile4) return;
+        auto cb = Microsoft::WRL::Callback<ICoreWebView2GetNonDefaultPermissionSettingsCompletedHandler>(
+            [this](HRESULT hr, ICoreWebView2PermissionSettingCollectionView* view) -> HRESULT {
+                if (FAILED(hr) || !view) return S_OK;
+                UINT32 count = 0;
+                view->get_Count(&count);
+                std::vector<SitePermissionEntry> items;
+                items.reserve(count);
+                for (UINT32 i = 0; i < count; ++i) {
+                    ICoreWebView2PermissionSetting* s = nullptr;
+                    if (FAILED(view->GetValueAtIndex(i, &s)) || !s) continue;
+                    COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                    COREWEBVIEW2_PERMISSION_STATE state = COREWEBVIEW2_PERMISSION_STATE_DEFAULT;
+                    s->get_PermissionKind(&kind);
+                    s->get_PermissionState(&state);
+                    std::wstring origin;
+                    LPWSTR orgPtr = nullptr;
+                    if (SUCCEEDED(s->get_PermissionOrigin(&orgPtr)) && orgPtr) {
+                        origin = orgPtr;
+                        CoTaskMemFree(orgPtr);
+                    }
+                    s->Release();
+                    if (state == COREWEBVIEW2_PERMISSION_STATE_DEFAULT || origin.empty()) continue;
+                    SitePermissionEntry e;
+                    e.origin = origin;
+                    e.hostLabel = m_core.FormatHost(origin);
+                    if (e.hostLabel.empty()) e.hostLabel = origin;
+                    e.kind = static_cast<int>(kind);
+                    e.kindLabel = ShortPermissionKindName(kind);
+                    e.allowed = (state == COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                    items.push_back(std::move(e));
+                }
+                if (m_settings) {
+                    m_settings->UpdateSitePermissions(std::move(items));
+                }
+                return S_OK;
+            }
+        );
+        profile4->GetNonDefaultPermissionSettings(cb.Get());
+        profile4->Release();
+    }
+
+    void UpdateSitePermissionState(const SitePermissionEntry& entry, int newState) {
+        ICoreWebView2Profile4* profile4 = GetProfile4();
+        if (!profile4) return;
+        COREWEBVIEW2_PERMISSION_STATE st = COREWEBVIEW2_PERMISSION_STATE_DEFAULT;
+        if (newState == 1) st = COREWEBVIEW2_PERMISSION_STATE_ALLOW;
+        else if (newState == 2) st = COREWEBVIEW2_PERMISSION_STATE_DENY;
+        auto cb = Microsoft::WRL::Callback<ICoreWebView2SetPermissionStateCompletedHandler>(
+            [this](HRESULT) -> HRESULT {
+                RefreshSitePermissions();
+                return S_OK;
+            }
+        );
+        profile4->SetPermissionState(static_cast<COREWEBVIEW2_PERMISSION_KIND>(entry.kind), entry.origin.c_str(), st, cb.Get());
+        profile4->Release();
+    }
+
     ICoreWebView2Profile7* GetProfile7() {
         if (!m_webview) return nullptr;
         ICoreWebView2_13* wv13 = nullptr;
@@ -1970,6 +2067,37 @@ private:
         std::wstring js = L"if (window.__nanamiCwsStatus) window.__nanamiCwsStatus('" +
             EscapeJsString(storeId) + L"','" + EscapeJsString(state) + L"','" +
             EscapeJsString(msg) + L"');";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void SyncInstalledExtensionsToWebStore() {
+        if (!m_webview || m_isStartPage || m_currentUrl.empty()) return;
+        std::wstring low = m_currentUrl;
+        for (auto& ch : low) ch = static_cast<wchar_t>(towlower(ch));
+        if (low.find(L"chromewebstore.google.com") == std::wstring::npos &&
+            low.find(L"chrome.google.com/webstore") == std::wstring::npos) {
+            return;
+        }
+        std::wstring js = L"window.__nanamiInstalledStoreMap = {";
+        bool first = true;
+        auto addPair = [&](const std::wstring& key, const std::wstring& val) {
+            if (key.empty() || val.empty()) return;
+            if (!first) js += L",";
+            first = false;
+            js += L"'" + EscapeJsString(key) + L"':'" + EscapeJsString(val) + L"'";
+        };
+        for (const auto& ext : m_cachedExtensions) {
+            if (ext.id.empty()) continue;
+            addPair(ext.id, ext.id);
+            if (!ext.isUnpacked && !ext.folderPath.empty()) {
+                size_t sl = ext.folderPath.find_last_of(L"\\/");
+                std::wstring leaf = (sl == std::wstring::npos) ? ext.folderPath : ext.folderPath.substr(sl + 1);
+                if (leaf.size() == 32 && leaf != ext.id) {
+                    addPair(leaf, ext.id);
+                }
+            }
+        }
+        js += L"}; if (window.__nanamiCwsSync) window.__nanamiCwsSync();";
         m_webview->ExecuteScript(js.c_str(), nullptr);
     }
 
@@ -2029,6 +2157,7 @@ private:
             if (m_extensions && m_extensions->IsVisible()) {
                 m_extensions->UpdateExtensions(m_cachedExtensions);
             }
+            SyncInstalledExtensionsToWebStore();
             return S_OK;
         });
         profile7->GetBrowserExtensions(handler);
@@ -2445,6 +2574,7 @@ private:
                 InjectUserScripts(true);
                 PushAutofillAccountsForCurrentPage();
                 PushElementModsForCurrentPage();
+                SyncInstalledExtensionsToWebStore();
                 return S_OK;
             });
             m_webview2->add_DOMContentLoaded(domLoaded, &token);
@@ -2557,6 +2687,16 @@ private:
                     btn.style.cssText = 'border:0;border-radius:10px;padding:7px 14px;background:#3E91FF;color:#fff;font:600 12.5px "Segoe UI",system-ui,sans-serif;cursor:pointer;flex-shrink:0;';
                     btn.addEventListener('click', () => {
                         if (!curId || btn.disabled) return;
+                        const map = window.__nanamiInstalledStoreMap || {};
+                        const installedExtId = map[curId] || '';
+                        if (installedExtId) {
+                            btn.disabled = true;
+                            btn.textContent = 'Removing...';
+                            if (window.chrome && window.chrome.webview) {
+                                window.chrome.webview.postMessage('EXT_UNINSTALL:' + installedExtId);
+                            }
+                            return;
+                        }
                         btn.disabled = true;
                         btn.textContent = 'Installing...';
                         if (window.chrome && window.chrome.webview) {
@@ -2577,25 +2717,41 @@ private:
                 if (!btn.disabled && !btn.dataset.done) {
                     const extTitle = getExtensionTitle();
                     const combined = getStoreTextSample(extTitle);
-                    if (isThemeDetailPage(combined)) {
+                    const map = window.__nanamiInstalledStoreMap || {};
+                    const isInstalled = !!map[extId];
+                    if (isInstalled) {
+                        lbl.textContent = extTitle;
+                        btn.style.display = 'inline-block';
+                        btn.style.background = '#D94B4B';
+                        btn.textContent = 'Uninstall';
+                    } else if (isThemeDetailPage(combined)) {
                         lbl.textContent = 'Chrome themes are not supported on Nanami Browser';
                         btn.style.display = 'none';
                     } else if (usesChromeSpecificFeatures(combined)) {
                         lbl.textContent = 'This extension utilizes tabs or another Chrome specific feature';
                         btn.style.display = 'inline-block';
+                        btn.style.background = '#3E91FF';
                         btn.textContent = 'Install Anyway';
                     } else if (hasBuiltInOverlap(combined)) {
                         lbl.textContent = 'This extension has features that are already present on Nanami Browser';
                         btn.style.display = 'inline-block';
+                        btn.style.background = '#3E91FF';
                         btn.textContent = 'Install Anyway';
                     } else {
                         lbl.textContent = extTitle;
                         btn.style.display = 'inline-block';
+                        btn.style.background = '#3E91FF';
                         btn.textContent = 'Install';
                     }
                 }
                 bar.style.display = 'flex';
             }
+
+            window.__nanamiCwsSync = () => {
+                if (btn) { btn.disabled = false; btn.dataset.done = ''; }
+                const id = getStoreId();
+                if (id) ensureBar(id);
+            };
 
             window.__nanamiCwsStatus = (extId, state, msg) => {
                 if (!bar || !btn || !lbl) return;
@@ -2605,9 +2761,9 @@ private:
                     btn.textContent = 'Installing...';
                 } else if (state === 'done') {
                     btn.disabled = false;
-                    btn.dataset.done = '1';
-                    btn.style.background = '#249E6B';
-                    btn.textContent = 'Installed';
+                    btn.dataset.done = '';
+                    btn.style.background = '#D94B4B';
+                    btn.textContent = 'Uninstall';
                 } else if (state === 'error') {
                     btn.disabled = false;
                     btn.dataset.done = '1';
@@ -2732,26 +2888,34 @@ private:
                     }
                 }
 
-                // 4. Clean search box placeholder ("Search extensions and themes" -> "Search extensions")
-                const inputs = document.querySelectorAll('input, [role="combobox"], [role="searchbox"]');
-                for (const inp of inputs) {
-                    for (const attr of ['placeholder', 'aria-label', 'aria-placeholder', 'data-placeholder']) {
-                        const v = inp.getAttribute(attr);
-                        if (v && /and\s+themes/i.test(v)) {
-                            inp.setAttribute(attr, v.replace(/\s*and\s+themes/gi, ''));
+                // 4. Clean search box placeholder ("Search extensions and themes" -> "Search extensions") across DOM + shadow roots
+                const scrubRoot = (root) => {
+                    if (!root) return;
+                    const inputs = root.querySelectorAll('input, [role="combobox"], [role="searchbox"]');
+                    for (const inp of inputs) {
+                        if (typeof inp.placeholder === 'string' && /and\s+themes/i.test(inp.placeholder)) {
+                            inp.placeholder = inp.placeholder.replace(/\s*and\s+themes/gi, '');
+                        }
+                        for (const attr of ['placeholder', 'aria-label', 'aria-placeholder', 'data-placeholder']) {
+                            const v = inp.getAttribute(attr);
+                            if (v && /and\s+themes/i.test(v)) {
+                                inp.setAttribute(attr, v.replace(/\s*and\s+themes/gi, ''));
+                            }
                         }
                     }
-                }
-                const hdr = document.querySelector('header, [role="banner"]') || document.body;
-                if (hdr) {
-                    const tw = document.createTreeWalker(hdr, NodeFilter.SHOW_TEXT);
+                    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
                     let tn;
                     while ((tn = tw.nextNode())) {
                         if (tn.nodeValue && /search\s+extensions\s+and\s+themes/i.test(tn.nodeValue)) {
                             tn.nodeValue = tn.nodeValue.replace(/\s*and\s+themes/gi, '');
                         }
                     }
-                }
+                    const all = root.querySelectorAll('*');
+                    for (let i = 0; i < all.length && i < 600; i++) {
+                        if (all[i].shadowRoot) scrubRoot(all[i].shadowRoot);
+                    }
+                };
+                scrubRoot(document.body);
             }
 
             function tick() {
@@ -4212,6 +4376,8 @@ html:not(.nanami-has-kg) #rhs {
                     HandleElementModClear(msg.substr(12));
                 } else if (msg.rfind(L"EXT_INSTALL:", 0) == 0) {
                     StartChromeStoreInstall(msg.substr(12));
+                } else if (msg.rfind(L"EXT_UNINSTALL:", 0) == 0) {
+                    RemoveBrowserExtension(msg.substr(14));
                 } else if (msg.rfind(L"PROTO_REG:", 0) == 0) {
                     std::wstring rest = msg.substr(10);
                     size_t barPos = rest.find(L'|');
@@ -4237,6 +4403,8 @@ html:not(.nanami-has-kg) #rhs {
                             }
                         );
                     }
+                } else if (msg.rfind(L"WHATS_NEW_DISMISS:", 0) == 0) {
+                    SaveDismissedWhatsNewBuildCode(GetInstalledBuildCode());
                 } else if (msg.rfind(L"TR:", 0) == 0) {
                     size_t sep = msg.find(L':', 3);
                     if (sep != std::wstring::npos) {
@@ -4544,7 +4712,9 @@ html:not(.nanami-has-kg) #rhs {
         UpdateWebViewDefaultBackground(true);
         RestoreDefaultWindowIcon();
         if (m_webview) {
-            m_webview->NavigateToString(kStartPageHtml);
+            bool showWhatsNew = (LoadDismissedWhatsNewBuildCode() < GetInstalledBuildCode());
+            std::wstring html = BuildStartPageHtml(showWhatsNew, GetInstalledBuildLabel());
+            m_webview->NavigateToString(html.c_str());
             FocusWebView();
         }
         SetWindowTextW(m_hwnd, L"Nanami Browser");

@@ -1648,6 +1648,20 @@ std::wstring GetInstalledBuildLabel() {
     return NANAMI_BUILD_LABEL;
 }
 
+int LoadDismissedWhatsNewBuildCode() {
+    std::wstring path = EnsureSubdir(L"") + L"\\whats_new_dismissed.txt";
+    std::ifstream ifs(path);
+    int code = 0;
+    if (ifs) ifs >> code;
+    return code;
+}
+
+void SaveDismissedWhatsNewBuildCode(int buildCode) {
+    std::wstring path = EnsureSubdir(L"") + L"\\whats_new_dismissed.txt";
+    std::ofstream ofs(path, std::ios::trunc);
+    if (ofs) ofs << buildCode;
+}
+
 UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel) {
     UpdateCheckResult res;
     res.isRotator = rotatorChannel;

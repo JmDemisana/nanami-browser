@@ -142,6 +142,8 @@ struct UpdateCheckResult {
 };
 int GetInstalledBuildCode();
 std::wstring GetInstalledBuildLabel();
+int LoadDismissedWhatsNewBuildCode();
+void SaveDismissedWhatsNewBuildCode(int buildCode);
 UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel);
 UpdateCheckResult CheckForRotatorUpdate();
 bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl);
