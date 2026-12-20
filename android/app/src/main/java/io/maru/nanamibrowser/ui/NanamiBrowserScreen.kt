@@ -379,6 +379,7 @@ private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
   if (/(^|\.)(accounts\.google\.|login\.microsoftonline\.com|login\.live\.com|account\.live\.com|account\.microsoft\.com|paypal\.com|stripe\.com|apple\.com)/.test(host)) return;
   let inMouseDown = false;
   let downClearTimer = 0;
+  let blockedOpenCount = 0;
   const clearDown = () => {
     inMouseDown = false;
     if (downClearTimer) { clearTimeout(downClearTimer); downClearTimer = 0; }
@@ -417,12 +418,71 @@ private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
   };
   const wrapOpen = (fn, frameEl) => function(url) {
     try {
-      if (shouldBlockOpen(url, frameEl)) return null;
+      if (shouldBlockOpen(url, frameEl)) {
+        blockedOpenCount++;
+        return null;
+      }
     } catch {}
     return fn.apply(this, arguments);
   };
   try {
     if (typeof window.open === 'function') window.open = wrapOpen(window.open, null);
+  } catch {}
+  try {
+    if (typeof HTMLAnchorElement !== 'undefined' && HTMLAnchorElement.prototype && typeof HTMLAnchorElement.prototype.click === 'function') {
+      const origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function() {
+        try {
+          const href = this.href || (this.getAttribute && this.getAttribute('href')) || '';
+          const isBlank = (this.target === '_blank');
+          const detached = !this.isConnected;
+          if (shouldBlockOpen(href, detached ? this : null) || (isBlank && detached && href && !/^about:blank/i.test(href) && window.__nanamiShieldPaused !== true)) {
+            blockedOpenCount++;
+            return;
+          }
+        } catch {}
+        return origAnchorClick.apply(this, arguments);
+      };
+    }
+  } catch {}
+  try {
+    if (typeof EventTarget !== 'undefined' && EventTarget.prototype && typeof EventTarget.prototype.addEventListener === 'function') {
+      const origAdd = EventTarget.prototype.addEventListener;
+      const CAPTURE_TYPES = new Set(['click', 'mousedown', 'pointerdown', 'touchstart']);
+      const isGlobalTarget = (t) => t === window || (typeof document !== 'undefined' && (t === document || t === document.documentElement || t === document.body));
+      EventTarget.prototype.addEventListener = function(type, listener, options) {
+        const cap = typeof options === 'boolean' ? options : !!(options && options.capture);
+        if (cap && typeof listener === 'function' && CAPTURE_TYPES.has(String(type)) && isGlobalTarget(this) && !listener.__nanamiShieldSelf) {
+          const wrapped = function(e) {
+            if (!e || window.__nanamiShieldPaused === true) return listener.call(this, e);
+            const prevBlocked = blockedOpenCount;
+            let wantPD = false, wantSP = false, wantSIP = false;
+            const oPD = e.preventDefault, oSP = e.stopPropagation, oSIP = e.stopImmediatePropagation;
+            try {
+              e.preventDefault = () => { wantPD = true; };
+              e.stopPropagation = () => { wantSP = true; };
+              e.stopImmediatePropagation = () => { wantSIP = true; };
+              return listener.call(this, e);
+            } finally {
+              e.preventDefault = oPD;
+              e.stopPropagation = oSP;
+              e.stopImmediatePropagation = oSIP;
+              const t = e.target;
+              const isAgeGateBtn = !!(t && t.closest && t.closest('.age-gate__submit, .age-gate__form button'));
+              const wasPopunder = blockedOpenCount > prevBlocked;
+              if (!wasPopunder && !(isAgeGateBtn && (wantSP || wantSIP))) {
+                if (wantPD && typeof oPD === 'function') oPD.call(e);
+                if (wantSIP && typeof oSIP === 'function') oSIP.call(e);
+                else if (wantSP && typeof oSP === 'function') oSP.call(e);
+              }
+            }
+          };
+          wrapped.__nanamiShieldSelf = true;
+          return origAdd.call(this, type, wrapped, options);
+        }
+        return origAdd.call(this, type, listener, options);
+      };
+    }
   } catch {}
   try {
     const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
@@ -445,6 +505,42 @@ private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
           return cw;
         }
       });
+    }
+  } catch {}
+  try {
+    if (typeof document !== 'undefined') {
+      const sweepClickjackers = () => {
+        if (window.__nanamiShieldPaused === true) return;
+        document.querySelectorAll('[data-shb]').forEach((el) => { el.remove(); });
+        document.querySelectorAll('iframe[srcdoc][sandbox*="allow-popups"]').forEach((ifr) => {
+          const wrap = ifr.closest('[data-shb]') || ifr.parentElement;
+          if (wrap && wrap !== document.body && wrap !== document.documentElement) {
+            const st = window.getComputedStyle ? window.getComputedStyle(wrap) : null;
+            if (st && st.position === 'fixed' && parseInt(st.zIndex || '0', 10) >= 2147483000) {
+              wrap.remove();
+              return;
+            }
+          }
+          ifr.remove();
+        });
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', sweepClickjackers, { once: true });
+      } else {
+        sweepClickjackers();
+      }
+      if (typeof MutationObserver !== 'undefined') {
+        let t = 0;
+        const mo = new MutationObserver(() => {
+          if (t) return;
+          t = setTimeout(() => { t = 0; sweepClickjackers(); }, 80);
+        });
+        const startMo = () => {
+          if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true });
+        };
+        startMo();
+        document.addEventListener('DOMContentLoaded', startMo, { once: true });
+      }
     }
   } catch {}
 })();"""

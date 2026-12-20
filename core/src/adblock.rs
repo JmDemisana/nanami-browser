@@ -794,6 +794,7 @@ const BUILTIN_STARTER_FILTERS: &str = r#"
 ||dreemy.ai^$popup
 ||theporndude.com^$popup
 &ag_custom_domain=
+*$script,3p,denyallow=ryuugames.com|cloudflare.com|cloudflareinsights.com|googleapis.com|gstatic.com|jquery.com|jsdelivr.net|cdnjs.cloudflare.com|wp.com|wordpress.org|gravatar.com,domain=ryuugames.com
 ||mgid.com^
 ||revcontent.com^
 ||zedo.com^
@@ -899,7 +900,15 @@ youtube.com##ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer:on
 youtube.com##ytm-item-section-renderer:has(ad-slot-renderer, ytm-ad-slot-renderer, ytm-promoted-sparkles-text-search-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer)
 youtube.com##ytm-rich-item-renderer:has(ad-slot-renderer, ytm-ad-slot-renderer)
 ryuugames.com###wpfront-notification-bar
+ryuugames.com###wpfront-notification-bar-spacer
+ryuugames.com###wpfront-notification-bar-open-button
+ryuugames.com##.wpfront-notification-bar-container
+ryuugames.com##[data-shb]
+ryuugames.com##iframe[srcdoc][sandbox*="allow-popups"]
 ryuugames.com##.td-banner-wrap-full
+ryuugames.com##.td-a-rec
+ryuugames.com##.ryuu-ad
+ryuugames.com##[class*="adbuster" i]
 ryuugames.com###block-32
 ryuugames.com###block-34
 ryuugames.com###block-39
@@ -907,9 +916,16 @@ ryuugames.com##a[href*="ag_custom_domain="]
 ryuugames.com##[href^="https://aichattings.com/"]
 ryuugames.com##[href^="https://pinkyplayground.org/"]
 ryuugames.com##[href^="https://golove.ai/"]
+ryuugames.com##[href^="https://joyfun.ai/"]
+ryuugames.com##[href^="https://www.dreemy.ai/"]
+ryuugames.com##[href^="https://dreemy.ai/"]
 ryuugames.com##[href^="https://l.erodalabs.com/"]
 ryuugames.com##[href^="https://l.erodatalabs.com/"]
 ryuugames.com##a[href^="https://theporndude.com/"]
+ryuugames.com##li:has(> a[href*="ag_custom_domain="])
+ryuugames.com##li:has(> a[href*="pinkyplayground.org"])
+ryuugames.com##li:has(> a[href*="joyfun.ai"])
+ryuugames.com##li:has(> a[href*="dreemy.ai"])
 "#;
 
 #[cfg(test)]
@@ -968,10 +984,15 @@ mod tests {
         assert!(!engine.should_block("https://games.test/wp-content/app.js", "https://games.test/", ResourceType::Script));
         assert!(!engine.should_block("https://mega.nz/embed.js", "https://games.test/", ResourceType::Script));
         assert!(!engine.should_block("https://static.cdn.org/a.js", "https://games.test/", ResourceType::Script));
-        // Built-in adbuster rules block ryuugames ad script and popups
+        // Built-in adbuster rules block ryuugames ad scripts (including DGA .cfd) and popups while keeping age-gate 1p
         assert!(engine.should_block("https://ahuramazda.org/1/52596c4daf2a259b628ea68fc6691b5e", "https://www.ryuugames.com/", ResourceType::Script));
+        assert!(engine.should_block("https://6cko3r562hm57.g1v92f1xmm2fn8ihnf.cfd/k2BzwmiretmJnWI9In4MFpyNh/JVQjA", "https://www.ryuugames.com/", ResourceType::Script));
+        assert!(!engine.should_block("https://www.ryuugames.com/wp-content/plugins/age-gate/dist/age-gate.js?ver=3.7.2", "https://www.ryuugames.com/", ResourceType::Script));
+        assert!(!engine.should_block("https://www.ryuugames.com/wp-json/age-gate/v3/check", "https://www.ryuugames.com/", ResourceType::Xhr));
         assert!(engine.should_block("https://evil.example/?x=1&ag_custom_domain=welcomebar", "https://www.ryuugames.com/", ResourceType::Popup));
-        assert!(engine.cosmetic_css_for_page("https://www.ryuugames.com/").contains("#wpfront-notification-bar"));
+        let ryuu_css = engine.cosmetic_css_for_page("https://www.ryuugames.com/");
+        assert!(ryuu_css.contains("#wpfront-notification-bar"));
+        assert!(ryuu_css.contains("[data-shb]"));
     }
 
     #[test]
