@@ -310,14 +310,25 @@ fn match_bang(bang: &str) -> Option<(&'static str, &'static str, &'static str)> 
 }
 
 fn has_explicit_scheme(s: &str) -> bool {
+    if s.contains(char::is_whitespace) {
+        return false;
+    }
     let lower = s.to_ascii_lowercase();
-    lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("file://")
-        || lower.starts_with("about:")
-        || lower.starts_with("nanami://")
-        || lower.starts_with("chrome-extension://")
-        || lower.starts_with("extension://")
+    if lower.starts_with("about:") || lower.starts_with("mailto:") {
+        return true;
+    }
+    if let Some(pos) = s.find("://") {
+        let scheme = &s[..pos];
+        let mut chars = scheme.chars();
+        if let Some(first) = chars.next() {
+            if first.is_ascii_alphabetic()
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_local_or_ip_authority(s: &str) -> bool {
