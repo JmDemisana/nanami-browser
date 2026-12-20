@@ -1742,6 +1742,7 @@ private:
         if (css.empty()) return;
 
         std::wstring script = L"(() => {"
+            L"if (document.contentType && /^(image|video|audio)\\//i.test(document.contentType)) return;"
             L"let s = document.getElementById('nanami-shield-css');"
             L"if (!s) { s = document.createElement('style'); s.id = 'nanami-shield-css'; (document.head || document.documentElement).appendChild(s); }"
             L"s.textContent = '" + EscapeJsString(css) + L"';"
@@ -2331,7 +2332,8 @@ private:
 
                 bool skipYt = !m_youtubeAdblockEnabled && IsYouTubeUrl(pageUrl);
                 bool skipAuth = IsAuthBypassUrl(pageUrl) || IsAuthBypassUrl(url);
-                bool shouldBlock = !skipYt && !skipAuth && (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
+                bool isSameAsPage = !pageUrl.empty() && (url == pageUrl);
+                bool shouldBlock = !skipYt && !skipAuth && !isSameAsPage && (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
                 if (shouldBlock) {
                     bool useStealthStub = m_antiAdblockStealthEnabled && !IsYouTubeUrl(pageUrl) && (rt == 2 || rt == 5) && IsStealthBaitScriptUrl(url);
                     if (useStealthStub) {
@@ -3163,7 +3165,9 @@ html:not(.nanami-has-kg) #rhs {
                 bool isEdit = false;
                 bool isVideo = false;
                 std::wstring linkUri;
+                std::wstring srcUri;
                 std::wstring selText;
+                bool isImage = false;
 
                 ICoreWebView2ContextMenuTarget* target = nullptr;
                 if (SUCCEEDED(args->get_ContextMenuTarget(&target)) && target) {
@@ -3171,11 +3175,13 @@ html:not(.nanami-has-kg) #rhs {
                     target->get_Kind(&targetKind);
                     isVideo = (targetKind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_VIDEO) ||
                               (m_currentUrl.find(L"youtube.com") != std::wstring::npos);
+                    isImage = (targetKind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE);
 
-                    BOOL bLink = FALSE, bSel = FALSE, bEdit = FALSE;
+                    BOOL bLink = FALSE, bSel = FALSE, bEdit = FALSE, bSrc = FALSE;
                     target->get_HasLinkUri(&bLink);
                     target->get_HasSelection(&bSel);
                     target->get_IsEditable(&bEdit);
+                    target->get_HasSourceUri(&bSrc);
                     hasLink = (bLink == TRUE);
                     hasSel = (bSel == TRUE);
                     isEdit = (bEdit == TRUE);
@@ -3183,6 +3189,10 @@ html:not(.nanami-has-kg) #rhs {
                     LPWSTR ptr = nullptr;
                     if (hasLink && SUCCEEDED(target->get_LinkUri(&ptr)) && ptr) {
                         linkUri = ptr;
+                        CoTaskMemFree(ptr);
+                    }
+                    if (bSrc == TRUE && SUCCEEDED(target->get_SourceUri(&ptr)) && ptr) {
+                        srcUri = ptr;
                         CoTaskMemFree(ptr);
                     }
                     if (hasSel && SUCCEEDED(target->get_SelectionText(&ptr)) && ptr) {
@@ -3345,6 +3355,11 @@ html:not(.nanami-has-kg) #rhs {
                     items.push_back({ 9, L"Picture in Picture", true, true });
                 }
 
+                if (isImage && !srcUri.empty()) {
+                    items.push_back({ 11, L"Open image in new window", true, false });
+                    items.push_back({ 12, L"Copy image link", true, true });
+                }
+
                 if (hasLink && !linkUri.empty()) {
                     items.push_back({ 5, L"Open link in new window", true, false });
                     items.push_back({ 6, L"Copy link URL", true, true });
@@ -3367,7 +3382,7 @@ html:not(.nanami-has-kg) #rhs {
                     m_contextMenu->Show(
                         screenPt,
                         items,
-                        [this, loc, hasLink, linkUri, selText, guard, wvCmdMap = std::move(wvCmdMap), winSuggestions = std::move(winSuggestions)](int id) mutable {
+                        [this, loc, hasLink, linkUri, srcUri, selText, guard, wvCmdMap = std::move(wvCmdMap), winSuggestions = std::move(winSuggestions)](int id) mutable {
                             if (id >= 1000 && id < 2000) {
                                 auto it = wvCmdMap.find(id);
                                 if (it != wvCmdMap.end()) {
@@ -3419,6 +3434,12 @@ html:not(.nanami-has-kg) #rhs {
                                 }
                                 case 5: // Open link in new window
                                     if (!linkUri.empty()) SpawnNewBrowserWindow(linkUri);
+                                    break;
+                                case 11: // Open image in new window
+                                    if (!srcUri.empty()) SpawnNewBrowserWindow(srcUri);
+                                    break;
+                                case 12: // Copy image link
+                                    if (!srcUri.empty()) CopyTextToClipboard(srcUri);
                                     break;
                                 case 6: // Copy URL
                                     CopyTextToClipboard((hasLink && !linkUri.empty()) ? linkUri : m_currentUrl);
@@ -4353,8 +4374,17 @@ html:not(.nanami-has-kg) #rhs {
         InvalidateRailOnly();
     }
 
-    void NavigateTo(const std::wstring& url) {
-        if (!m_webview || url.empty()) return;
+    void NavigateTo(const std::wstring& rawUrl) {
+        if (!m_webview || rawUrl.empty()) return;
+        std::wstring url = rawUrl;
+        if (url.rfind(L"http://", 0) == 0 || url.rfind(L"https://", 0) == 0) {
+            // Decode HTML-escaped &amp; (e.g. Facebook scontent image URLs copied from DOM/DevTools)
+            size_t pos = 0;
+            while ((pos = url.find(L"&amp;", pos)) != std::wstring::npos) {
+                url.replace(pos, 5, L"&");
+                pos += 1;
+            }
+        }
         m_isStartPage = false;
         m_isShowingErrorPage = false;
         m_blockedOnPage = 0;

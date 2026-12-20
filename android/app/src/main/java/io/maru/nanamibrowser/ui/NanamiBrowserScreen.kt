@@ -806,6 +806,7 @@ private fun injectCosmeticCssAndroid(wv: WebView?, url: String?) {
     val css = NanamiCore.adblockGetCosmeticCss(url)
     if (css.isBlank()) return
     val js = """(() => {
+        if (document.contentType && /^(image|video|audio)\//i.test(document.contentType)) return;
         let s = document.getElementById('nanami-shield-css');
         if (!s) { s = document.createElement('style'); s.id = 'nanami-shield-css'; (document.head || document.documentElement).appendChild(s); }
         s.textContent = '${escapeJs(css)}';
@@ -2475,6 +2476,7 @@ fun NanamiBrowserScreen(
     var passwordSyncMode by remember { mutableStateOf(false) }
     var editingPassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingSaveCred by remember { mutableStateOf<SavedPasswordItem?>(null) }
+    var pendingNewWindowUrl by remember { mutableStateOf<String?>(null) }
     var pendingSaveIsUpdate by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<ConfirmActionState?>(null) }
     var bingUiUpdating by remember { mutableStateOf(false) }
@@ -2645,7 +2647,12 @@ fun NanamiBrowserScreen(
         }
     }
 
-    fun navigate(url: String) {
+    fun navigate(rawUrl: String) {
+        val url = if ((rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) && rawUrl.contains("&amp;")) {
+            rawUrl.replace("&amp;", "&")
+        } else {
+            rawUrl
+        }
         isStartPage = false
         isShowingErrorPage = false
         setWebViewZoomAllowed(webViewRef, true)
@@ -3011,6 +3018,7 @@ fun NanamiBrowserScreen(
                                             ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
                                             ?.value.orEmpty()
                                     }
+                                    if (pageUrl.isNotBlank() && reqUrl == pageUrl) return null
                                     if (isGoogleAuthUrl(pageUrl) || isGoogleAuthUrl(reqUrl) ||
                                         isMicrosoftAuthUrl(pageUrl) || isMicrosoftAuthUrl(reqUrl)) return null
                                     if (!youtubeAdblockEnabled && isYouTubeUrlMobile(pageUrl)) return null
@@ -3320,7 +3328,11 @@ fun NanamiBrowserScreen(
                                 }
 
                                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
-                                    val href = view?.hitTestResult?.extra
+                                    // Only use hitTestResult.extra for pure SRC_ANCHOR_TYPE links!
+                                    // For SRC_IMAGE_ANCHOR_TYPE (<a><img></a>), hitTestResult.extra is the IMAGE src, NOT the link href;
+                                    // letting WebViewTransport resolve it in shouldOverrideUrlLoading gives the true link URL!
+                                    val hit = view?.hitTestResult
+                                    val href = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE) hit.extra else null
                                     val activePage = activePageUrlRef.get()
                                     if (!href.isNullOrBlank()) {
                                         val authPopup = isGoogleAuthUrl(href) || isGoogleAuthUrl(activePage) ||
@@ -3330,7 +3342,7 @@ fun NanamiBrowserScreen(
                                             return false
                                         }
                                         if (href.startsWith("http://") || href.startsWith("https://")) {
-                                            onOpenNewWindow(href)
+                                            pendingNewWindowUrl = href
                                         } else {
                                             handleExternalAppUri(ctx, view, href)
                                         }
@@ -3364,7 +3376,7 @@ fun NanamiBrowserScreen(
                                                     isMicrosoftAuthUrl(target) || isMicrosoftAuthUrl(pageNow)
                                                 if (!isPopupAdBlockedAndroid(target, pageNow) || authPopup) {
                                                     if (target.startsWith("http://") || target.startsWith("https://")) {
-                                                        onOpenNewWindow(target)
+                                                        mainHandler.post { pendingNewWindowUrl = target }
                                                     } else {
                                                         handleExternalAppUri(ctx, view, target)
                                                     }
@@ -4991,6 +5003,52 @@ fun NanamiBrowserScreen(
                             pushAutofillForPage(webViewRef, currentUrl, updated)
                             pendingSaveCred = null
                             Toast.makeText(context, if (pendingSaveIsUpdate) "Password updated" else "Password saved", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+
+        // New Window Confirmation Prompt Card ("This site wants to open another window.")
+        AnimatedVisibility(
+            visible = pendingNewWindowUrl != null,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.96f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.96f),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 18.dp)
+        ) {
+            pendingNewWindowUrl?.let { targetUrl ->
+                val tld = extractRegistrableDomain(targetUrl).ifBlank {
+                    NanamiCore.formatHost(targetUrl).ifBlank { "site" }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 420.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(PanelBg)
+                        .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Open new window?",
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "This site wants to open another window.",
+                        color = TextMuted,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DrawerTabChip("Cancel", false, Modifier.weight(1f)) {
+                            pendingNewWindowUrl = null
+                        }
+                        DrawerTabChip("Open $tld", true, Modifier.weight(1f)) {
+                            val openTarget = targetUrl
+                            pendingNewWindowUrl = null
+                            onOpenNewWindow(openTarget)
                         }
                     }
                 }
