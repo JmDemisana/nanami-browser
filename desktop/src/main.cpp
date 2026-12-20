@@ -2254,8 +2254,14 @@ private:
         if (argsStr.find(L"msUseSpellCheckCorrectionsCard") == std::wstring::npos) {
             if (!argsStr.empty()) argsStr += L" ";
             argsStr += std::wstring(L"--disable-features=") + kDisableEdgeProofing;
-            SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", argsStr.c_str());
         }
+        // Prevent Windows MPO / DirectComposition hardware video overlay edge artifacts (white/black flickering bars
+        // invisible to Snipping Tool) while keeping full GPU hardware video decoding enabled.
+        if (argsStr.find(L"--disable-direct-composition-video-overlays") == std::wstring::npos) {
+            if (!argsStr.empty()) argsStr += L" ";
+            argsStr += L"--disable-direct-composition-video-overlays";
+        }
+        SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", argsStr.c_str());
         auto* envHandler = MakeCallback<
             ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
             HRESULT,
