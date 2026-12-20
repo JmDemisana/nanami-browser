@@ -2477,15 +2477,124 @@ private:
                 }
             };
 
+            function ensureCleanCss() {
+                if (document.getElementById('nanami-cws-clean-css')) return;
+                const st = document.createElement('style');
+                st.id = 'nanami-cws-clean-css';
+                st.textContent =
+                    'a[href*="/category/themes"], a[href="/themes"], a[href^="/themes?"], ' +
+                    'a[href*="google.com/chrome"] { display: none !important; }';
+                (document.head || document.documentElement).appendChild(st);
+            }
+
+            function hideEl(el) {
+                if (!el || el.id === 'nanami-cws-bar' || (el.closest && el.closest('#nanami-cws-bar'))) return;
+                if (el.style.display !== 'none') el.style.setProperty('display', 'none', 'important');
+            }
+
+            function cleanStoreUi() {
+                ensureCleanCss();
+
+                // 1. Hide "Themes" nav tab and any Themes links/buttons
+                const navs = document.querySelectorAll('a, button, [role="tab"], [role="menuitem"]');
+                for (const el of navs) {
+                    if (el.closest && el.closest('#nanami-cws-bar')) continue;
+                    const txt = (el.textContent || '').trim().toLowerCase();
+                    if (txt === 'themes' || txt === 'theme') {
+                        hideEl(el);
+                        continue;
+                    }
+                    // 2. Hide all "Add to Chrome", "Install Chrome", "Switch to Chrome", "Get Chrome" buttons/links
+                    if (txt === 'add to chrome' || txt === 'install chrome' || txt === 'switch to chrome' || txt === 'get chrome' || txt === 'available on chrome') {
+                        hideEl(el);
+                        // Also hide the parent blue banner if this is the "Install Chrome" CTA inside the top banner
+                        if (txt === 'install chrome' || txt === 'switch to chrome' || txt === 'get chrome') {
+                            let cur = el.parentElement;
+                            for (let depth = 0; cur && depth < 6; depth++, cur = cur.parentElement) {
+                                const ct = (cur.textContent || '').toLowerCase();
+                                const rect = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                                if (ct.includes('switch to chrome') && (!rect || rect.height < 160)) {
+                                    hideEl(cur);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Hide any standalone "Switch to Chrome" banners or dialogs
+                const blocks = document.querySelectorAll('[role="status"], [role="alert"], [role="banner"], [role="dialog"], div, section');
+                for (const el of blocks) {
+                    if (el.id === 'nanami-cws-bar' || (el.closest && el.closest('#nanami-cws-bar'))) continue;
+                    if (el.style.display === 'none') continue;
+                    const role = (el.getAttribute('role') || '').toLowerCase();
+                    if (role === 'dialog') {
+                        const dt = (el.textContent || '').toLowerCase();
+                        if (dt.includes('switch to chrome') || dt.includes('install chrome')) {
+                            hideEl(el);
+                        }
+                        continue;
+                    }
+                    if (el.tagName === 'SECTION') {
+                        const hd = el.querySelector('h1, h2, h3');
+                        if (hd) {
+                            const ht = (hd.textContent || '').trim().toLowerCase();
+                            if (ht === 'themes' || ht.endsWith(' themes') || ht.includes('chrome themes')) {
+                                hideEl(el);
+                            }
+                        }
+                        continue;
+                    }
+                    if (el.children.length <= 5) {
+                        const t = (el.textContent || '').trim().toLowerCase();
+                        if (t.length > 0 && t.length < 180 && (t.includes('switch to chrome to install') || t.includes('switch to chrome'))) {
+                            let target = el;
+                            let p = el.parentElement;
+                            for (let d = 0; p && d < 3; d++, p = p.parentElement) {
+                                const pr = p.getBoundingClientRect ? p.getBoundingClientRect() : null;
+                                const pt = (p.textContent || '').trim().toLowerCase();
+                                if (pr && pr.height > 20 && pr.height < 150 && pt.includes('switch to chrome') && pt.length < 220) {
+                                    target = p;
+                                }
+                            }
+                            hideEl(target);
+                        }
+                    }
+                }
+
+                // 4. Clean search box placeholder ("Search extensions and themes" -> "Search extensions")
+                const inputs = document.querySelectorAll('input[placeholder]');
+                for (const inp of inputs) {
+                    const ph = inp.getAttribute('placeholder') || '';
+                    if (/and\s+themes/i.test(ph)) {
+                        inp.setAttribute('placeholder', ph.replace(/\s*and\s+themes/i, ''));
+                    }
+                }
+            }
+
             function tick() {
+                cleanStoreUi();
                 const id = getStoreId();
                 if (id) ensureBar(id);
                 else if (bar) bar.style.display = 'none';
             }
+            let obsTimer = null;
+            function startObserver() {
+                if (!document.body || window.__nanamiCwsObs) return;
+                window.__nanamiCwsObs = new MutationObserver(() => {
+                    if (obsTimer) return;
+                    obsTimer = setTimeout(() => { obsTimer = null; cleanStoreUi(); }, 120);
+                });
+                window.__nanamiCwsObs.observe(document.body, { childList: true, subtree: true });
+            }
             setInterval(tick, 600);
             window.addEventListener('popstate', tick);
-            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tick);
-            else tick();
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', () => { tick(); startObserver(); });
+            } else {
+                tick();
+                startObserver();
+            }
         })();)JS";
         m_webview->AddScriptToExecuteOnDocumentCreated(cwsHelperScript, nullptr);
 
