@@ -3,12 +3,20 @@
 
 #include <commctrl.h>
 #include <algorithm>
+#include <cwctype>
 
 namespace {
 
 constexpr wchar_t kSettingsPanelClass[] = L"NanamiSettingsSlideout";
 constexpr int kNameEditId = 3101;
 constexpr int kUrlEditId = 3102;
+constexpr int kPermSearchEditId = 3103;
+
+std::wstring ToLowerCopy(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& ch : out) ch = static_cast<wchar_t>(std::towlower(ch));
+    return out;
+}
 
 // Samsung One UI Dark palette
 constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
@@ -126,6 +134,7 @@ void SettingsPanel::RebuildResources() {
 
     if (m_nameEdit && m_editFont) SendMessageW(m_nameEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
     if (m_urlEdit && m_editFont) SendMessageW(m_urlEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
+    if (m_permSearchEdit && m_editFont) SendMessageW(m_permSearchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
 }
 
 void SettingsPanel::ReloadEngines() {
@@ -180,11 +189,20 @@ bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
         0, 0, 100, 24,
         m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kUrlEditId)), hInstance, nullptr
     );
+    m_permSearchEdit = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | ES_AUTOHSCROLL | ES_LEFT,
+        0, 0, 100, 24,
+        m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPermSearchEditId)), hInstance, nullptr
+    );
     if (m_nameEdit) {
         SetWindowSubclass(m_nameEdit, SettingsPanel::ChildEditProc, 1, reinterpret_cast<DWORD_PTR>(this));
     }
     if (m_urlEdit) {
         SetWindowSubclass(m_urlEdit, SettingsPanel::ChildEditProc, 2, reinterpret_cast<DWORD_PTR>(this));
+    }
+    if (m_permSearchEdit) {
+        SetWindowSubclass(m_permSearchEdit, SettingsPanel::ChildEditProc, 3, reinterpret_cast<DWORD_PTR>(this));
     }
 
     RebuildResources();
@@ -194,7 +212,10 @@ bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
 
 void SettingsPanel::SetSearchEngineMode(bool enable) {
     m_searchEngineMode = enable;
-    if (enable) m_permissionsMode = false;
+    if (enable) {
+        m_permissionsMode = false;
+        if (m_permSearchEdit) ShowWindow(m_permSearchEdit, SW_HIDE);
+    }
     m_engineScrollY = 0;
     m_engineStatus.clear();
     m_engineStatusError = false;
@@ -342,11 +363,39 @@ void SettingsPanel::ComputeLayout() {
 
     if (m_permissionsMode) {
         m_backRect = { Scale(10), Scale(12), Scale(38), Scale(40) };
-        int listTop = Scale(56);
+        int boxH = Scale(34);
+        m_permSearchBoxRect = { pad, Scale(54), w - pad, Scale(54) + boxH };
+        if (m_permSearchEdit) {
+            int innerH = Scale(18);
+            int leftIconW = Scale(30);
+            int rightPadX = Scale(10);
+            int editW = (m_permSearchBoxRect.right - m_permSearchBoxRect.left) - leftIconW - rightPadX;
+            MoveWindow(
+                m_permSearchEdit,
+                m_permSearchBoxRect.left + leftIconW,
+                m_permSearchBoxRect.top + (boxH - innerH) / 2,
+                (std::max)(Scale(40), editW),
+                innerH,
+                TRUE
+            );
+        }
+
+        std::vector<size_t> matched;
+        matched.reserve(m_perms.size());
+        for (size_t i = 0; i < m_perms.size(); ++i) {
+            if (!m_permQuery.empty()) {
+                const auto& p = m_perms[i];
+                std::wstring hay = ToLowerCopy(p.hostLabel + L" " + p.origin + L" " + p.kindLabel + L" " + (p.allowed ? L"allowed" : L"blocked"));
+                if (hay.find(m_permQuery) == std::wstring::npos) continue;
+            }
+            matched.push_back(i);
+        }
+
+        int listTop = Scale(98);
         int listBottom = h - Scale(14);
         int itemH = Scale(54);
         int gap = Scale(8);
-        int totalH = static_cast<int>(m_perms.size()) * (itemH + gap);
+        int totalH = static_cast<int>(matched.size()) * (itemH + gap);
         int availH = (std::max)(1, listBottom - listTop);
         m_permMaxScrollY = (std::max)(0, totalH - availH);
         m_permScrollY = (std::min)(m_permScrollY, m_permMaxScrollY);
@@ -354,9 +403,9 @@ void SettingsPanel::ComputeLayout() {
 
         m_permRects.clear();
         int y = listTop - m_permScrollY;
-        for (size_t i = 0; i < m_perms.size(); ++i) {
+        for (size_t idx : matched) {
             PermRowRect pr;
-            pr.permIndex = i;
+            pr.permIndex = idx;
             pr.cardRect = { pad, y, w - pad, y + itemH };
             int delSz = Scale(26);
             pr.resetRect = { pr.cardRect.right - Scale(10) - delSz, y + (itemH - delSz) / 2, pr.cardRect.right - Scale(10), y + (itemH + delSz) / 2 };
@@ -464,6 +513,7 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_engineStatus.clear();
     if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
     if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
+    if (m_permSearchEdit) ShowWindow(m_permSearchEdit, SW_HIDE);
     ReloadEngines();
     m_isHiding = false;
     m_hovered = SettingsItemId::None;
@@ -497,6 +547,7 @@ void SettingsPanel::Hide() {
     m_lastHideTick = GetTickCount64();
     if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
     if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
+    if (m_permSearchEdit) ShowWindow(m_permSearchEdit, SW_HIDE);
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     m_lastHideTick = GetTickCount64();
@@ -757,11 +808,20 @@ void SettingsPanel::SetPermissionsMode(bool enable) {
         if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
         if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
         m_permScrollY = 0;
+        m_permQuery.clear();
+        if (m_permSearchEdit) SetWindowTextW(m_permSearchEdit, L"");
+    } else {
+        if (m_permSearchEdit) ShowWindow(m_permSearchEdit, SW_HIDE);
+        SetFocus(m_hwnd);
     }
     m_hoveredPermIdx = -1;
     m_hoveredPermReset = false;
     m_hoveredBack = false;
     ComputeLayout();
+    if (enable && m_permSearchEdit) {
+        ShowWindow(m_permSearchEdit, SW_SHOW);
+        SetFocus(m_permSearchEdit);
+    }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -774,7 +834,7 @@ void SettingsPanel::UpdateSitePermissions(std::vector<SitePermissionEntry> perms
 }
 
 void SettingsPanel::PaintSitePermissions(HDC hdc, int w, int h) {
-    int listTop = Scale(52);
+    int listTop = Scale(96);
     int listBottom = h - Scale(12);
 
     int saved = SaveDC(hdc);
@@ -782,17 +842,28 @@ void SettingsPanel::PaintSitePermissions(HDC hdc, int w, int h) {
     if (m_perms.empty()) {
         SelectObject(hdc, m_titleFont);
         SetTextColor(hdc, kTextPrimary);
-        RECT et{ Scale(20), listTop + Scale(44), w - Scale(20), listTop + Scale(68) };
+        RECT et{ Scale(20), listTop + Scale(36), w - Scale(20), listTop + Scale(60) };
         DrawTextW(hdc, L"No saved permissions", -1, &et, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         SelectObject(hdc, m_subFont);
         SetTextColor(hdc, kTextMuted);
         RECT es{ Scale(24), et.bottom + Scale(6), w - Scale(24), et.bottom + Scale(84) };
         DrawTextW(hdc, L"Permissions you Allow or Block on websites (location, camera, mic, notifications, etc.) will appear here.", -1, &es, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+    } else if (m_permRects.empty()) {
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT et{ Scale(20), listTop + Scale(36), w - Scale(20), listTop + Scale(60) };
+        DrawTextW(hdc, L"No matching permissions", -1, &et, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT es{ Scale(24), et.bottom + Scale(6), w - Scale(24), et.bottom + Scale(54) };
+        DrawTextW(hdc, L"Try a different site or permission name.", -1, &es, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
     } else {
         float cardR = static_cast<float>(Scale(14));
-        for (size_t i = 0; i < m_permRects.size() && i < m_perms.size(); ++i) {
+        for (size_t i = 0; i < m_permRects.size(); ++i) {
             const auto& pr = m_permRects[i];
+            if (pr.permIndex >= m_perms.size()) continue;
             const auto& p = m_perms[pr.permIndex];
             if (pr.cardRect.bottom < listTop || pr.cardRect.top > listBottom) continue;
 
@@ -832,7 +903,7 @@ void SettingsPanel::PaintSitePermissions(HDC hdc, int w, int h) {
     }
     RestoreDC(hdc, saved);
 
-    // Sticky header with Back arrow + title + Close
+    // Sticky header with Back arrow + title + Close + Search box
     RECT hdrBg{ 0, 0, w - 1, listTop };
     FillRect(hdc, &hdrBg, m_bgBrush);
     if (m_hoveredBack) {
@@ -846,6 +917,17 @@ void SettingsPanel::PaintSitePermissions(HDC hdc, int w, int h) {
     SetTextColor(hdc, kTextPrimary);
     RECT titleRc{ Scale(44), Scale(12), w - Scale(52), Scale(42) };
     DrawTextW(hdc, L"Site permissions", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    // Search input pill
+    bool searchFocused = (m_permSearchEdit && GetFocus() == m_permSearchEdit);
+    RECT borderRc = m_permSearchBoxRect;
+    InflateRect(&borderRc, 1, 1);
+    FillSmoothRoundRect(hdc, borderRc, static_cast<float>(Scale(11)), searchFocused ? kOneUiBlue : kDividerCol);
+    FillSmoothRoundRect(hdc, m_permSearchBoxRect, static_cast<float>(Scale(10)), kEditBg);
+    RECT iconRc{ m_permSearchBoxRect.left + Scale(8), m_permSearchBoxRect.top, m_permSearchBoxRect.left + Scale(28), m_permSearchBoxRect.bottom };
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, searchFocused ? kOneUiBlue : kTextMuted);
+    DrawTextW(hdc, L"\uE721", 1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     if (m_hovered == SettingsItemId::Close) {
         FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
@@ -894,10 +976,19 @@ LRESULT CALLBACK SettingsPanel::ChildEditProc(
         if (self && self->m_hwnd) InvalidateRect(self->m_hwnd, nullptr, FALSE);
     }
     if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && self) {
+        if (uIdSubclass == 3) {
+            if (GetWindowTextLengthW(hwnd) > 0) {
+                SetWindowTextW(hwnd, L"");
+            } else {
+                self->SetPermissionsMode(false);
+            }
+            return 0;
+        }
         self->SetSearchEngineMode(false);
         return 0;
     }
     if (msg == WM_KEYDOWN && wParam == VK_RETURN && self) {
+        if (uIdSubclass == 3) return 0;
         if (uIdSubclass == 1 && self->m_urlEdit) SetFocus(self->m_urlEdit);
         else self->HandleAddCustomEngine();
         return 0;
@@ -905,7 +996,9 @@ LRESULT CALLBACK SettingsPanel::ChildEditProc(
     if (msg == WM_PAINT && self) {
         LRESULT res = DefSubclassProc(hwnd, msg, wParam, lParam);
         if (GetWindowTextLengthW(hwnd) == 0) {
-            const wchar_t* ph = (uIdSubclass == 1) ? L"Engine name (e.g. DuckDuckGo)" : L"https://example.com/search?q=%s";
+            const wchar_t* ph = (uIdSubclass == 1)
+                ? L"Engine name (e.g. DuckDuckGo)"
+                : (uIdSubclass == 3 ? L"Search sites or permissions..." : L"https://example.com/search?q=%s");
             HDC hdc = GetDC(hwnd);
             if (hdc) {
                 RECT rc{};
@@ -952,6 +1045,19 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if (next && (next == hwnd || IsChild(hwnd, next))) return 0;
             Hide();
             return 0;
+        }
+
+        case WM_COMMAND: {
+            if (LOWORD(wParam) == kPermSearchEditId && HIWORD(wParam) == EN_CHANGE && m_permissionsMode) {
+                m_permQuery = ToLowerCopy(ReadEditText(m_permSearchEdit));
+                m_permScrollY = 0;
+                m_hoveredPermIdx = -1;
+                m_hoveredPermReset = false;
+                ComputeLayout();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            break;
         }
 
         case WM_CTLCOLOREDIT: {
@@ -1034,7 +1140,7 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 m_hovered = inRect(m_closeRect) ? SettingsItemId::Close : SettingsItemId::None;
                 m_hoveredPermIdx = -1;
                 m_hoveredPermReset = false;
-                if (y >= Scale(52)) {
+                if (y >= Scale(96)) {
                     for (size_t i = 0; i < m_permRects.size(); ++i) {
                         if (inRect(m_permRects[i].cardRect)) {
                             m_hoveredPermIdx = static_cast<int>(i);
@@ -1173,10 +1279,14 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     SetPermissionsMode(false);
                     return 0;
                 }
-                if (y >= Scale(52)) {
-                    for (size_t i = 0; i < m_permRects.size() && i < m_perms.size(); ++i) {
+                if (inRect(m_permSearchBoxRect) && m_permSearchEdit) {
+                    SetFocus(m_permSearchEdit);
+                    return 0;
+                }
+                if (y >= Scale(96)) {
+                    for (size_t i = 0; i < m_permRects.size(); ++i) {
                         const auto& pr = m_permRects[i];
-                        if (!inRect(pr.cardRect)) continue;
+                        if (!inRect(pr.cardRect) || pr.permIndex >= m_perms.size()) continue;
                         const auto& p = m_perms[pr.permIndex];
                         if (inRect(pr.resetRect)) {
                             if (m_onPermissionChange) m_onPermissionChange(p, 0); // Reset to default

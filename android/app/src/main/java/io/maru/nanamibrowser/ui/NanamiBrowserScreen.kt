@@ -3481,10 +3481,8 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 Site Security Audit (A+ to F) inside Ad Blocking\n" +
-                                "\u2022 Cached site favicons in History & Devices\n" +
-                                "\u2022 New-window confirmation card & linked-image link fix\n" +
-                                "\u2022 Direct Facebook image URL fix & Bing promo removal",
+                            "\u2022 What's New card on the Start Page with \"Don't show until next update\"\n" +
+                                "\u2022 Shared Release 19 stability & Rotator updates",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp

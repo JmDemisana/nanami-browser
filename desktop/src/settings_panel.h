@@ -112,6 +112,7 @@ private:
     HWND m_hwnd = nullptr;
     HWND m_nameEdit = nullptr;
     HWND m_urlEdit = nullptr;
+    HWND m_permSearchEdit = nullptr;
     UINT m_dpi = 96;
     UINT m_resDpi = 0;
     int m_railWidth = 42;
@@ -130,6 +131,8 @@ private:
     int m_permMaxScrollY = 0;
     std::vector<SitePermissionEntry> m_perms;
     std::vector<PermRowRect> m_permRects;
+    std::wstring m_permQuery;
+    RECT m_permSearchBoxRect{};
     int m_hoveredPermIdx = -1;
     bool m_hoveredPermReset = false;
 
