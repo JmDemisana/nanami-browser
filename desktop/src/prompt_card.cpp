@@ -144,14 +144,33 @@ void PromptCard::ComputeLayout() {
     int btnH = Scale(30);
     int btnY = h - pad - btnH;
 
+    auto measureBtn = [&](const std::wstring& txt, int minW, int maxW) -> int {
+        int out = minW;
+        if (m_hwnd && m_btnFont && !txt.empty()) {
+            HDC hdc = GetDC(m_hwnd);
+            if (hdc) {
+                HGDIOBJ oldF = SelectObject(hdc, m_btnFont);
+                SIZE sz{};
+                if (GetTextExtentPoint32W(hdc, txt.c_str(), static_cast<int>(txt.size()), &sz)) {
+                    int needed = sz.cx + Scale(24);
+                    if (needed > out) out = needed;
+                }
+                SelectObject(hdc, oldF);
+                ReleaseDC(m_hwnd, hdc);
+            }
+        }
+        return (std::min)(maxW, out);
+    };
+
     if (m_secondaryLabel.empty()) {
-        int btnW = Scale(92);
+        int btnW = measureBtn(m_primaryLabel, Scale(92), (std::max)(Scale(92), w - pad * 2));
         m_primaryRect = { w - pad - btnW, btnY, w - pad, btnY + btnH };
         m_secondaryRect = { 0, 0, 0, 0 };
     } else {
-        int btnW1 = Scale(116);
-        int btnW2 = Scale(88);
         int gap = Scale(8);
+        int btnW2 = measureBtn(m_secondaryLabel, Scale(80), Scale(116));
+        int maxPriW = (std::max)(Scale(116), w - pad * 2 - gap - btnW2);
+        int btnW1 = measureBtn(m_primaryLabel, Scale(116), maxPriW);
         m_primaryRect = { w - pad - btnW1, btnY, w - pad, btnY + btnH };
         m_secondaryRect = { m_primaryRect.left - gap - btnW2, btnY, m_primaryRect.left - gap, btnY + btnH };
     }
@@ -261,7 +280,9 @@ void PromptCard::Paint(HDC screenDc) {
     RoundRect(hdc, m_primaryRect.left, m_primaryRect.top, m_primaryRect.right, m_primaryRect.bottom, Scale(7), Scale(7));
     SetTextColor(hdc, kTextPrimary);
     RECT priCopy = m_primaryRect;
-    DrawTextW(hdc, m_primaryLabel.c_str(), -1, &priCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    priCopy.left += Scale(6);
+    priCopy.right -= Scale(6);
+    DrawTextW(hdc, m_primaryLabel.c_str(), -1, &priCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldBr);

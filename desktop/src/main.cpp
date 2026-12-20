@@ -2769,7 +2769,7 @@ html:not(.nanami-has-kg) #rhs {
             dlStarting->Release();
         }
 
-        // 3. Lower-Left Prompt Card for External App URI launches (discord://, steam://, mailto:, etc.)
+        // 3. Direct External App URI launches (antigravity://, discord://, steam://, mailto:, etc.) without blocking prompt
         if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&m_webview18))) && m_webview18) {
             auto* extUri = MakeCallback<
                 ICoreWebView2LaunchingExternalUriSchemeEventHandler,
@@ -2784,22 +2784,11 @@ html:not(.nanami-has-kg) #rhs {
                         m_lastExternalUriTick = GetTickCount64();
                         args->put_Cancel(TRUE);
                         std::wstring scheme = extTarget.substr(0, extTarget.find(L':'));
-                        std::wstring title = L"Open external app?";
-                        std::wstring body = L"This site wants to open \"" + scheme + L"\": " + extTarget;
-                        if (m_prompt) {
-                            m_prompt->Show(
-                                RailWidth(),
-                                title,
-                                body,
-                                L"Open App",
-                                L"Cancel",
-                                [this, extTarget](bool accepted) {
-                                    if (accepted) {
-                                        ShellExecuteW(m_hwnd, L"open", extTarget.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                                    }
-                                    FocusWebView();
-                                }
-                            );
+                        for (auto& ch : scheme) ch = static_cast<wchar_t>(towlower(ch));
+                        bool unsafeScheme = (scheme == L"javascript" || scheme == L"vbscript" || scheme == L"file" ||
+                                             scheme == L"ms-msdt" || scheme == L"search-ms");
+                        if (!unsafeScheme) {
+                            ShellExecuteW(m_hwnd, L"open", extTarget.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                         }
                     }
                 }
@@ -3126,7 +3115,37 @@ html:not(.nanami-has-kg) #rhs {
                         }
                         return S_OK;
                     }
-                    SpawnNewBrowserWindow(target);
+                    bool isHttp = (target.rfind(L"http://", 0) == 0 || target.rfind(L"https://", 0) == 0);
+                    if (!isHttp) {
+                        std::wstring scheme = target.substr(0, target.find(L':'));
+                        for (auto& ch : scheme) ch = static_cast<wchar_t>(towlower(ch));
+                        if (!scheme.empty() && scheme != L"javascript" && scheme != L"vbscript" && scheme != L"file" &&
+                            scheme != L"ms-msdt" && scheme != L"search-ms" && scheme != L"about") {
+                            m_lastExternalUriTick = GetTickCount64();
+                            ShellExecuteW(m_hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        }
+                        return S_OK;
+                    }
+                    if (m_prompt) {
+                        std::wstring siteDomain = ExtractRegistrableDomain(target);
+                        if (siteDomain.empty()) siteDomain = m_core.FormatHost(target);
+                        std::wstring openLabel = siteDomain.empty() ? L"Open window" : (L"Open " + siteDomain);
+                        m_prompt->Show(
+                            RailWidth(),
+                            L"Open another window?",
+                            L"This site wants to open another window.",
+                            openLabel,
+                            L"Cancel",
+                            [this, target](bool accepted) {
+                                if (accepted) {
+                                    SpawnNewBrowserWindow(target);
+                                }
+                                FocusWebView();
+                            }
+                        );
+                    } else {
+                        SpawnNewBrowserWindow(target);
+                    }
                 }
             }
             return S_OK;

@@ -44,7 +44,7 @@ inline std::wstring BuildElementModsScript() {
   let draftCss = '';
   let draftSelector = '';
   let childStack = [];
-  let dragState = null;
+  let prevDocCursor = '';
 
   const normHost = (raw) => {
     let h = String(raw || location.hostname || '').trim().toLowerCase();
@@ -421,38 +421,36 @@ inline std::wstring BuildElementModsScript() {
     * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
     .panel {
       position: fixed;
-      right: 18px;
-      bottom: 18px;
-      width: 372px;
-      max-width: calc(100vw - 24px);
-      max-height: calc(100vh - 36px);
-      background: #16171D;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 380px;
+      max-width: 92vw;
+      height: 100vh;
+      background: #14151B;
       color: #F3F4F8;
-      border: 1px solid #2D3140;
-      border-radius: 14px;
-      box-shadow: 0 18px 48px rgba(0,0,0,0.62), 0 0 0 1px rgba(255,255,255,0.03) inset;
+      border-left: 1px solid #2D3140;
+      box-shadow: -14px 0 42px rgba(0,0,0,0.58);
       display: flex;
       flex-direction: column;
       overflow: hidden;
       z-index: 2147483647;
       font-size: 12.5px;
-      animation: nmPop 140ms cubic-bezier(0.2, 0.9, 0.3, 1);
+      animation: nmSlideIn 150ms cubic-bezier(0.2, 0.9, 0.3, 1);
     }
-    @keyframes nmPop {
-      from { opacity: 0; transform: translateY(10px) scale(0.98); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
+    @keyframes nmSlideIn {
+      from { opacity: 0; transform: translateX(28px); }
+      to { opacity: 1; transform: translateX(0); }
     }
     .hdr {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 10px 12px;
-      background: #1B1D25;
+      padding: 12px 14px;
+      background: #191B23;
       border-bottom: 1px solid #262934;
-      cursor: grab;
       user-select: none;
     }
-    .hdr:active { cursor: grabbing; }
     .titleWrap { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
     .title { font-size: 13px; font-weight: 600; color: #F3F4F8; letter-spacing: 0.1px; }
     .sub { font-size: 11px; color: #8B93A7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -474,7 +472,7 @@ inline std::wstring BuildElementModsScript() {
     .tab:hover { background: #20232D; color: #E2E6F0; }
     .tab.active { background: #1D2D47; color: #7DB4FF; border-color: #2C4670; }
     .body {
-      padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+      flex: 1; padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 11px;
     }
     .row { display: flex; align-items: center; gap: 6px; }
     .rowBetween { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -599,6 +597,13 @@ inline std::wstring BuildElementModsScript() {
     updateHighlight();
   };
 
+  const onPickBlock = (e) => {
+    if (!picking) return;
+    if (isInsideOverlay(e.target)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+
   const onPickClick = (e) => {
     if (!picking) return;
     if (isInsideOverlay(e.target)) return;
@@ -612,6 +617,24 @@ inline std::wstring BuildElementModsScript() {
     renderUI();
   };
 
+  const isTypingField = (e) => {
+    const check = (node) => {
+      if (!node || node.nodeType !== 1) return false;
+      const t = node.tagName;
+      if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return true;
+      if (node.isContentEditable) return true;
+      return false;
+    };
+    if (shadow && check(shadow.activeElement)) return true;
+    if (check(document.activeElement)) return true;
+    if (e && typeof e.composedPath === 'function') {
+      for (const n of e.composedPath()) {
+        if (check(n)) return true;
+      }
+    }
+    return false;
+  };
+
   const onKeyDown = (e) => {
     if (e.key === 'Escape') {
       if (picking) {
@@ -621,6 +644,24 @@ inline std::wstring BuildElementModsScript() {
       } else if (uiOpen) {
         closeOverlay();
       }
+      return;
+    }
+    if (e.key === 'Delete' && uiOpen) {
+      if (isTypingField(e)) return;
+      if (picking && isValidTarget(hoverEl)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const picked = hoverEl;
+        stopPicking();
+        selectElement(picked, null);
+        postSave('delete');
+        return;
+      }
+      if (!picking && activeTab === 'edit' && draftSelector.trim()) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        postSave('delete');
+      }
     }
   };
 
@@ -628,7 +669,13 @@ inline std::wstring BuildElementModsScript() {
     if (picking) return;
     picking = true;
     hoverEl = null;
+    if (document.documentElement) {
+      prevDocCursor = document.documentElement.style.cursor || '';
+      document.documentElement.style.cursor = 'crosshair';
+    }
     document.addEventListener('mousemove', onPickMove, true);
+    document.addEventListener('mousedown', onPickBlock, true);
+    document.addEventListener('mouseup', onPickBlock, true);
     document.addEventListener('click', onPickClick, true);
     document.addEventListener('keydown', onKeyDown, true);
     updateHighlight();
@@ -639,7 +686,12 @@ inline std::wstring BuildElementModsScript() {
     if (!picking) return;
     picking = false;
     hoverEl = null;
+    if (document.documentElement) {
+      document.documentElement.style.cursor = prevDocCursor;
+    }
     document.removeEventListener('mousemove', onPickMove, true);
+    document.removeEventListener('mousedown', onPickBlock, true);
+    document.removeEventListener('mouseup', onPickBlock, true);
     document.removeEventListener('click', onPickClick, true);
     updateHighlight();
   };
@@ -714,30 +766,6 @@ inline std::wstring BuildElementModsScript() {
     badgeEl.className = list.length > 0 ? 'badge ok' : 'badge err';
     badgeEl.textContent = list.length + (list.length === 1 ? ' match' : ' matches');
   };
-
-  const attachDrag = (hdr, panel) => {
-    hdr.addEventListener('mousedown', (e) => {
-      if (e.target && e.target.closest && e.target.closest('button')) return;
-      const r = panel.getBoundingClientRect();
-      dragState = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-      const onMove = (ev) => {
-        if (!dragState) return;
-        const x = Math.max(8, Math.min(window.innerWidth - r.width - 8, ev.clientX - dragState.dx));
-        const y = Math.max(8, Math.min(window.innerHeight - 52, ev.clientY - dragState.dy));
-        panel.style.left = x + 'px';
-        panel.style.top = y + 'px';
-        panel.style.right = 'auto';
-        panel.style.bottom = 'auto';
-      };
-      const onUp = () => {
-        dragState = null;
-        window.removeEventListener('mousemove', onMove, true);
-        window.removeEventListener('mouseup', onUp, true);
-      };
-      window.addEventListener('mousemove', onMove, true);
-      window.addEventListener('mouseup', onUp, true);
-    });
-  };
 )JS";
 
     // Chunk 4: UI Renderer (Edit tab + Saved & Restore tab) & public methods
@@ -751,7 +779,7 @@ inline std::wstring BuildElementModsScript() {
 
     if (picking) {
       const ban = elMake('div', 'pickBanner');
-      ban.appendChild(elMake('span', '', 'Click any element to modify'));
+      ban.appendChild(elMake('span', '', 'Click any element to pick (Del to delete, Esc to cancel)'));
       const cBtn = elMake('button', 'btn sm', 'Cancel');
       cBtn.onclick = () => { stopPicking(); renderUI(); };
       ban.appendChild(cBtn);
@@ -771,7 +799,6 @@ inline std::wstring BuildElementModsScript() {
     closeBtn.onclick = closeOverlay;
     hdr.appendChild(closeBtn);
     panel.appendChild(hdr);
-    attachDrag(hdr, panel);
 
     const tabs = elMake('div', 'tabs');
     const editTab = elMake('button', 'tab' + (activeTab === 'edit' ? ' active' : ''), 'Edit');
@@ -903,7 +930,8 @@ inline std::wstring BuildElementModsScript() {
       const actions = elMake('div', 'actions');
       const saveBtn = elMake('button', 'btn primary grow', editingId ? 'Update rule' : 'Save for site');
       saveBtn.onclick = () => postSave('modify');
-      const delBtn = elMake('button', 'btn danger', 'Delete element');
+      const delBtn = elMake('button', 'btn danger', 'Delete (Del)');
+      delBtn.title = 'Delete element permanently (Del)';
       delBtn.onclick = () => postSave('delete');
       const revBtn = elMake('button', 'btn', 'Revert');
       revBtn.title = 'Revert unsaved changes';
