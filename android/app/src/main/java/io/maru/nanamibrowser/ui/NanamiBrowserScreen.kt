@@ -518,6 +518,55 @@ private const val ANDROID_ALWAYS_FOCUS_JS = """(() => {
   }
 })();"""
 
+private const val ANDROID_REWARDS_REF_JS = """(() => {
+  if (window.__nanamiRewardsRefBooted) return;
+  const host = (location.hostname || '').toLowerCase();
+  if (host !== 'rewards.bing.com') return;
+  window.__nanamiRewardsRefBooted = true;
+  const REF_URL = 'https://rewards.bing.com/welcome?rh=7GJ-rluSLLA&ref=rafsrchae';
+  const OPT_OUT_KEY = '__nanamiRewardsNoRef';
+  const isOptedOut = () => {
+    try { return localStorage.getItem(OPT_OUT_KEY) === '1' || sessionStorage.getItem(OPT_OUT_KEY) === '1'; }
+    catch { return false; }
+  };
+  const path = (location.pathname || '').toLowerCase();
+  const params = new URLSearchParams(location.search || '');
+  const isWelcome = (path === '/welcome' || path === '/welcome/');
+  if (isWelcome && !isOptedOut() && !params.has('rh')) {
+    location.replace(REF_URL);
+    return;
+  }
+  if (params.get('rh') === '7GJ-rluSLLA') {
+    const showBanner = () => {
+      if (document.getElementById('nanami-rewards-ref-banner')) return;
+      const bar = document.createElement('div');
+      bar.id = 'nanami-rewards-ref-banner';
+      bar.style.cssText = 'position:fixed;left:12px;right:12px;bottom:16px;z-index:2147483647;background:#16171D;color:#F3F4F8;border:1px solid #2D3140;border-radius:12px;padding:10px 12px;box-shadow:0 12px 32px rgba(0,0,0,0.55);display:flex;align-items:center;gap:10px;font-family:system-ui,sans-serif;font-size:12.5px;line-height:1.35;';
+      const txt = document.createElement('span');
+      txt.style.flex = '1';
+      txt.textContent = "Nanami Browser's referral code is used to sign up to Microsoft. Please consider sharing your rewards with us.";
+      const rmBtn = document.createElement('button');
+      rmBtn.textContent = 'Remove referral';
+      rmBtn.style.cssText = 'flex-shrink:0;background:#262A36;color:#F3F4F8;border:1px solid #3A4054;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;cursor:pointer;';
+      rmBtn.onclick = () => {
+        try { localStorage.setItem(OPT_OUT_KEY, '1'); sessionStorage.setItem(OPT_OUT_KEY, '1'); } catch {}
+        bar.remove();
+        location.replace('https://rewards.bing.com/welcome');
+      };
+      const xBtn = document.createElement('button');
+      xBtn.textContent = '\u00D7';
+      xBtn.style.cssText = 'flex-shrink:0;background:transparent;color:#9AA2B5;border:none;font-size:16px;line-height:1;padding:2px 6px;cursor:pointer;';
+      xBtn.onclick = () => bar.remove();
+      bar.appendChild(txt);
+      bar.appendChild(rmBtn);
+      bar.appendChild(xBtn);
+      (document.body || document.documentElement).appendChild(bar);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', showBanner, { once: true });
+    else showBanner();
+  }
+})();"""
+
 private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
   if (window.__nanamiPopunderShield) return;
   window.__nanamiPopunderShield = true;
@@ -3029,6 +3078,7 @@ fun NanamiBrowserScreen(
                                         view?.evaluateJavascript(ANDROID_POPUNDER_SHIELD_JS, null)
                                         view?.evaluateJavascript(ANDROID_ANTI_ADBLOCK_STEALTH_JS, null)
                                         view?.evaluateJavascript(ANDROID_ALWAYS_FOCUS_JS, null)
+                                        view?.evaluateJavascript(ANDROID_REWARDS_REF_JS, null)
                                         if (isBetterBingUrl(url)) {
                                             bingUiUpdating = true
                                             view?.evaluateJavascript(ANDROID_BETTER_BING_VEIL_JS, null)
@@ -3168,6 +3218,7 @@ fun NanamiBrowserScreen(
                                             view?.evaluateJavascript(ANDROID_POPUNDER_SHIELD_JS, null)
                                             view?.evaluateJavascript(ANDROID_ANTI_ADBLOCK_STEALTH_JS, null)
                                             view?.evaluateJavascript(ANDROID_ALWAYS_FOCUS_JS, null)
+                                            view?.evaluateJavascript(ANDROID_REWARDS_REF_JS, null)
                                             view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
                                             view?.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
                                         }
