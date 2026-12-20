@@ -2425,21 +2425,30 @@ private:
                 return '';
             }
 
+            function getExtensionTitle() {
+                const h1 = document.querySelector('h1');
+                const h1Txt = h1 ? (h1.textContent || '').trim() : '';
+                if (h1Txt && h1Txt.toLowerCase() !== 'chrome web store') return h1Txt;
+                const dt = (document.title || '').replace(/\s*[-–—]\s*Chrome Web Store.*$/i, '').trim();
+                return dt || 'Extension';
+            }
+
             function ensureBar(extId) {
                 if (!bar) {
                     bar = document.createElement('div');
                     bar.id = 'nanami-cws-bar';
-                    bar.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;display:flex;align-items:center;gap:12px;padding:12px 16px;border-radius:16px;background:#16181F;color:#F5F6FA;border:1px solid #2A2E3B;box-shadow:0 10px 30px rgba(0,0,0,0.55);font:500 13px/1.3 "Segoe UI",system-ui,sans-serif;';
+                    bar.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:16px;background:#16181F;color:#F5F6FA;border:1px solid #2A2E3B;box-shadow:0 10px 30px rgba(0,0,0,0.55);font:500 13px/1.3 "Segoe UI",system-ui,sans-serif;max-width:calc(100vw - 40px);';
                     lbl = document.createElement('span');
-                    lbl.textContent = 'Install in Nanami Browser';
+                    lbl.style.cssText = 'max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                    lbl.textContent = getExtensionTitle();
                     btn = document.createElement('button');
                     btn.type = 'button';
-                    btn.textContent = 'Add to Nanami';
-                    btn.style.cssText = 'border:0;border-radius:10px;padding:7px 14px;background:#3E91FF;color:#fff;font:600 12.5px "Segoe UI",system-ui,sans-serif;cursor:pointer;';
+                    btn.textContent = 'Install';
+                    btn.style.cssText = 'border:0;border-radius:10px;padding:7px 14px;background:#3E91FF;color:#fff;font:600 12.5px "Segoe UI",system-ui,sans-serif;cursor:pointer;flex-shrink:0;';
                     btn.addEventListener('click', () => {
                         if (!curId || btn.disabled) return;
                         btn.disabled = true;
-                        btn.textContent = 'Downloading...';
+                        btn.textContent = 'Installing...';
                         if (window.chrome && window.chrome.webview) {
                             window.chrome.webview.postMessage('EXT_INSTALL:' + curId);
                         }
@@ -2452,8 +2461,10 @@ private:
                     curId = extId;
                     btn.disabled = false;
                     btn.style.background = '#3E91FF';
-                    btn.textContent = 'Add to Nanami';
-                    lbl.textContent = 'Install in Nanami Browser';
+                    btn.textContent = 'Install';
+                }
+                if (!btn.disabled && btn.textContent === 'Install') {
+                    lbl.textContent = getExtensionTitle();
                 }
                 bar.style.display = 'flex';
             }
@@ -2463,17 +2474,16 @@ private:
                 if (extId && curId && extId !== curId) return;
                 if (state === 'busy') {
                     btn.disabled = true;
-                    btn.textContent = msg || 'Downloading...';
+                    btn.textContent = 'Installing...';
                 } else if (state === 'done') {
                     btn.disabled = false;
                     btn.style.background = '#249E6B';
                     btn.textContent = 'Installed';
-                    lbl.textContent = msg || 'Installed in Nanami!';
                 } else if (state === 'error') {
                     btn.disabled = false;
                     btn.style.background = '#D94B4B';
                     btn.textContent = 'Retry';
-                    lbl.textContent = msg || 'Install failed';
+                    if (msg) lbl.textContent = msg;
                 }
             };
 
