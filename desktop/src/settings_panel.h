@@ -56,6 +56,7 @@ private:
         bool isFirstInGroup = false;
         bool isLastInGroup = false;
         RECT rect{};
+        int titleH = 18;
     };
 
     struct EngineRowRect {

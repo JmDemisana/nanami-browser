@@ -152,6 +152,8 @@ jobs:
             desktop\src\default_browser.cpp ^
             desktop\src\download_manager.cpp ^
             desktop\src\downloads_panel.cpp ^
+            desktop\src\extension_manager.cpp ^
+            desktop\src\extensions_panel.cpp ^
             desktop\src\history_panel.cpp ^
             desktop\src\password_panel.cpp ^
             desktop\src\prompt_card.cpp ^

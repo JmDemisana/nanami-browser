@@ -9,7 +9,9 @@
 #include <shlwapi.h>
 #include <wincodec.h>
 
+#include <wrl.h>
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 
 #include <algorithm>
 #include <atomic>
@@ -31,6 +33,8 @@
 #include "downloads_panel.h"
 #include "element_mods.h"
 #include "error_page.h"
+#include "extension_manager.h"
+#include "extensions_panel.h"
 #include "history_panel.h"
 #include "nav_history_popup.h"
 #include "password_panel.h"
@@ -66,8 +70,16 @@ constexpr UINT WM_APP_AGENT_CMD = WM_APP + 5;
 constexpr UINT WM_APP_UPDATE_READY = WM_APP + 6;
 constexpr UINT WM_APP_HIRES_ICON = WM_APP + 7;
 constexpr UINT WM_APP_DOWNLOADS_CHANGED = WM_APP + 8;
+constexpr UINT WM_APP_EXT_DOWNLOAD_DONE = WM_APP + 9;
 constexpr UINT_PTR kNavLongPressTimerId = 4101;
 constexpr UINT_PTR kLoadingAnimTimerId = 4102;
+
+struct ExtDownloadPayload {
+    bool ok = false;
+    std::wstring storeId;
+    std::wstring folderPath;
+    std::wstring error;
+};
 
 struct TranslateBatchResult {
     int batchId = 0;
@@ -190,10 +202,11 @@ enum class RailAction {
     Downloads = 5,
     Translate = 6,
     Scripts = 7,
-    Passwords = 8,
-    Shield = 9,
-    HistoryDevices = 10,
-    Settings = 11
+    Extensions = 8,
+    Passwords = 9,
+    Shield = 10,
+    HistoryDevices = 11,
+    Settings = 12
 };
 
 struct RailItem {
@@ -694,6 +707,17 @@ public:
         m_cachedScripts = LoadUserScripts();
         m_cachedElementMods = LoadElementMods();
 
+        m_extensions = std::make_unique<ExtensionsPanel>(
+            [this]() { NavigateTo(L"https://chromewebstore.google.com/"); },
+            [this](const std::wstring& urlOrId) { StartChromeStoreInstall(urlOrId); },
+            [this]() { PromptLoadUnpackedExtension(); },
+            [this](const std::wstring& id, bool enable) { ToggleBrowserExtension(id, enable); },
+            [this](const std::wstring& extUrl) { NavigateTo(extUrl); },
+            [this](const std::wstring& id) { RemoveBrowserExtension(id); },
+            [this]() { FocusWebView(); }
+        );
+        m_extensions->Create(m_hInstance, m_hwnd);
+
         m_downloadManager = std::make_unique<DownloadManager>([this]() {
             if (IsWindow(m_hwnd)) {
                 PostMessageW(m_hwnd, WM_APP_DOWNLOADS_CHANGED, 0, 0);
@@ -806,6 +830,7 @@ private:
         if (m_history && m_history->IsVisible()) m_history->Hide();
         if (m_passwords && m_passwords->IsVisible()) m_passwords->Hide();
         if (m_scripts && m_scripts->IsVisible()) m_scripts->Hide();
+        if (m_extensions && m_extensions->IsVisible()) m_extensions->Hide();
         if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
         if (m_translate && m_translate->IsVisible()) m_translate->Hide();
         if (m_contextMenu && m_contextMenu->IsVisible()) m_contextMenu->Hide();
@@ -1300,6 +1325,7 @@ private:
         if (m_history) m_history->SetRightSide(m_sidebarOnRight);
         if (m_passwords) m_passwords->SetRightSide(m_sidebarOnRight);
         if (m_scripts) m_scripts->SetRightSide(m_sidebarOnRight);
+        if (m_extensions) m_extensions->SetRightSide(m_sidebarOnRight);
         if (m_downloads) m_downloads->SetRightSide(m_sidebarOnRight);
         if (m_translate) m_translate->SetRightSide(m_sidebarOnRight);
         if (m_prompt) m_prompt->SetRightSide(m_sidebarOnRight);
@@ -1924,6 +1950,261 @@ private:
         }
     }
 
+    ICoreWebView2Profile7* GetProfile7() {
+        if (!m_webview) return nullptr;
+        ICoreWebView2_13* wv13 = nullptr;
+        if (FAILED(m_webview->QueryInterface(IID_PPV_ARGS(&wv13))) || !wv13) return nullptr;
+        ICoreWebView2Profile* profile = nullptr;
+        HRESULT hr = wv13->get_Profile(&profile);
+        wv13->Release();
+        if (FAILED(hr) || !profile) return nullptr;
+        ICoreWebView2Profile7* profile7 = nullptr;
+        hr = profile->QueryInterface(IID_PPV_ARGS(&profile7));
+        profile->Release();
+        return SUCCEEDED(hr) ? profile7 : nullptr;
+    }
+
+    void NotifyWebStoreHelperStatus(const std::wstring& storeId, const std::wstring& state, const std::wstring& msg) {
+        if (!m_webview) return;
+        std::wstring js = L"if (window.__nanamiCwsStatus) window.__nanamiCwsStatus('" +
+            EscapeJsString(storeId) + L"','" + EscapeJsString(state) + L"','" +
+            EscapeJsString(msg) + L"');";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void RefreshBrowserExtensions() {
+        ICoreWebView2Profile7* profile7 = GetProfile7();
+        if (!profile7) return;
+        auto* handler = MakeCallback<
+            ICoreWebView2ProfileGetBrowserExtensionsCompletedHandler,
+            HRESULT,
+            ICoreWebView2BrowserExtensionList*
+        >([this](HRESULT hr, ICoreWebView2BrowserExtensionList* list) -> HRESULT {
+            if (FAILED(hr) || !list) return S_OK;
+            auto stored = LoadExtensionRecords();
+            UINT32 count = 0;
+            list->get_Count(&count);
+            std::vector<ExtensionEntry> items;
+            items.reserve(count);
+            for (UINT32 i = 0; i < count; ++i) {
+                ICoreWebView2BrowserExtension* ext = nullptr;
+                if (FAILED(list->GetValueAtIndex(i, &ext)) || !ext) continue;
+                ExtensionEntry entry;
+                LPWSTR idPtr = nullptr;
+                if (SUCCEEDED(ext->get_Id(&idPtr)) && idPtr) {
+                    entry.id = idPtr;
+                    CoTaskMemFree(idPtr);
+                }
+                LPWSTR namePtr = nullptr;
+                if (SUCCEEDED(ext->get_Name(&namePtr)) && namePtr) {
+                    entry.name = namePtr;
+                    CoTaskMemFree(namePtr);
+                }
+                BOOL isEn = TRUE;
+                if (SUCCEEDED(ext->get_IsEnabled(&isEn))) {
+                    entry.enabled = (isEn != FALSE);
+                }
+                ext->Release();
+
+                for (const auto& rec : stored) {
+                    if (rec.id == entry.id) {
+                        entry.isUnpacked = rec.isUnpacked;
+                        entry.folderPath = rec.folderPath;
+                        break;
+                    }
+                }
+                if (!entry.folderPath.empty()) {
+                    EnrichExtensionFromManifest(entry.folderPath, entry);
+                }
+                items.push_back(std::move(entry));
+            }
+            m_cachedExtensions = std::move(items);
+            if (m_extensions && m_extensions->IsVisible()) {
+                m_extensions->UpdateExtensions(m_cachedExtensions);
+            }
+            return S_OK;
+        });
+        profile7->GetBrowserExtensions(handler);
+        handler->Release();
+        profile7->Release();
+    }
+
+    void InstallExtensionFromFolder(const std::wstring& folderPath, bool isUnpacked, const std::wstring& storeId = L"") {
+        if (!FolderHasExtensionManifest(folderPath)) {
+            if (m_extensions) m_extensions->SetStatus(L"Selected folder has no manifest.json.", true, false);
+            if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"error", L"Missing manifest.json");
+            return;
+        }
+        ICoreWebView2Profile7* profile7 = GetProfile7();
+        if (!profile7) {
+            if (m_extensions) m_extensions->SetStatus(L"Extensions require WebView2 profile support.", true, false);
+            if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"error", L"WebView2 profile unavailable");
+            return;
+        }
+        auto* handler = MakeCallback<
+            ICoreWebView2ProfileAddBrowserExtensionCompletedHandler,
+            HRESULT,
+            ICoreWebView2BrowserExtension*
+        >([this, folderPath, isUnpacked, storeId](HRESULT hr, ICoreWebView2BrowserExtension* ext) -> HRESULT {
+            if (FAILED(hr) || !ext) {
+                if (m_extensions) m_extensions->SetStatus(L"Failed to install extension (invalid manifest or unsupported API).", true, false);
+                if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"error", L"Install failed");
+                return S_OK;
+            }
+            std::wstring id, name;
+            LPWSTR idPtr = nullptr;
+            if (SUCCEEDED(ext->get_Id(&idPtr)) && idPtr) {
+                id = idPtr;
+                CoTaskMemFree(idPtr);
+            }
+            LPWSTR namePtr = nullptr;
+            if (SUCCEEDED(ext->get_Name(&namePtr)) && namePtr) {
+                name = namePtr;
+                CoTaskMemFree(namePtr);
+            }
+            if (!id.empty()) {
+                SaveExtensionRecord(id, isUnpacked, folderPath);
+            }
+            ExtensionEntry tmp;
+            tmp.id = id;
+            tmp.name = name;
+            EnrichExtensionFromManifest(folderPath, tmp);
+            std::wstring label = tmp.name.empty() ? L"Extension" : tmp.name;
+            if (m_extensions) m_extensions->SetStatus(L"Installed " + label, false, false);
+            if (!storeId.empty()) NotifyWebStoreHelperStatus(storeId, L"done", L"Installed in Nanami!");
+            RefreshBrowserExtensions();
+            return S_OK;
+        });
+        profile7->AddBrowserExtension(folderPath.c_str(), handler);
+        handler->Release();
+        profile7->Release();
+    }
+
+    void StartChromeStoreInstall(const std::wstring& inputUrlOrId) {
+        if (m_extInstallBusy) return;
+        std::wstring storeId = ExtractChromeStoreId(inputUrlOrId);
+        if (storeId.empty()) {
+            if (m_extensions) m_extensions->SetStatus(L"Invalid Chrome Web Store URL or extension ID.", true, false);
+            return;
+        }
+        m_extInstallBusy = true;
+        if (m_extensions) m_extensions->SetStatus(L"Downloading from Chrome Web Store...", false, true);
+        NotifyWebStoreHelperStatus(storeId, L"busy", L"Downloading...");
+        HWND targetHwnd = m_hwnd;
+        std::thread([targetHwnd, storeId]() {
+            auto* payload = new ExtDownloadPayload();
+            payload->storeId = storeId;
+            payload->ok = DownloadAndUnpackChromeStoreExtension(storeId, payload->folderPath, payload->error);
+            if (IsWindow(targetHwnd)) {
+                PostMessageW(targetHwnd, WM_APP_EXT_DOWNLOAD_DONE, 0, reinterpret_cast<LPARAM>(payload));
+            } else {
+                delete payload;
+            }
+        }).detach();
+    }
+
+    void PromptLoadUnpackedExtension() {
+        std::wstring folder = PickExtensionFolderDialog(m_hwnd);
+        if (folder.empty()) return;
+        InstallExtensionFromFolder(folder, true);
+    }
+
+    void ToggleBrowserExtension(const std::wstring& targetId, bool enable) {
+        ICoreWebView2Profile7* profile7 = GetProfile7();
+        if (!profile7) return;
+        auto* listHandler = MakeCallback<
+            ICoreWebView2ProfileGetBrowserExtensionsCompletedHandler,
+            HRESULT,
+            ICoreWebView2BrowserExtensionList*
+        >([this, targetId, enable](HRESULT hr, ICoreWebView2BrowserExtensionList* list) -> HRESULT {
+            if (FAILED(hr) || !list) return S_OK;
+            UINT32 count = 0;
+            list->get_Count(&count);
+            for (UINT32 i = 0; i < count; ++i) {
+                ICoreWebView2BrowserExtension* ext = nullptr;
+                if (FAILED(list->GetValueAtIndex(i, &ext)) || !ext) continue;
+                std::wstring id;
+                LPWSTR idPtr = nullptr;
+                if (SUCCEEDED(ext->get_Id(&idPtr)) && idPtr) {
+                    id = idPtr;
+                    CoTaskMemFree(idPtr);
+                }
+                if (id == targetId) {
+                    auto* enHandler = MakeCallback<
+                        ICoreWebView2BrowserExtensionEnableCompletedHandler,
+                        HRESULT
+                    >([this](HRESULT) -> HRESULT {
+                        RefreshBrowserExtensions();
+                        return S_OK;
+                    });
+                    ext->Enable(enable ? TRUE : FALSE, enHandler);
+                    enHandler->Release();
+                    ext->Release();
+                    break;
+                }
+                ext->Release();
+            }
+            return S_OK;
+        });
+        profile7->GetBrowserExtensions(listHandler);
+        listHandler->Release();
+        profile7->Release();
+    }
+
+    void RemoveBrowserExtension(const std::wstring& targetId) {
+        ICoreWebView2Profile7* profile7 = GetProfile7();
+        if (!profile7) return;
+        std::wstring managedFolder;
+        for (const auto& rec : LoadExtensionRecords()) {
+            if (rec.id == targetId && !rec.isUnpacked) {
+                managedFolder = rec.folderPath;
+                break;
+            }
+        }
+        auto* listHandler = MakeCallback<
+            ICoreWebView2ProfileGetBrowserExtensionsCompletedHandler,
+            HRESULT,
+            ICoreWebView2BrowserExtensionList*
+        >([this, targetId, managedFolder](HRESULT hr, ICoreWebView2BrowserExtensionList* list) -> HRESULT {
+            if (FAILED(hr) || !list) return S_OK;
+            UINT32 count = 0;
+            list->get_Count(&count);
+            for (UINT32 i = 0; i < count; ++i) {
+                ICoreWebView2BrowserExtension* ext = nullptr;
+                if (FAILED(list->GetValueAtIndex(i, &ext)) || !ext) continue;
+                std::wstring id;
+                LPWSTR idPtr = nullptr;
+                if (SUCCEEDED(ext->get_Id(&idPtr)) && idPtr) {
+                    id = idPtr;
+                    CoTaskMemFree(idPtr);
+                }
+                if (id == targetId) {
+                    auto* remHandler = MakeCallback<
+                        ICoreWebView2BrowserExtensionRemoveCompletedHandler,
+                        HRESULT
+                    >([this, targetId, managedFolder](HRESULT remHr) -> HRESULT {
+                        if (SUCCEEDED(remHr)) {
+                            RemoveExtensionRecord(targetId);
+                            if (!managedFolder.empty()) DeleteManagedExtensionFolder(managedFolder);
+                            if (m_extensions) m_extensions->SetStatus(L"Removed extension.", false, false);
+                        }
+                        RefreshBrowserExtensions();
+                        return S_OK;
+                    });
+                    ext->Remove(remHandler);
+                    remHandler->Release();
+                    ext->Release();
+                    break;
+                }
+                ext->Release();
+            }
+            return S_OK;
+        });
+        profile7->GetBrowserExtensions(listHandler);
+        listHandler->Release();
+        profile7->Release();
+    }
+
     void InitWebView2() {
         std::wstring userData = GetProfileDataFolder();
         // Suppress Edge's built-in proofing / Microsoft Editor mini popup card; proofing lives in our dark menu.
@@ -1983,7 +2264,12 @@ private:
             return S_OK;
         });
 
-        HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, userData.c_str(), nullptr, envHandler);
+        auto envOptions = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+        if (envOptions) {
+            envOptions->put_AdditionalBrowserArguments(argsStr.c_str());
+            envOptions->put_AreBrowserExtensionsEnabled(TRUE);
+        }
+        HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, userData.c_str(), envOptions.Get(), envHandler);
         envHandler->Release();
         if (FAILED(hr)) {
             MessageBoxW(
@@ -2123,6 +2409,90 @@ private:
         }
 
         // 2a. Double right-click on YouTube / HTML5 video -> Picture-in-Picture
+        RefreshBrowserExtensions();
+        const wchar_t* cwsHelperScript = LR"JS((() => {
+            if (window.__nanamiCwsHooked) return;
+            window.__nanamiCwsHooked = true;
+            const h = (location.hostname || '').toLowerCase();
+            if (h !== 'chromewebstore.google.com' && !(h === 'chrome.google.com' && location.pathname.startsWith('/webstore'))) return;
+
+            let curId = '';
+            let bar = null;
+            let btn = null;
+            let lbl = null;
+
+            function getStoreId() {
+                const parts = (location.pathname || '').split('/').filter(Boolean);
+                for (let i = parts.length - 1; i >= 0; i--) {
+                    if (/^[a-p]{32}$/i.test(parts[i])) return parts[i].toLowerCase();
+                }
+                return '';
+            }
+
+            function ensureBar(extId) {
+                if (!bar) {
+                    bar = document.createElement('div');
+                    bar.id = 'nanami-cws-bar';
+                    bar.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;display:flex;align-items:center;gap:12px;padding:12px 16px;border-radius:16px;background:#16181F;color:#F5F6FA;border:1px solid #2A2E3B;box-shadow:0 10px 30px rgba(0,0,0,0.55);font:500 13px/1.3 "Segoe UI",system-ui,sans-serif;';
+                    lbl = document.createElement('span');
+                    lbl.textContent = 'Install in Nanami Browser';
+                    btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.textContent = 'Add to Nanami';
+                    btn.style.cssText = 'border:0;border-radius:10px;padding:7px 14px;background:#3E91FF;color:#fff;font:600 12.5px "Segoe UI",system-ui,sans-serif;cursor:pointer;';
+                    btn.addEventListener('click', () => {
+                        if (!curId || btn.disabled) return;
+                        btn.disabled = true;
+                        btn.textContent = 'Downloading...';
+                        if (window.chrome && window.chrome.webview) {
+                            window.chrome.webview.postMessage('EXT_INSTALL:' + curId);
+                        }
+                    });
+                    bar.appendChild(lbl);
+                    bar.appendChild(btn);
+                    (document.body || document.documentElement).appendChild(bar);
+                }
+                if (curId !== extId) {
+                    curId = extId;
+                    btn.disabled = false;
+                    btn.style.background = '#3E91FF';
+                    btn.textContent = 'Add to Nanami';
+                    lbl.textContent = 'Install in Nanami Browser';
+                }
+                bar.style.display = 'flex';
+            }
+
+            window.__nanamiCwsStatus = (extId, state, msg) => {
+                if (!bar || !btn || !lbl) return;
+                if (extId && curId && extId !== curId) return;
+                if (state === 'busy') {
+                    btn.disabled = true;
+                    btn.textContent = msg || 'Downloading...';
+                } else if (state === 'done') {
+                    btn.disabled = false;
+                    btn.style.background = '#249E6B';
+                    btn.textContent = 'Installed';
+                    lbl.textContent = msg || 'Installed in Nanami!';
+                } else if (state === 'error') {
+                    btn.disabled = false;
+                    btn.style.background = '#D94B4B';
+                    btn.textContent = 'Retry';
+                    lbl.textContent = msg || 'Install failed';
+                }
+            };
+
+            function tick() {
+                const id = getStoreId();
+                if (id) ensureBar(id);
+                else if (bar) bar.style.display = 'none';
+            }
+            setInterval(tick, 600);
+            window.addEventListener('popstate', tick);
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tick);
+            else tick();
+        })();)JS";
+        m_webview->AddScriptToExecuteOnDocumentCreated(cwsHelperScript, nullptr);
+
         const wchar_t* pipInitScript = LR"JS((() => {
             if (window.__nanamiPipHooked) return;
             window.__nanamiPipHooked = true;
@@ -3485,6 +3855,8 @@ html:not(.nanami-has-kg) #rhs {
                     HandleElementModDelete(msg.substr(13));
                 } else if (msg.rfind(L"ELMOD_CLEAR:", 0) == 0) {
                     HandleElementModClear(msg.substr(12));
+                } else if (msg.rfind(L"EXT_INSTALL:", 0) == 0) {
+                    StartChromeStoreInstall(msg.substr(12));
                 } else if (msg.rfind(L"TR:", 0) == 0) {
                     size_t sep = msg.find(L':', 3);
                     if (sep != std::wstring::npos) {
@@ -4206,8 +4578,8 @@ html:not(.nanami-has-kg) #rhs {
         pushTop(RailAction::Forward, L"\uE72A", L"Forward (Right-click or hold for history)");
         pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
 
-        // Bottom 7 tool icons: Downloads -> Translate -> Scripts & Styles -> Passwords -> Ad Blocking -> History & Devices -> Settings
-        int bottomCount = 7;
+        // Bottom 8 tool icons: Downloads -> Translate -> Scripts & Styles -> Extensions -> Passwords -> Ad Blocking -> History & Devices -> Settings
+        int bottomCount = 8;
         int bottomTotalH = bottomCount * btnSize + (bottomCount - 1) * gap;
         int bottomStart = (std::max)(y + Scale(8), height - bottomTotalH - Scale(8));
 
@@ -4231,7 +4603,14 @@ html:not(.nanami-has-kg) #rhs {
             L"Scripts & Styles",
             { padX, scrY, padX + btnSize, scrY + btnSize }
         });
-        int pwY = scrY + btnSize + gap;
+        int extY = scrY + btnSize + gap;
+        m_railItems.push_back({
+            RailAction::Extensions,
+            L"\uEA86",
+            L"Extensions",
+            { padX, extY, padX + btnSize, extY + btnSize }
+        });
+        int pwY = extY + btnSize + gap;
         m_railItems.push_back({
             RailAction::Passwords,
             L"\uE8D7",
@@ -4324,6 +4703,15 @@ html:not(.nanami-has-kg) #rhs {
                 if (!toggleOff && m_scripts) {
                     m_cachedScripts = LoadUserScripts();
                     m_scripts->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_cachedScripts);
+                }
+                break;
+            }
+            case RailAction::Extensions: {
+                bool toggleOff = m_extensions && (m_extensions->IsVisible() || m_extensions->WasJustHidden());
+                HideAllOverlays();
+                if (!toggleOff && m_extensions) {
+                    m_extensions->Show(RailWidth(), m_cachedExtensions);
+                    RefreshBrowserExtensions();
                 }
                 break;
             }
@@ -4474,7 +4862,7 @@ html:not(.nanami-has-kg) #rhs {
                     fg = (m_downloadManager && m_downloadManager->HasActiveDownloads()) ? kAccentFg : (hovered ? kIconNormal : kIconSubtle);
                 } else if (item.action == RailAction::Scripts) {
                     fg = (CountRunningScripts() > 0) ? kAccentFg : (hovered ? kIconNormal : kIconSubtle);
-                } else if ((item.action == RailAction::Settings || item.action == RailAction::HistoryDevices || item.action == RailAction::Passwords || (item.action == RailAction::Translate && !m_isTranslated)) && !hovered) {
+                } else if ((item.action == RailAction::Extensions || item.action == RailAction::Settings || item.action == RailAction::HistoryDevices || item.action == RailAction::Passwords || (item.action == RailAction::Translate && !m_isTranslated)) && !hovered) {
                     fg = kIconSubtle;
                 }
 
@@ -4522,6 +4910,7 @@ html:not(.nanami-has-kg) #rhs {
                 if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
                 if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
                 if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
+                if (m_extensions && m_extensions->IsVisible()) m_extensions->Reposition(RailWidth());
                 if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
                 if (m_translate && m_translate->IsVisible()) m_translate->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
@@ -4535,6 +4924,7 @@ html:not(.nanami-has-kg) #rhs {
                 if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
                 if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
                 if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
+                if (m_extensions && m_extensions->IsVisible()) m_extensions->Reposition(RailWidth());
                 if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
                 if (m_translate && m_translate->IsVisible()) m_translate->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
@@ -4840,6 +5230,22 @@ html:not(.nanami-has-kg) #rhs {
                 return 0;
             }
 
+            case WM_APP_EXT_DOWNLOAD_DONE: {
+                auto* payload = reinterpret_cast<ExtDownloadPayload*>(lParam);
+                m_extInstallBusy = false;
+                if (payload) {
+                    if (payload->ok) {
+                        InstallExtensionFromFolder(payload->folderPath, false, payload->storeId);
+                    } else {
+                        std::wstring err = payload->error.empty() ? L"Chrome Web Store download failed." : payload->error;
+                        if (m_extensions) m_extensions->SetStatus(err, true, false);
+                        NotifyWebStoreHelperStatus(payload->storeId, L"error", err);
+                    }
+                    delete payload;
+                }
+                return 0;
+            }
+
             case WM_CLOSE:
                 if (!m_isFullscreen) SaveWindowState(hwnd);
                 DestroyWindow(hwnd);
@@ -4903,6 +5309,9 @@ html:not(.nanami-has-kg) #rhs {
     std::unique_ptr<PasswordPanel> m_passwords;
     std::vector<SavedCredential> m_pageAutofillCreds;
     std::unique_ptr<ScriptsPanel> m_scripts;
+    std::unique_ptr<ExtensionsPanel> m_extensions;
+    std::vector<ExtensionEntry> m_cachedExtensions;
+    bool m_extInstallBusy = false;
     std::unique_ptr<DownloadManager> m_downloadManager;
     std::unique_ptr<DownloadsPanel> m_downloads;
     std::unique_ptr<TranslatePanel> m_translate;
