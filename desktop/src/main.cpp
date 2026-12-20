@@ -2425,16 +2425,44 @@ private:
                 return '';
             }
 
+            function isVisibleEl(el) {
+                if (!el) return false;
+                if (el.offsetParent === null) return false;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            }
+
+            function getVisibleH1() {
+                const h1s = document.querySelectorAll('h1');
+                for (const h1 of h1s) {
+                    if (!isVisibleEl(h1)) continue;
+                    const txt = (h1.textContent || '').trim();
+                    const low = txt.toLowerCase();
+                    if (txt && low !== 'chrome web store' && !low.startsWith('welcome to the chrome web store')) {
+                        return h1;
+                    }
+                }
+                return null;
+            }
+
             function getExtensionTitle() {
-                const h1 = document.querySelector('h1');
-                const h1Txt = h1 ? (h1.textContent || '').trim() : '';
-                if (h1Txt && h1Txt.toLowerCase() !== 'chrome web store') return h1Txt;
+                const h1 = getVisibleH1();
+                if (h1) return (h1.textContent || '').trim();
                 const dt = (document.title || '').replace(/\s*[-–—]\s*Chrome Web Store.*$/i, '').trim();
-                return dt || 'Extension';
+                if (dt && dt.toLowerCase() !== 'chrome web store') return dt;
+                return 'Extension';
             }
 
             function getStoreTextSample(title) {
-                const bodySample = ((document.querySelector('main') || document.body)?.innerText || '').slice(0, 1200);
+                const h1 = getVisibleH1();
+                let root = h1 ? (h1.closest('main, [role="main"], c-wiz') || h1.parentElement?.parentElement) : null;
+                if (!root) {
+                    const mains = document.querySelectorAll('main, [role="main"]');
+                    for (const m of mains) {
+                        if (isVisibleEl(m)) { root = m; break; }
+                    }
+                }
+                const bodySample = ((root || document.body)?.innerText || '').slice(0, 1400);
                 return (title + ' ' + bodySample).toLowerCase();
             }
 
@@ -2602,11 +2630,21 @@ private:
                 }
 
                 // 4. Clean search box placeholder ("Search extensions and themes" -> "Search extensions")
-                const inputs = document.querySelectorAll('input[placeholder]');
+                const inputs = document.querySelectorAll('input[placeholder], input[aria-label]');
                 for (const inp of inputs) {
                     const ph = inp.getAttribute('placeholder') || '';
                     if (/and\s+themes/i.test(ph)) {
                         inp.setAttribute('placeholder', ph.replace(/\s*and\s+themes/i, ''));
+                    }
+                    const al = inp.getAttribute('aria-label') || '';
+                    if (/and\s+themes/i.test(al)) {
+                        inp.setAttribute('aria-label', al.replace(/\s*and\s+themes/i, ''));
+                    }
+                }
+                const spans = document.querySelectorAll('span, label, div');
+                for (const sp of spans) {
+                    if (sp.children.length === 0 && (sp.textContent || '').trim().toLowerCase() === 'search extensions and themes') {
+                        sp.textContent = 'Search extensions';
                     }
                 }
             }
