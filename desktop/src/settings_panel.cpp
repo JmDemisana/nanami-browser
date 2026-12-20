@@ -367,23 +367,41 @@ void SettingsPanel::ComputeLayout() {
         { pad, g0Top + rowH * 2, w - pad, g0Top + rowH * 3 }
     });
 
-    // Group 1: General (Search engine + Sidebar position + Always in focus + Default Browser + Antigravity + Updates + Rotator + New Window)
+    // Group 1: General (Search engine + Sidebar position + Global Spotlight + Always in focus + Default Browser + Antigravity + Updates + Rotator + Referral + New Window)
     int g1Top = m_group0Rect.bottom + Scale(24);
-    int focusRowH = Scale(64);
     int curY = g1Top;
+    auto measureWrappedRowH = [&](const std::wstring& sub, bool isSwitch) -> int {
+        int rightPad = isSwitch ? Scale(62) : Scale(34);
+        int textW = (std::max)(Scale(80), (w - pad * 2) - Scale(16) - rightPad);
+        int subH = Scale(28);
+        if (m_hwnd && m_subFont && !sub.empty()) {
+            HDC hdc = GetDC(m_hwnd);
+            if (hdc) {
+                HGDIOBJ oldF = SelectObject(hdc, m_subFont);
+                RECT calc{ 0, 0, textW, 0 };
+                DrawTextW(hdc, sub.c_str(), -1, &calc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+                SelectObject(hdc, oldF);
+                ReleaseDC(m_hwnd, hdc);
+                if (calc.bottom > 0) subH = calc.bottom;
+            }
+        }
+        return (std::max)(rowH, Scale(34) + subH);
+    };
     auto pushG1 = [&](SettingsItemId id, std::wstring title, std::wstring sub, bool accent, bool isFirst, bool isLast, int hRow) {
         m_rows.push_back({ id, std::move(title), std::move(sub), accent, 1, isFirst, isLast, { pad, curY, w - pad, curY + hRow } });
         curY += hRow;
     };
+    std::wstring alwaysFocusSub = L"Do not broadcast to the website that this window is out of focus or minimized.";
+    std::wstring referralSub = L"Consider signing up to Microsoft with our Rewards referral. This allows us to have rewards when you search as well. This is not a requirement.";
     pushG1(SettingsItemId::OpenSearchEngines, L"Search engine", m_activeEngineName, true, true, false, rowH);
     pushG1(SettingsItemId::ToggleSidebarSide, L"Sidebar position", m_sidebarOnRight ? L"Right side" : L"Left side", true, false, false, rowH);
     pushG1(SettingsItemId::ToggleGlobalSpotlight, L"Allow Ctrl+Space trigger globally", m_globalSpotlightEnabled ? L"Summon Spotlight anywhere on Windows" : L"Off (only inside browser windows)", m_globalSpotlightEnabled, false, false, rowH);
-    pushG1(SettingsItemId::ToggleAlwaysFocus, L"Make site always in focus", L"Do not broadcast to the website that this window is out of focus or minimized.", m_alwaysFocusEnabled, false, false, focusRowH);
+    pushG1(SettingsItemId::ToggleAlwaysFocus, L"Make site always in focus", alwaysFocusSub, m_alwaysFocusEnabled, false, false, measureWrappedRowH(alwaysFocusSub, true));
     pushG1(SettingsItemId::SetDefaultBrowser, L"Default browser", L"Set Nanami as your Windows default", false, false, false, rowH);
     pushG1(SettingsItemId::ToggleAgentBridge, L"Allow Antigravity control", m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off", m_agentBridgeEnabled, false, false, rowH);
     pushG1(SettingsItemId::CheckUpdates, L"Check for updates", L"Install latest stable release", false, false, false, rowH);
     pushG1(SettingsItemId::InstallRotator, L"Install latest rotator", L"Install latest testing build", true, false, false, rowH);
-    pushG1(SettingsItemId::OpenMicrosoftReferral, L"Our Microsoft Referral", L"Consider signing up to Microsoft with our Rewards referral. This allows us to have rewards when you search as well. This is not a requirement.", false, false, false, Scale(84));
+    pushG1(SettingsItemId::OpenMicrosoftReferral, L"Our Microsoft Referral", referralSub, false, false, false, measureWrappedRowH(referralSub, false));
     pushG1(SettingsItemId::NewWindow, L"New window", L"Open a separate browser window (Ctrl+N)", false, false, true, rowH);
     m_group1Rect = { pad, g1Top, w - pad, curY };
 
