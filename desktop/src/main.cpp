@@ -2130,15 +2130,13 @@ private:
                     CoTaskMemFree(idPtr);
                 }
                 if (id == targetId) {
-                    auto* enHandler = MakeCallback<
-                        ICoreWebView2BrowserExtensionEnableCompletedHandler,
-                        HRESULT
-                    >([this](HRESULT) -> HRESULT {
-                        RefreshBrowserExtensions();
-                        return S_OK;
-                    });
-                    ext->Enable(enable ? TRUE : FALSE, enHandler);
-                    enHandler->Release();
+                    auto enHandler = Microsoft::WRL::Callback<ICoreWebView2BrowserExtensionEnableCompletedHandler>(
+                        [this](HRESULT) -> HRESULT {
+                            RefreshBrowserExtensions();
+                            return S_OK;
+                        }
+                    );
+                    ext->Enable(enable ? TRUE : FALSE, enHandler.Get());
                     ext->Release();
                     break;
                 }
@@ -2179,20 +2177,18 @@ private:
                     CoTaskMemFree(idPtr);
                 }
                 if (id == targetId) {
-                    auto* remHandler = MakeCallback<
-                        ICoreWebView2BrowserExtensionRemoveCompletedHandler,
-                        HRESULT
-                    >([this, targetId, managedFolder](HRESULT remHr) -> HRESULT {
-                        if (SUCCEEDED(remHr)) {
-                            RemoveExtensionRecord(targetId);
-                            if (!managedFolder.empty()) DeleteManagedExtensionFolder(managedFolder);
-                            if (m_extensions) m_extensions->SetStatus(L"Removed extension.", false, false);
+                    auto remHandler = Microsoft::WRL::Callback<ICoreWebView2BrowserExtensionRemoveCompletedHandler>(
+                        [this, targetId, managedFolder](HRESULT remHr) -> HRESULT {
+                            if (SUCCEEDED(remHr)) {
+                                RemoveExtensionRecord(targetId);
+                                if (!managedFolder.empty()) DeleteManagedExtensionFolder(managedFolder);
+                                if (m_extensions) m_extensions->SetStatus(L"Removed extension.", false, false);
+                            }
+                            RefreshBrowserExtensions();
+                            return S_OK;
                         }
-                        RefreshBrowserExtensions();
-                        return S_OK;
-                    });
-                    ext->Remove(remHandler);
-                    remHandler->Release();
+                    );
+                    ext->Remove(remHandler.Get());
                     ext->Release();
                     break;
                 }

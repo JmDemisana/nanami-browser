@@ -510,7 +510,7 @@ void ExtensionsPanel::Paint(HDC hdc) {
     RestoreDC(mem, saved);
 
     if (mem != hdc) {
-        m_buf.End(hdc);
+        m_buf.End(hdc, w, h);
     }
 }
 
