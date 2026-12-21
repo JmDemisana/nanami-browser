@@ -369,7 +369,7 @@ inline std::wstring BuildNanamiErrorPageHtml(
     min-height: 100%;
     background: #0d0e12;
     color: #f5f6fa;
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
     display: flex;
     align-items: center;
     justify-content: center;

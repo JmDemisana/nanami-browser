@@ -418,7 +418,7 @@ inline std::wstring BuildElementModsScript() {
 
   const OVERLAY_CSS = `
     :host { all: initial; }
-    * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+    * { box-sizing: border-box; font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif; }
     .panel {
       position: fixed;
       top: 0;

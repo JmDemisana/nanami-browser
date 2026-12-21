@@ -104,7 +104,7 @@ html, body {
   gap: 14px !important;
   background: var(--nb-bg) !important;
   color: var(--nb-text) !important;
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif !important;
+  font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif !important;
   transition: opacity 0.18s ease !important;
 }
 #nanami-bing-veil.nb-veil-out {
@@ -165,7 +165,7 @@ body:has(> #OverlayIFrame[style*="display:block"]) #nanami-bing-bar {
   backdrop-filter: blur(18px) saturate(140%) !important;
   -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
   border-bottom: 1px solid var(--nb-border) !important;
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif !important;
+  font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif !important;
   color: var(--nb-text) !important;
 }
 #nanami-bing-bar * { box-sizing: border-box !important; }

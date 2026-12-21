@@ -3507,6 +3507,7 @@ fun NanamiBrowserScreen(
                         }
                         Text(
                             "\u2022 Custom One UI Find in page bar + sidebar & menu icon\n" +
+                                "\u2022 New Plus Jakarta Sans UI font across the app\n" +
                                 "\u2022 Bing search results now open in the same window by default",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,

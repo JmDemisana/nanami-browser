@@ -15,7 +15,7 @@ inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& bu
     height: 100%;
     background: #000000;
     color: #ffffff;
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -118,6 +118,7 @@ inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& bu
             L"<div class=\"wn-head\"><span class=\"wn-badge\">What's New</span><span class=\"wn-ver\">" + safeLabel + L"</span></div>"
             L"<ul class=\"wn-list\">"
             L"<li>Custom One UI Find in page bar (Ctrl+F) + sidebar icon</li>"
+            L"<li>New Plus Jakarta Sans UI font with smooth antialiasing</li>"
             L"<li>Bing search results now open in the same window by default</li>"
             L"<li>Multi-window Antigravity bridge discovery (control any window)</li>"
             L"</ul>"

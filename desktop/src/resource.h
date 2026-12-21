@@ -1,3 +1,7 @@
 #pragma once
 
 #define IDI_APP_ICON 101
+#define IDR_FONT_PJS_REGULAR 201
+#define IDR_FONT_PJS_MEDIUM 202
+#define IDR_FONT_PJS_SEMIBOLD 203
+#define IDR_FONT_PJS_BOLD 204

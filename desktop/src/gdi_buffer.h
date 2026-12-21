@@ -7,6 +7,26 @@
 #include <cstdint>
 #include <unordered_map>
 
+// Loads embedded Plus Jakarta Sans static TTFs into this process (zero external files).
+inline void LoadNanamiEmbeddedFonts(HINSTANCE hInst) {
+    static bool s_loaded = false;
+    if (s_loaded) return;
+    s_loaded = true;
+    constexpr int kIds[] = { 201, 202, 203, 204 };
+    for (int id : kIds) {
+        HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(id), RT_RCDATA);
+        if (!hRes) continue;
+        HGLOBAL hMem = LoadResource(hInst, hRes);
+        if (!hMem) continue;
+        void* data = LockResource(hMem);
+        DWORD size = SizeofResource(hInst, hRes);
+        if (data && size > 0) {
+            DWORD count = 0;
+            AddFontMemResourceEx(data, size, nullptr, &count);
+        }
+    }
+}
+
 // Lightweight cached GDI offscreen double-buffer + antialiased vector shape & animation helpers.
 // Zero per-frame bitmap allocations; eliminates both flicker and GDI stair-stepped curves.
 class GdiDoubleBuffer {

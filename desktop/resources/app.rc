@@ -3,3 +3,7 @@
 
 1 RT_MANIFEST "app.manifest"
 IDI_APP_ICON ICON "app.ico"
+IDR_FONT_PJS_REGULAR RCDATA "fonts/plus_jakarta_sans_regular.ttf"
+IDR_FONT_PJS_MEDIUM RCDATA "fonts/plus_jakarta_sans_medium.ttf"
+IDR_FONT_PJS_SEMIBOLD RCDATA "fonts/plus_jakarta_sans_semibold.ttf"
+IDR_FONT_PJS_BOLD RCDATA "fonts/plus_jakarta_sans_bold.ttf"

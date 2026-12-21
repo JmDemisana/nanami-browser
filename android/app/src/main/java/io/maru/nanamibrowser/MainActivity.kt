@@ -12,9 +12,40 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import io.maru.nanamibrowser.ui.NanamiBrowserScreen
+
+private val NanamiFontFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_bold, FontWeight.Bold)
+)
+
+private val NanamiTypography = Typography().let { base ->
+    base.copy(
+        displayLarge = base.displayLarge.copy(fontFamily = NanamiFontFamily),
+        displayMedium = base.displayMedium.copy(fontFamily = NanamiFontFamily),
+        displaySmall = base.displaySmall.copy(fontFamily = NanamiFontFamily),
+        headlineLarge = base.headlineLarge.copy(fontFamily = NanamiFontFamily),
+        headlineMedium = base.headlineMedium.copy(fontFamily = NanamiFontFamily),
+        headlineSmall = base.headlineSmall.copy(fontFamily = NanamiFontFamily),
+        titleLarge = base.titleLarge.copy(fontFamily = NanamiFontFamily),
+        titleMedium = base.titleMedium.copy(fontFamily = NanamiFontFamily),
+        titleSmall = base.titleSmall.copy(fontFamily = NanamiFontFamily),
+        bodyLarge = base.bodyLarge.copy(fontFamily = NanamiFontFamily),
+        bodyMedium = base.bodyMedium.copy(fontFamily = NanamiFontFamily),
+        bodySmall = base.bodySmall.copy(fontFamily = NanamiFontFamily),
+        labelLarge = base.labelLarge.copy(fontFamily = NanamiFontFamily),
+        labelMedium = base.labelMedium.copy(fontFamily = NanamiFontFamily),
+        labelSmall = base.labelSmall.copy(fontFamily = NanamiFontFamily)
+    )
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -34,7 +65,8 @@ class MainActivity : ComponentActivity() {
                     primary = Color(0xFF10B981),
                     background = Color(0xFF0A0A0D),
                     surface = Color(0xFF121218)
-                )
+                ),
+                typography = NanamiTypography
             ) {
                 NanamiBrowserScreen(
                     initialUrl = initialUrl,
