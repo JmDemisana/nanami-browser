@@ -2,6 +2,7 @@ package io.maru.nanamibrowser
 
 import android.app.ActivityManager
 import android.app.SearchManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -14,6 +15,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -60,19 +65,27 @@ class MainActivity : ComponentActivity() {
         val initialUrl = extractInitialUrl(intent)
 
         setContent {
+            val prefs = remember { getSharedPreferences("nanami_browser", Context.MODE_PRIVATE) }
+            var useBuiltinFont by remember { mutableStateOf(prefs.getBoolean("use_builtin_font", false)) }
+
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Color(0xFF10B981),
                     background = Color(0xFF0A0A0D),
                     surface = Color(0xFF121218)
                 ),
-                typography = NanamiTypography
+                typography = if (useBuiltinFont) NanamiTypography else Typography()
             ) {
                 NanamiBrowserScreen(
                     initialUrl = initialUrl,
                     onOpenNewWindow = { targetUrl -> openNewWindow(targetUrl) },
                     onOpenDefaultSettings = { openDefaultBrowserSettings() },
-                    onTitleChanged = { title -> updateRecentsTitle(title) }
+                    onTitleChanged = { title -> updateRecentsTitle(title) },
+                    useBuiltinFont = useBuiltinFont,
+                    onToggleBuiltinFont = { enabled ->
+                        useBuiltinFont = enabled
+                        prefs.edit().putBoolean("use_builtin_font", enabled).apply()
+                    }
                 )
             }
         }

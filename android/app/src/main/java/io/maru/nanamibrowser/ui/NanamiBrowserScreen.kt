@@ -2415,7 +2415,9 @@ fun NanamiBrowserScreen(
     initialUrl: String?,
     onOpenNewWindow: (String?) -> Unit,
     onOpenDefaultSettings: () -> Unit,
-    onTitleChanged: (String) -> Unit
+    onTitleChanged: (String) -> Unit,
+    useBuiltinFont: Boolean = false,
+    onToggleBuiltinFont: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -3507,7 +3509,7 @@ fun NanamiBrowserScreen(
                         }
                         Text(
                             "\u2022 Custom One UI Find in page bar + sidebar & menu icon\n" +
-                                "\u2022 New Plus Jakarta Sans UI font across the app\n" +
+                                "\u2022 App font option in Settings (System font or Built-in)\n" +
                                 "\u2022 Bing search results now open in the same window by default",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
@@ -5241,6 +5243,14 @@ fun NanamiBrowserScreen(
                                     ) {
                                         sidebarOnRight = !sidebarOnRight
                                         prefs.edit().putBoolean("sidebar_on_right", sidebarOnRight).apply()
+                                    }
+                                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                                    OneUiSettingsRow(
+                                        title = "App font",
+                                        subtitle = if (useBuiltinFont) "Built-in (Plus Jakarta Sans)" else "System font (default)",
+                                        accentSubtitle = true
+                                    ) {
+                                        onToggleBuiltinFont(!useBuiltinFont)
                                     }
                                     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
                                     Row(
