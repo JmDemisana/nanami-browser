@@ -5907,42 +5907,6 @@ html:not(.nanami-has-kg) #rhs {
                 return 0;
             }
 
-            case WM_APP_UPDATE_STAGED: {
-                auto* sr = reinterpret_cast<UpdateStageResult*>(lParam);
-                if (sr) {
-                    if (m_prompt) {
-                        if (sr->ok) {
-                            m_prompt->Show(
-                                RailWidth(),
-                                L"Update installed in-place",
-                                sr->label + L" is ready! New windows use it immediately, or relaunch this window now (your page will reopen).",
-                                L"Keep browsing",
-                                L"Relaunch now",
-                                [this](bool keepBrowsing) {
-                                    if (!keepBrowsing) {
-                                        SpawnNewBrowserWindow(m_isStartPage ? L"" : m_currentUrl);
-                                        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
-                                    } else {
-                                        FocusWebView();
-                                    }
-                                }
-                            );
-                        } else {
-                            m_prompt->Show(
-                                RailWidth(),
-                                L"Update failed",
-                                L"Could not download or stage " + sr->label + L". Please try again.",
-                                L"OK",
-                                L"",
-                                [this](bool) { FocusWebView(); }
-                            );
-                        }
-                    }
-                    delete sr;
-                }
-                return 0;
-            }
-
             case WM_APP_AGENT_CMD: {
                 auto* cmd = reinterpret_cast<AgentBridgeCommand*>(lParam);
                 ExecuteAgentCommand(cmd);
