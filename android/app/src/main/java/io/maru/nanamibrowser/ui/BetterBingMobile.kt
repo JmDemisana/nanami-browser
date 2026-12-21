@@ -1167,7 +1167,22 @@ html.nb-mode-videos .mc_vtvc_meta {
     });
     document.addEventListener('click', e => { if (!acctMenu.contains(e.target) && e.target !== acctBtn) acctMenu.classList.remove('open'); });
   }
+  const keepSameWindow = () => {
+    document.querySelectorAll('a[target="_blank"], a[target="_new"]').forEach(a => {
+      if (!a.closest('#nanami-bing-bar')) a.removeAttribute('target');
+    });
+  };
+  if (!window.__nbSameWinClick) {
+    window.__nbSameWinClick = true;
+    document.addEventListener('click', (e) => {
+      const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a || a.closest('#nanami-bing-bar')) return;
+      const t = (a.getAttribute('target') || '').toLowerCase();
+      if (t === '_blank' || t === '_new') a.removeAttribute('target');
+    }, true);
+  }
   syncMeta();
+  keepSameWindow();
   scrubHaze();
   let userTouched = false;
   window.addEventListener('touchstart', () => { userTouched = true; }, { passive: true, once: true });
@@ -1179,15 +1194,16 @@ html.nb-mode-videos .mc_vtvc_meta {
     if (isChallengePage()) { teardownForChallenge(); return; }
     syncTheme();
     syncMeta();
+    keepSameWindow();
     scrubHaze();
     setTimeout(autoExpandShowMore, 350);
     setTimeout(autoExpandShowMore, 1000);
     setTimeout(autoExpandShowMore, 2200);
     setTimeout(autoExpandShowMore, 3800);
   };
-  setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); resetTop(); }, 180);
-  setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); resetTop(); }, 500);
-  setTimeout(() => { syncTheme(); syncMeta(); scrubHaze(); }, 1100);
+  setTimeout(() => { syncTheme(); syncMeta(); keepSameWindow(); scrubHaze(); resetTop(); }, 180);
+  setTimeout(() => { syncTheme(); syncMeta(); keepSameWindow(); scrubHaze(); resetTop(); }, 500);
+  setTimeout(() => { syncTheme(); syncMeta(); keepSameWindow(); scrubHaze(); }, 1100);
   setTimeout(autoExpandShowMore, 2000);
   setTimeout(autoExpandShowMore, 3500);
   if (document.readyState !== 'complete') {
@@ -1202,7 +1218,7 @@ html.nb-mode-videos .mc_vtvc_meta {
     let moTimer = 0;
     new MutationObserver(() => {
       if (moTimer) return;
-      moTimer = setTimeout(() => { moTimer = 0; if (isChallengePage()) { teardownForChallenge(); return; } syncImageViewerState(); scrubHaze(); syncMeta(); }, 220);
+      moTimer = setTimeout(() => { moTimer = 0; if (isChallengePage()) { teardownForChallenge(); return; } syncImageViewerState(); keepSameWindow(); scrubHaze(); syncMeta(); }, 220);
     }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-is-ready', 'data-init', 'aria-expanded'] });
   }
 })();

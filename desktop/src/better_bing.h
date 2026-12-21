@@ -1797,6 +1797,22 @@ inline std::wstring GetBetterBingJs() {
     syncKg();
     syncRewardsAndAccount();
     syncTabs();
+    const keepSameWindow = () => {
+      document.querySelectorAll('a[target="_blank"], a[target="_new"]').forEach(a => {
+        if (!a.closest('#nanami-bing-bar')) a.removeAttribute('target');
+      });
+    };
+    if (!window.__nbSameWinClick) {
+      window.__nbSameWinClick = true;
+      document.addEventListener('click', (e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+        if (!a || a.closest('#nanami-bing-bar')) return;
+        const t = (a.getAttribute('target') || '').toLowerCase();
+        if (t === '_blank' || t === '_new') a.removeAttribute('target');
+      }, true);
+    }
+    keepSameWindow();
     scrubHaze();
     if (document.getElementById('nanami-bing-bar')) {
       requestAnimationFrame(hideVeil);
@@ -1831,6 +1847,9 @@ inline std::wstring GetBetterBingJs() {
           syncKg();
           syncRewardsAndAccount();
           syncTabs();
+          document.querySelectorAll('a[target="_blank"], a[target="_new"]').forEach(a => {
+            if (!a.closest('#nanami-bing-bar')) a.removeAttribute('target');
+          });
           scrubHaze();
         }, 250);
       }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-is-ready', 'data-init', 'aria-expanded'] });

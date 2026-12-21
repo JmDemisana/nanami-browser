@@ -154,6 +154,7 @@ jobs:
             desktop\src\downloads_panel.cpp ^
             desktop\src\extension_manager.cpp ^
             desktop\src\extensions_panel.cpp ^
+            desktop\src\find_bar.cpp ^
             desktop\src\history_panel.cpp ^
             desktop\src\password_panel.cpp ^
             desktop\src\prompt_card.cpp ^

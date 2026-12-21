@@ -35,6 +35,7 @@
 #include "error_page.h"
 #include "extension_manager.h"
 #include "extensions_panel.h"
+#include "find_bar.h"
 #include "history_panel.h"
 #include "nav_history_popup.h"
 #include "password_panel.h"
@@ -71,6 +72,7 @@ constexpr UINT WM_APP_UPDATE_READY = WM_APP + 6;
 constexpr UINT WM_APP_HIRES_ICON = WM_APP + 7;
 constexpr UINT WM_APP_DOWNLOADS_CHANGED = WM_APP + 8;
 constexpr UINT WM_APP_EXT_DOWNLOAD_DONE = WM_APP + 9;
+constexpr UINT WM_APP_OPEN_FIND = WM_APP + 10;
 constexpr UINT_PTR kNavLongPressTimerId = 4101;
 constexpr UINT_PTR kLoadingAnimTimerId = 4102;
 
@@ -199,6 +201,7 @@ enum class RailAction {
     Back = 2,
     Forward = 3,
     Reload = 4,
+    Find = 13,
     Downloads = 5,
     Translate = 6,
     Scripts = 7,
@@ -585,6 +588,16 @@ public:
         );
         m_translate->Create(m_hInstance, m_hwnd);
 
+        m_findBar = std::make_unique<FindBar>(
+            [this](const std::wstring& q) { RunFindInPage(q); },
+            [this](bool forward) { StepFindInPage(forward); },
+            [this]() {
+                ClearFindInPage();
+                InvalidateRailOnly();
+            }
+        );
+        m_findBar->Create(m_hInstance, m_hwnd);
+
         m_history = std::make_unique<HistoryPanel>(
             [this](const std::wstring& url, bool newWin) {
                 if (newWin) SpawnNewBrowserWindow(url);
@@ -838,6 +851,7 @@ private:
         if (m_extensions && m_extensions->IsVisible()) m_extensions->Hide();
         if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
         if (m_translate && m_translate->IsVisible()) m_translate->Hide();
+        if (m_findBar && m_findBar->IsVisible()) m_findBar->Hide();
         if (m_contextMenu && m_contextMenu->IsVisible()) m_contextMenu->Hide();
         if (m_navHistoryPopup && m_navHistoryPopup->IsVisible()) m_navHistoryPopup->Hide();
     }
@@ -1333,6 +1347,7 @@ private:
         if (m_extensions) m_extensions->SetRightSide(m_sidebarOnRight);
         if (m_downloads) m_downloads->SetRightSide(m_sidebarOnRight);
         if (m_translate) m_translate->SetRightSide(m_sidebarOnRight);
+        if (m_findBar) m_findBar->SetRightSide(m_sidebarOnRight);
         if (m_prompt) m_prompt->SetRightSide(m_sidebarOnRight);
         if (m_navHistoryPopup) m_navHistoryPopup->SetRightSide(m_sidebarOnRight);
     }
@@ -4405,6 +4420,13 @@ html:not(.nanami-has-kg) #rhs {
                     }
                 } else if (msg.rfind(L"WHATS_NEW_DISMISS:", 0) == 0) {
                     SaveDismissedWhatsNewBuildCode(GetInstalledBuildCode());
+                } else if (msg.rfind(L"FIND_RESULT:", 0) == 0) {
+                    size_t sep = msg.find(L':', 12);
+                    if (sep != std::wstring::npos && m_findBar) {
+                        int cur = _wtoi(msg.substr(12, sep - 12).c_str());
+                        int tot = _wtoi(msg.substr(sep + 1).c_str());
+                        m_findBar->UpdateMatches(cur, tot);
+                    }
                 } else if (msg.rfind(L"TR:", 0) == 0) {
                     size_t sep = msg.find(L':', 3);
                     if (sep != std::wstring::npos) {
@@ -4447,6 +4469,12 @@ html:not(.nanami-has-kg) #rhs {
             if (ctrl && !alt && !shift && (vk == 'K' || vk == VK_SPACE)) {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_APP_OPEN_SPOTLIGHT, 0, 0);
+            } else if (ctrl && !alt && !shift && vk == 'F') {
+                args->put_Handled(TRUE);
+                PostMessageW(m_hwnd, WM_APP_OPEN_FIND, 0, 0);
+            } else if ((vk == VK_F3 || (ctrl && !alt && vk == 'G')) && m_findBar && m_findBar->IsVisible()) {
+                args->put_Handled(TRUE);
+                StepFindInPage(!shift);
             } else if (ctrl && vk == 'N') {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_APP_SPAWN_WINDOW, 0, 0);
@@ -4868,6 +4896,7 @@ html:not(.nanami-has-kg) #rhs {
         if (m_isStartPage) {
             m_currentTitle.clear();
             SetWindowTextW(m_hwnd, L"Nanami Browser");
+            if (m_agentBridge) m_agentBridge->UpdateWindowMeta(L"", L"Nanami Browser", GetForegroundWindow() == m_hwnd);
             return;
         }
         LPWSTR title = nullptr;
@@ -4881,11 +4910,13 @@ html:not(.nanami-has-kg) #rhs {
                     m_sessionHistory[static_cast<size_t>(m_sessionIndex)].title = t;
                 }
                 SetWindowTextW(m_hwnd, t.c_str());
+                if (m_agentBridge) m_agentBridge->UpdateWindowMeta(m_currentUrl, t, GetForegroundWindow() == m_hwnd);
                 return;
             }
         }
         m_currentTitle = m_core.FormatHost(m_currentUrl);
         SetWindowTextW(m_hwnd, m_currentTitle.empty() ? L"Nanami Browser" : m_currentTitle.c_str());
+        if (m_agentBridge) m_agentBridge->UpdateWindowMeta(m_currentUrl, m_currentTitle, GetForegroundWindow() == m_hwnd);
     }
 
     void SetPageTranslateEnabled(bool enable) {
@@ -5067,6 +5098,159 @@ html:not(.nanami-has-kg) #rhs {
         m_spotlight->Show(typed, false, m_isStartPage ? L"" : m_currentUrl);
     }
 
+    void OpenFindBar() {
+        if (!m_findBar) return;
+        if (!m_findBar->IsVisible()) {
+            HideAllOverlays();
+        }
+        m_findBar->Show(RailWidth());
+        InvalidateRailOnly();
+    }
+
+    static const wchar_t* GetFindEngineJs() {
+        return LR"JS(
+(() => {
+  if (window.__nanamiFind) return;
+  let styleEl = document.getElementById('__nanami_find_style');
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = '__nanami_find_style';
+    styleEl.textContent =
+      '::highlight(nanami-find-all){background-color:rgba(255,214,70,0.42);color:#000;}' +
+      '::highlight(nanami-find-active){background-color:#3E91FF;color:#fff;}';
+    (document.head || document.documentElement).appendChild(styleEl);
+  }
+  const state = { ranges: [], idx: -1, q: '' };
+  const post = (cur, tot) => {
+    try {
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage('FIND_RESULT:' + cur + ':' + tot);
+      }
+    } catch {}
+  };
+  const applyHighlights = () => {
+    if (!window.CSS || !CSS.highlights) return;
+    CSS.highlights.delete('nanami-find-all');
+    CSS.highlights.delete('nanami-find-active');
+    if (!state.ranges.length) return;
+    try {
+      CSS.highlights.set('nanami-find-all', new Highlight(...state.ranges));
+      if (state.idx >= 0 && state.idx < state.ranges.length) {
+        CSS.highlights.set('nanami-find-active', new Highlight(state.ranges[state.idx]));
+      }
+    } catch {}
+  };
+  const scrollActive = () => {
+    if (state.idx < 0 || state.idx >= state.ranges.length) return;
+    try {
+      const r = state.ranges[state.idx];
+      const rect = r.getBoundingClientRect();
+      if (rect && (rect.width > 0 || rect.height > 0)) {
+        const targetY = window.scrollY + rect.top - (window.innerHeight * 0.42);
+        window.scrollTo({ top: Math.max(0, targetY), behavior: 'smooth' });
+      } else if (r.startContainer && r.startContainer.parentElement) {
+        r.startContainer.parentElement.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      }
+    } catch {}
+  };
+  window.__nanamiFind = {
+    search(q) {
+      state.q = q || '';
+      state.ranges = [];
+      state.idx = -1;
+      if (!state.q) {
+        applyHighlights();
+        post(0, 0);
+        return;
+      }
+      const needle = state.q.toLowerCase();
+      const root = document.body || document.documentElement;
+      if (!root) { post(0, 0); return; }
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+          const p = node.parentElement;
+          if (!p) return NodeFilter.FILTER_REJECT;
+          const tag = p.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'TEXTAREA') {
+            return NodeFilter.FILTER_REJECT;
+          }
+          const cs = getComputedStyle(p);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      let node;
+      while ((node = walker.nextNode())) {
+        const hay = node.nodeValue.toLowerCase();
+        let pos = 0;
+        while ((pos = hay.indexOf(needle, pos)) !== -1) {
+          const r = document.createRange();
+          r.setStart(node, pos);
+          r.setEnd(node, pos + needle.length);
+          const rect = r.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) {
+            state.ranges.push(r);
+          }
+          pos += needle.length;
+          if (state.ranges.length >= 2000) break;
+        }
+        if (state.ranges.length >= 2000) break;
+      }
+      if (state.ranges.length > 0) {
+        state.idx = 0;
+        applyHighlights();
+        scrollActive();
+        post(1, state.ranges.length);
+      } else {
+        applyHighlights();
+        post(0, 0);
+      }
+    },
+    step(dir) {
+      if (!state.ranges.length) { post(0, 0); return; }
+      state.idx = (state.idx + (dir >= 0 ? 1 : -1) + state.ranges.length) % state.ranges.length;
+      applyHighlights();
+      scrollActive();
+      post(state.idx + 1, state.ranges.length);
+    },
+    clear() {
+      state.ranges = [];
+      state.idx = -1;
+      state.q = '';
+      applyHighlights();
+    }
+  };
+})();
+)JS";
+    }
+
+    void RunFindInPage(const std::wstring& query) {
+        if (!m_webview || m_isStartPage) {
+            if (m_findBar) m_findBar->UpdateMatches(0, 0);
+            return;
+        }
+        std::wstring js = GetFindEngineJs();
+        js += L"\nif (window.__nanamiFind) window.__nanamiFind.search('" + EscapeJsString(query) + L"');";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void StepFindInPage(bool forward) {
+        if (!m_webview || m_isStartPage) return;
+        std::wstring js = GetFindEngineJs();
+        js += forward
+            ? L"\nif (window.__nanamiFind) window.__nanamiFind.step(1);"
+            : L"\nif (window.__nanamiFind) window.__nanamiFind.step(-1);";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void ClearFindInPage() {
+        if (!m_webview) return;
+        m_webview->ExecuteScript(L"if (window.__nanamiFind) window.__nanamiFind.clear();", nullptr);
+    }
+
     void FocusWebView() {
         if (m_controller) {
             m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -5136,6 +5320,7 @@ html:not(.nanami-has-kg) #rhs {
         pushTop(RailAction::Back, L"\uE72B", L"Back (Right-click or hold for history)");
         pushTop(RailAction::Forward, L"\uE72A", L"Forward (Right-click or hold for history)");
         pushTop(RailAction::Reload, m_isLoading ? L"\uE711" : L"\uE72C", m_isLoading ? L"Stop" : L"Reload (Ctrl+R)");
+        pushTop(RailAction::Find, L"\uE721", L"Find in page (Ctrl+F)");
 
         // Bottom 8 tool icons: Downloads -> Translate -> Scripts & Styles -> Extensions -> Passwords -> Ad Blocking -> History & Devices -> Settings
         int bottomCount = 8;
@@ -5236,6 +5421,12 @@ html:not(.nanami-has-kg) #rhs {
             case RailAction::Reload:
                 ReloadOrStop();
                 break;
+            case RailAction::Find: {
+                bool toggleOff = m_findBar && (m_findBar->IsVisible() || m_findBar->WasJustHidden());
+                HideAllOverlays();
+                if (!toggleOff) OpenFindBar();
+                break;
+            }
             case RailAction::Downloads: {
                 bool toggleOff = m_downloads && (m_downloads->IsVisible() || m_downloads->WasJustHidden());
                 HideAllOverlays();
@@ -5413,7 +5604,7 @@ html:not(.nanami-has-kg) #rhs {
                 COLORREF fg = kIconNormal;
                 if (!enabled) {
                     fg = kIconMuted;
-                } else if (isAddress || (item.action == RailAction::Reload && m_isLoading) || (item.action == RailAction::Translate && m_isTranslated)) {
+                } else if (isAddress || (item.action == RailAction::Reload && m_isLoading) || (item.action == RailAction::Translate && m_isTranslated) || (item.action == RailAction::Find && m_findBar && m_findBar->IsVisible())) {
                     fg = kAccentFg;
                 } else if (item.action == RailAction::Shield) {
                     fg = shieldPaused ? kIconMuted : kAccentFg;
@@ -5472,6 +5663,7 @@ html:not(.nanami-has-kg) #rhs {
                 if (m_extensions && m_extensions->IsVisible()) m_extensions->Reposition(RailWidth());
                 if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
                 if (m_translate && m_translate->IsVisible()) m_translate->Reposition(RailWidth());
+                if (m_findBar && m_findBar->IsVisible()) m_findBar->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 InvalidateRailOnly();
                 return 0;
@@ -5486,12 +5678,14 @@ html:not(.nanami-has-kg) #rhs {
                 if (m_extensions && m_extensions->IsVisible()) m_extensions->Reposition(RailWidth());
                 if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
                 if (m_translate && m_translate->IsVisible()) m_translate->Reposition(RailWidth());
+                if (m_findBar && m_findBar->IsVisible()) m_findBar->Reposition(RailWidth());
                 if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 return 0;
 
             case WM_ACTIVATE:
-                if (LOWORD(wParam) != WA_INACTIVE && m_agentBridge) {
-                    m_agentBridge->TouchBridgeInfoFile();
+                if (m_agentBridge) {
+                    bool active = (LOWORD(wParam) != WA_INACTIVE);
+                    m_agentBridge->UpdateWindowMeta(m_isStartPage ? L"" : m_currentUrl, m_isStartPage ? L"Nanami Browser" : m_currentTitle, active);
                 }
                 break;
 
@@ -5630,6 +5824,14 @@ html:not(.nanami-has-kg) #rhs {
                     OpenSpotlight();
                     return 0;
                 }
+                if (ctrl && !alt && !shift && wParam == 'F') {
+                    OpenFindBar();
+                    return 0;
+                }
+                if ((wParam == VK_F3 || (ctrl && !alt && wParam == 'G')) && m_findBar && m_findBar->IsVisible()) {
+                    StepFindInPage(!shift);
+                    return 0;
+                }
                 if (ctrl && wParam == 'N') {
                     SpawnNewBrowserWindow(L"");
                     return 0;
@@ -5667,6 +5869,10 @@ html:not(.nanami-has-kg) #rhs {
 
             case WM_APP_OPEN_SPOTLIGHT:
                 OpenSpotlight();
+                return 0;
+
+            case WM_APP_OPEN_FIND:
+                OpenFindBar();
                 return 0;
 
             case WM_APP_SPAWN_WINDOW:
@@ -5874,6 +6080,7 @@ html:not(.nanami-has-kg) #rhs {
     std::unique_ptr<DownloadManager> m_downloadManager;
     std::unique_ptr<DownloadsPanel> m_downloads;
     std::unique_ptr<TranslatePanel> m_translate;
+    std::unique_ptr<FindBar> m_findBar;
     std::unique_ptr<PromptCard> m_prompt;
     std::unique_ptr<ContextMenuPopup> m_contextMenu;
     std::unique_ptr<NavHistoryPopup> m_navHistoryPopup;

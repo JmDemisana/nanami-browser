@@ -26,13 +26,16 @@ public:
     void Start();
     void Stop();
     void TouchBridgeInfoFile() const { if (m_running.load()) WriteBridgeInfoFile(); }
+    void UpdateWindowMeta(const std::wstring& url, const std::wstring& title, bool focused);
     bool IsRunning() const { return m_running.load(); }
     int Port() const { return m_port; }
 
 private:
     void ServerLoop();
     void WriteBridgeInfoFile() const;
+    void WriteWindowRegistryFile() const;
     void RemoveBridgeInfoFile() const;
+    std::string BuildWindowsListJson() const;
 
     DispatchCallback m_onDispatch;
     std::atomic<bool> m_running{ false };
@@ -40,4 +43,7 @@ private:
     uintptr_t m_listenSock = static_cast<uintptr_t>(-1);
     int m_port = 0;
     std::string m_token;
+    std::string m_urlUtf8;
+    std::string m_titleUtf8;
+    bool m_focused = false;
 };

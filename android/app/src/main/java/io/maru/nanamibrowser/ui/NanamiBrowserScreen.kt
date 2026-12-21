@@ -87,6 +87,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -2479,6 +2481,11 @@ fun NanamiBrowserScreen(
     var pendingSaveCred by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingNewWindowUrl by remember { mutableStateOf<String?>(null) }
     var showWhatsNew by remember { mutableStateOf(prefs.getInt("whats_new_dismissed_code", 0) < BuildConfig.VERSION_CODE) }
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var findCurrent by remember { mutableIntStateOf(0) }
+    var findTotal by remember { mutableIntStateOf(0) }
+    val findFocusRequester = remember { FocusRequester() }
     var pendingSaveIsUpdate by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<ConfirmActionState?>(null) }
     var bingUiUpdating by remember { mutableStateOf(false) }
@@ -2855,6 +2862,7 @@ fun NanamiBrowserScreen(
                     hasActiveDownloads = hasActiveDownloads,
                     isTranslated = isPageTranslated,
                     hasRunningScripts = runningScriptsCount > 0,
+                    isFindOpen = showFindBar,
                     onBrandClick = {
                         activeDrawer = ActiveDrawer.None
                         mobileRailOpen = false
@@ -2863,6 +2871,19 @@ fun NanamiBrowserScreen(
                     onOpenSpotlight = {
                         activeDrawer = ActiveDrawer.None
                         spotlightVisible = true
+                    },
+                    onOpenFind = {
+                        activeDrawer = ActiveDrawer.None
+                        spotlightVisible = false
+                        if (showFindBar) {
+                            showFindBar = false
+                            findQuery = ""
+                            findCurrent = 0
+                            findTotal = 0
+                            webViewRef?.clearMatches()
+                        } else {
+                            showFindBar = true
+                        }
                     },
                     onBack = { webViewRef?.goBack() },
                     onForward = { webViewRef?.goForward() },
@@ -3419,6 +3440,10 @@ fun NanamiBrowserScreen(
                             }
 
                             webViewRef = this
+                            setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
+                                findCurrent = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
+                                findTotal = numberOfMatches
+                            }
                             if (!initialUrl.isNullOrBlank()) {
                                 val resolved = NanamiCore.resolveInput(initialUrl)
                                 isStartPage = false
@@ -3481,8 +3506,8 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 What's New card on the Start Page with \"Don't show until next update\"\n" +
-                                "\u2022 Release 20 stability & under-the-hood improvements",
+                            "\u2022 Custom One UI Find in page bar + sidebar & menu icon\n" +
+                                "\u2022 Bing search results now open in the same window by default",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp
@@ -3492,6 +3517,112 @@ fun NanamiBrowserScreen(
                                 prefs.edit().putInt("whats_new_dismissed_code", BuildConfig.VERSION_CODE).apply()
                                 showWhatsNew = false
                             }
+                        }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showFindBar,
+                    enter = fadeIn(tween(130)) + slideInVertically(tween(150)) { -it / 2 },
+                    exit = fadeOut(tween(110)) + slideOutVertically(tween(130)) { -it / 2 },
+                    modifier = Modifier
+                        .align(if (isTablet && !sidebarOnRight) Alignment.TopEnd else Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    LaunchedEffect(showFindBar) {
+                        if (showFindBar) {
+                            runCatching { findFocusRequester.requestFocus() }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 380.dp)
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF14161D))
+                            .border(1.dp, OneUiBlue.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Search, null, tint = OneUiBlue, modifier = Modifier.size(18.dp))
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (findQuery.isEmpty()) {
+                                Text("Find in page...", color = TextMuted, fontSize = 13.sp, maxLines = 1)
+                            }
+                            BasicTextField(
+                                value = findQuery,
+                                onValueChange = { q ->
+                                    findQuery = q
+                                    if (q.isBlank()) {
+                                        findCurrent = 0
+                                        findTotal = 0
+                                        webViewRef?.clearMatches()
+                                    } else {
+                                        webViewRef?.findAllAsync(q)
+                                    }
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                                cursorBrush = SolidColor(OneUiBlue),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    if (findQuery.isNotBlank()) webViewRef?.findNext(true)
+                                }),
+                                modifier = Modifier.fillMaxWidth().focusRequester(findFocusRequester)
+                            )
+                        }
+                        if (findQuery.isNotBlank()) {
+                            Text(
+                                text = "$findCurrent / $findTotal",
+                                color = if (findTotal == 0) Color(0xFFFF7070) else TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = findTotal > 0) { webViewRef?.findNext(false) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.KeyboardArrowUp,
+                                "Previous match",
+                                tint = if (findTotal > 0) TextPrimary else TextMuted.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = findTotal > 0) { webViewRef?.findNext(true) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.KeyboardArrowDown,
+                                "Next match",
+                                tint = if (findTotal > 0) TextPrimary else TextMuted.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    showFindBar = false
+                                    findQuery = ""
+                                    findCurrent = 0
+                                    findTotal = 0
+                                    webViewRef?.clearMatches()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Close, "Close find", tint = TextMuted, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -3518,6 +3649,7 @@ fun NanamiBrowserScreen(
                     hasActiveDownloads = hasActiveDownloads,
                     isTranslated = isPageTranslated,
                     hasRunningScripts = runningScriptsCount > 0,
+                    isFindOpen = showFindBar,
                     onBrandClick = {
                         activeDrawer = ActiveDrawer.None
                         mobileRailOpen = false
@@ -3526,6 +3658,19 @@ fun NanamiBrowserScreen(
                     onOpenSpotlight = {
                         activeDrawer = ActiveDrawer.None
                         spotlightVisible = true
+                    },
+                    onOpenFind = {
+                        activeDrawer = ActiveDrawer.None
+                        spotlightVisible = false
+                        if (showFindBar) {
+                            showFindBar = false
+                            findQuery = ""
+                            findCurrent = 0
+                            findTotal = 0
+                            webViewRef?.clearMatches()
+                        } else {
+                            showFindBar = true
+                        }
                     },
                     onBack = { webViewRef?.goBack() },
                     onForward = { webViewRef?.goForward() },
@@ -3575,6 +3720,12 @@ fun NanamiBrowserScreen(
                     onOpenSpotlight = {
                         mobileRailOpen = false
                         spotlightVisible = true
+                    },
+                    onOpenFind = {
+                        mobileRailOpen = false
+                        spotlightVisible = false
+                        activeDrawer = ActiveDrawer.None
+                        showFindBar = true
                     },
                     onBack = {
                         mobileRailOpen = false
@@ -5574,6 +5725,7 @@ private fun MobileGridMenuOverlay(
     onDismiss: () -> Unit,
     onHome: () -> Unit,
     onOpenSpotlight: () -> Unit,
+    onOpenFind: () -> Unit = {},
     onBack: () -> Unit,
     onForward: () -> Unit,
     onBackLongPress: () -> Unit = {},
@@ -5674,8 +5826,9 @@ private fun MobileGridMenuOverlay(
                 MobileCompactPill(Icons.Rounded.DesktopWindows, "PC", enabled = true, accent = desktopSiteMode, modifier = Modifier.weight(1f), onClick = onToggleDesktopSite)
             }
 
-            // Quick Page Actions Strip: Translate | Open in App
+            // Quick Page Actions Strip: Find | Translate | Open in App
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MobileCompactPill(Icons.Rounded.Search, "Find", enabled = true, accent = false, modifier = Modifier.weight(1f), onClick = onOpenFind)
                 MobileCompactPill(Icons.Rounded.Translate, "Translate", enabled = true, accent = isTranslated, modifier = Modifier.weight(1f)) {
                     onOpenDrawer(ActiveDrawer.Translate)
                 }
@@ -6224,8 +6377,10 @@ private fun NanamiNavigationRail(
     hasActiveDownloads: Boolean,
     isTranslated: Boolean,
     hasRunningScripts: Boolean,
+    isFindOpen: Boolean = false,
     onBrandClick: () -> Unit,
     onOpenSpotlight: () -> Unit,
+    onOpenFind: () -> Unit = {},
     onBack: () -> Unit,
     onForward: () -> Unit,
     onBackLongPress: () -> Unit = {},
@@ -6264,6 +6419,8 @@ private fun NanamiNavigationRail(
             enabled = true,
             onClick = onReloadOrStop
         )
+        Spacer(Modifier.height(4.dp))
+        RailIconButton(Icons.Rounded.Search, "Find in page", accent = isFindOpen, enabled = true, onClick = onOpenFind)
 
         Spacer(Modifier.weight(1f))
 

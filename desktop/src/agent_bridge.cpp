@@ -36,6 +36,52 @@ std::wstring BridgeJsonPath() {
     return root + L"\\bridge.json";
 }
 
+std::wstring BridgesDirPath() {
+    std::wstring root = GetAppDataRoot();
+    CreateDirectoryW(root.c_str(), nullptr);
+    std::wstring dir = root + L"\\bridges";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+
+std::wstring WindowBridgeJsonPath(DWORD pid) {
+    return BridgesDirPath() + L"\\win-" + std::to_wstring(pid) + L".json";
+}
+
+std::string WideToUtf8Bridge(const std::wstring& w) {
+    if (w.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), out.data(), len, nullptr, nullptr);
+    return out;
+}
+
+std::string EscapeJsonBridge(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20) continue;
+        else out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+bool IsProcessAlive(DWORD pid) {
+    if (pid == 0) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    DWORD code = 0;
+    bool alive = (GetExitCodeProcess(h, &code) != 0 && code == STILL_ACTIVE);
+    CloseHandle(h);
+    return alive;
+}
+
 std::string ToLowerAscii(std::string s) {
     for (auto& c : s) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -73,7 +119,7 @@ void AgentBridge::Start() {
     if (sock == INVALID_SOCKET) return;
 
     int chosenPort = 0;
-    for (int port = 47292; port <= 47302; ++port) {
+    for (int port = 47292; port <= 47320; ++port) {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(static_cast<u_short>(port));
@@ -94,8 +140,19 @@ void AgentBridge::Start() {
     m_token = GenerateHexToken();
     m_running.store(true);
     WriteBridgeInfoFile();
+    WriteWindowRegistryFile();
 
     m_thread = std::thread([this]() { ServerLoop(); });
+}
+
+void AgentBridge::UpdateWindowMeta(const std::wstring& url, const std::wstring& title, bool focused) {
+    m_urlUtf8 = WideToUtf8Bridge(url);
+    m_titleUtf8 = WideToUtf8Bridge(title);
+    m_focused = focused;
+    if (m_running.load()) {
+        WriteWindowRegistryFile();
+        if (focused) WriteBridgeInfoFile();
+    }
 }
 
 void AgentBridge::Stop() {
@@ -119,7 +176,22 @@ void AgentBridge::WriteBridgeInfoFile() const {
         << ",\"token\":\"" << m_token << "\"}\n";
 }
 
+void AgentBridge::WriteWindowRegistryFile() const {
+    DWORD pid = GetCurrentProcessId();
+    std::ofstream ofs(WindowBridgeJsonPath(pid), std::ios::binary | std::ios::trunc);
+    if (!ofs) return;
+    ofs << "{\"host\":\"127.0.0.1\",\"port\":" << m_port
+        << ",\"pid\":" << pid
+        << ",\"token\":\"" << m_token << "\""
+        << ",\"url\":\"" << EscapeJsonBridge(m_urlUtf8) << "\""
+        << ",\"title\":\"" << EscapeJsonBridge(m_titleUtf8) << "\""
+        << ",\"focused\":" << (m_focused ? "true" : "false")
+        << ",\"updatedAt\":" << static_cast<unsigned long long>(GetTickCount64())
+        << "}\n";
+}
+
 void AgentBridge::RemoveBridgeInfoFile() const {
+    DeleteFileW(WindowBridgeJsonPath(GetCurrentProcessId()).c_str());
     // Only remove if this process owns the current bridge.json
     std::ifstream ifs(BridgeJsonPath());
     if (ifs) {
@@ -129,6 +201,40 @@ void AgentBridge::RemoveBridgeInfoFile() const {
             DeleteFileW(BridgeJsonPath().c_str());
         }
     }
+}
+
+std::string AgentBridge::BuildWindowsListJson() const {
+    std::wstring pattern = BridgesDirPath() + L"\\win-*.json";
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+    std::ostringstream oss;
+    oss << "{\"selfPid\":" << GetCurrentProcessId() << ",\"windows\":[";
+    bool first = true;
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::wstring full = BridgesDirPath() + L"\\" + fd.cFileName;
+            DWORD pid = 0;
+            if (wcsncmp(fd.cFileName, L"win-", 4) == 0) {
+                pid = static_cast<DWORD>(_wtoi(fd.cFileName + 4));
+            }
+            if (pid != 0 && !IsProcessAlive(pid)) {
+                DeleteFileW(full.c_str());
+                continue;
+            }
+            std::ifstream ifs(full, std::ios::binary);
+            if (!ifs) continue;
+            std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ')) raw.pop_back();
+            if (raw.empty() || raw.front() != '{' || raw.back() != '}') continue;
+            if (!first) oss << ",";
+            first = false;
+            oss << raw;
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+    oss << "]}";
+    return oss.str();
 }
 
 void AgentBridge::ServerLoop() {
@@ -209,6 +315,12 @@ void AgentBridge::ServerLoop() {
 
         if (hasOrigin || providedToken != m_token) {
             SendHttpResponse(client, 403, "Forbidden", "{\"error\":\"unauthorized\"}");
+            closesocket(client);
+            continue;
+        }
+
+        if (method == "GET" && path == "/windows") {
+            SendHttpResponse(client, 200, "OK", BuildWindowsListJson());
             closesocket(client);
             continue;
         }
