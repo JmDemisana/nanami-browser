@@ -73,6 +73,12 @@ constexpr UINT WM_APP_HIRES_ICON = WM_APP + 7;
 constexpr UINT WM_APP_DOWNLOADS_CHANGED = WM_APP + 8;
 constexpr UINT WM_APP_EXT_DOWNLOAD_DONE = WM_APP + 9;
 constexpr UINT WM_APP_OPEN_FIND = WM_APP + 10;
+constexpr UINT WM_APP_UPDATE_STAGED = WM_APP + 11;
+
+struct UpdateStageResult {
+    bool ok = false;
+    std::wstring label;
+};
 constexpr UINT_PTR kNavLongPressTimerId = 4101;
 constexpr UINT_PTR kLoadingAnimTimerId = 4102;
 
@@ -5901,6 +5907,42 @@ html:not(.nanami-has-kg) #rhs {
                 return 0;
             }
 
+            case WM_APP_UPDATE_STAGED: {
+                auto* sr = reinterpret_cast<UpdateStageResult*>(lParam);
+                if (sr) {
+                    if (m_prompt) {
+                        if (sr->ok) {
+                            m_prompt->Show(
+                                RailWidth(),
+                                L"Update installed in-place",
+                                sr->label + L" is ready! New windows use it immediately, or relaunch this window now (your page will reopen).",
+                                L"Keep browsing",
+                                L"Relaunch now",
+                                [this](bool keepBrowsing) {
+                                    if (!keepBrowsing) {
+                                        SpawnNewBrowserWindow(m_isStartPage ? L"" : m_currentUrl);
+                                        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+                                    } else {
+                                        FocusWebView();
+                                    }
+                                }
+                            );
+                        } else {
+                            m_prompt->Show(
+                                RailWidth(),
+                                L"Update failed",
+                                L"Could not download or stage " + sr->label + L". Please try again.",
+                                L"OK",
+                                L"",
+                                [this](bool) { FocusWebView(); }
+                            );
+                        }
+                    }
+                    delete sr;
+                }
+                return 0;
+            }
+
             case WM_APP_AGENT_CMD: {
                 auto* cmd = reinterpret_cast<AgentBridgeCommand*>(lParam);
                 ExecuteAgentCommand(cmd);
@@ -5921,22 +5963,29 @@ html:not(.nanami-has-kg) #rhs {
                             );
                         } else if (res->available) {
                             std::wstring url = res->downloadUrl;
+                            std::wstring label = res->remoteLabel;
                             std::wstring title = res->isRotator
                                 ? L"Rotator update available"
                                 : (res->remoteBuildCode < GetInstalledBuildCode() ? L"Install stable release?" : L"Stable update available");
-                            std::wstring body = res->remoteLabel + L" is ready to install.";
+                            std::wstring body = label + L" is ready. Installs in-place without closing your windows.";
                             m_prompt->Show(
                                 RailWidth(),
                                 title,
                                 body,
-                                L"Install now",
+                                L"Update in-place",
                                 L"Later",
-                                [this, url](bool accepted) {
+                                [this, url, label](bool accepted) {
                                     if (accepted) {
-                                        std::thread([url]() { DownloadAndLaunchSelfUpdate(url); }).detach();
-                                    } else {
-                                        FocusWebView();
+                                        HWND targetHwnd = m_hwnd;
+                                        std::thread([targetHwnd, url, label]() {
+                                            bool ok = StageWindowsUpdateInPlace(url);
+                                            if (IsWindow(targetHwnd)) {
+                                                auto* sr = new UpdateStageResult{ ok, label };
+                                                PostMessageW(targetHwnd, WM_APP_UPDATE_STAGED, 0, reinterpret_cast<LPARAM>(sr));
+                                            }
+                                        }).detach();
                                     }
+                                    FocusWebView();
                                 }
                             );
                         } else {
@@ -5951,6 +6000,42 @@ html:not(.nanami-has-kg) #rhs {
                         }
                     }
                     delete res;
+                }
+                return 0;
+            }
+
+            case WM_APP_UPDATE_STAGED: {
+                auto* sr = reinterpret_cast<UpdateStageResult*>(lParam);
+                if (sr) {
+                    if (m_prompt) {
+                        if (sr->ok) {
+                            m_prompt->Show(
+                                RailWidth(),
+                                L"Update installed in-place",
+                                sr->label + L" is ready! New windows use it immediately, or relaunch this window now (your page will reopen).",
+                                L"Keep browsing",
+                                L"Relaunch now",
+                                [this](bool keepBrowsing) {
+                                    if (!keepBrowsing) {
+                                        SpawnNewBrowserWindow(m_isStartPage ? L"" : m_currentUrl);
+                                        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+                                    } else {
+                                        FocusWebView();
+                                    }
+                                }
+                            );
+                        } else {
+                            m_prompt->Show(
+                                RailWidth(),
+                                L"Update failed",
+                                L"Could not download or stage " + sr->label + L". Please try again.",
+                                L"OK",
+                                L"",
+                                [this](bool) { FocusWebView(); }
+                            );
+                        }
+                    }
+                    delete sr;
                 }
                 return 0;
             }
@@ -6359,6 +6444,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES };
     InitCommonControlsEx(&icc);
     LoadNanamiEmbeddedFonts(hInstance);
+    CleanupStagedUpdateBackups();
 
     bool spotlightDaemonMode = false;
     std::wstring initialUrl;

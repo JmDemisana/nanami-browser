@@ -1696,6 +1696,111 @@ UpdateCheckResult CheckForRotatorUpdate() {
     return CheckForUpdateChannel(true);
 }
 
+void CleanupStagedUpdateBackups() {
+    wchar_t exePath[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return;
+    std::wstring exeFull(exePath, len);
+    std::wstring installDir = exeFull.substr(0, exeFull.find_last_of(L"\\/"));
+    const wchar_t* patterns[] = { L"NanamiBrowser.exe.old*", L"nanami_core.dll.old*" };
+    for (const wchar_t* pat : patterns) {
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW((installDir + L"\\" + pat).c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                    DeleteFileW((installDir + L"\\" + fd.cFileName).c_str());
+                }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+}
+
+bool StageWindowsUpdateInPlace(const std::wstring& zipUrl) {
+    std::wstring freshZipUrl = zipUrl;
+    if (!freshZipUrl.empty()) {
+        freshZipUrl += (freshZipUrl.find(L'?') == std::wstring::npos ? L"?t=" : L"&t=") + std::to_wstring(GetTickCount64());
+    }
+    std::string zipBytes;
+    if (!DownloadUrlFollowRedirects(freshZipUrl, zipBytes)) return false;
+
+    wchar_t tempDir[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempDir);
+    std::wstring stageDir = std::wstring(tempDir) + L"NanamiBrowserUpdate";
+    CreateDirectoryW(stageDir.c_str(), nullptr);
+    std::wstring zipPath = stageDir + L"\\update.zip";
+    std::wstring extractDir = stageDir + L"\\extracted";
+
+    {
+        std::ofstream ofs(zipPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(zipBytes.data(), static_cast<std::streamsize>(zipBytes.size()));
+        if (!ofs.good()) return false;
+    }
+
+    // Extract synchronously using hidden PowerShell (no process kills, zero interruption)
+    std::wstring psCmd =
+        L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \""
+        L"if (Test-Path '" + extractDir + L"') { Remove-Item -Path '" + extractDir + L"' -Recurse -Force -ErrorAction SilentlyContinue }; "
+        L"Expand-Archive -Path '" + zipPath + L"' -DestinationPath '" + extractDir + L"' -Force\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> mutableCmd(psCmd.begin(), psCmd.end());
+    mutableCmd.push_back(L'\0');
+    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 45000);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (exitCode != 0) return false;
+
+    std::wstring newExe = extractDir + L"\\NanamiBrowser.exe";
+    std::wstring newDll = extractDir + L"\\nanami_core.dll";
+    if (GetFileAttributesW(newExe.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(newDll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+
+    wchar_t exePath[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return false;
+    std::wstring exeFull(exePath, len);
+    std::wstring installDir = exeFull.substr(0, exeFull.find_last_of(L"\\/"));
+
+    // Windows allows renaming a running .exe/.dll in-place; new launches immediately pick up the new binaries!
+    std::wstring stamp = std::to_wstring(GetTickCount64());
+    std::wstring curExe = installDir + L"\\NanamiBrowser.exe";
+    std::wstring curDll = installDir + L"\\nanami_core.dll";
+    std::wstring bakExe = curExe + L".old." + stamp;
+    std::wstring bakDll = curDll + L".old." + stamp;
+
+    if (!MoveFileExW(curExe.c_str(), bakExe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        return false;
+    }
+    if (!MoveFileExW(curDll.c_str(), bakDll.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        MoveFileExW(bakExe.c_str(), curExe.c_str(), MOVEFILE_REPLACE_EXISTING);
+        return false;
+    }
+    if (!CopyFileW(newExe.c_str(), curExe.c_str(), FALSE) ||
+        !CopyFileW(newDll.c_str(), curDll.c_str(), FALSE)) {
+        MoveFileExW(bakExe.c_str(), curExe.c_str(), MOVEFILE_REPLACE_EXISTING);
+        MoveFileExW(bakDll.c_str(), curDll.c_str(), MOVEFILE_REPLACE_EXISTING);
+        return false;
+    }
+
+    // Remove Zone.Identifier ADS if present so SmartScreen/Windows doesn't prompt on next launch
+    DeleteFileW((curExe + L":Zone.Identifier").c_str());
+    DeleteFileW((curDll + L":Zone.Identifier").c_str());
+    return true;
+}
+
 bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {
     std::wstring freshZipUrl = zipUrl;
     if (!freshZipUrl.empty()) {
