@@ -4,14 +4,23 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cwchar>
 #include <unordered_map>
 
-// Loads embedded Plus Jakarta Sans static TTFs into this process (zero external files).
+inline Gdiplus::PrivateFontCollection*& GetNanamiFontCollection() {
+    static Gdiplus::PrivateFontCollection* s_col = nullptr;
+    return s_col;
+}
+
+// Loads embedded Plus Jakarta Sans static TTFs into both GDI (EDIT controls) and GDI+ (smooth AA text).
 inline void LoadNanamiEmbeddedFonts(HINSTANCE hInst) {
     static bool s_loaded = false;
     if (s_loaded) return;
     s_loaded = true;
+    auto*& col = GetNanamiFontCollection();
+    if (!col) col = new Gdiplus::PrivateFontCollection();
     constexpr int kIds[] = { 201, 202, 203, 204 };
     for (int id : kIds) {
         HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(id), RT_RCDATA);
@@ -23,6 +32,7 @@ inline void LoadNanamiEmbeddedFonts(HINSTANCE hInst) {
         if (data && size > 0) {
             DWORD count = 0;
             AddFontMemResourceEx(data, size, nullptr, &count);
+            col->AddMemoryFont(data, static_cast<INT>(size));
         }
     }
 }
@@ -233,3 +243,106 @@ inline void DrawOneUiToggleAnimated(
 
     DrawOneUiToggleProgress(hdc, trackRc, e.curVal, onTrack, offTrack, thumbColor, insetPx);
 }
+
+// Smooth GDI+ grayscale-antialiased text replacement for Win32 GDI DrawTextW.
+// Win32 GDI rasterizes unhinted Google Fonts (like Plus Jakarta Sans) with jagged pixel snapping;
+// GDI+ TextRenderingHintAntiAlias produces smooth 256-level grayscale curves matching WebView2/DirectWrite.
+inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, UINT format) {
+    if (!hdc || !lpchText || !lprc) {
+        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    }
+    int len = (cchText < 0) ? static_cast<int>(wcslen(lpchText)) : cchText;
+    if (len <= 0) return 0;
+
+    HFONT hf = static_cast<HFONT>(GetCurrentObject(hdc, OBJ_FONT));
+    LOGFONTW lf{};
+    if (!hf || GetObjectW(hf, sizeof(lf), &lf) == 0) {
+        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    }
+
+    // Only intercept Plus Jakarta Sans; let Segoe Fluent Icons / MDL2 Assets use native GDI glyph centering.
+    if (_wcsicmp(lf.lfFaceName, L"Plus Jakarta Sans") != 0) {
+        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    }
+
+    Gdiplus::PrivateFontCollection* col = GetNanamiFontCollection();
+    if (!col) {
+        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    }
+
+    const wchar_t* famName = L"Plus Jakarta Sans";
+    INT style = Gdiplus::FontStyleRegular;
+    if (lf.lfWeight >= 650) {
+        famName = L"Plus Jakarta Sans";
+        style = Gdiplus::FontStyleBold;
+    } else if (lf.lfWeight >= 550) {
+        famName = L"Plus Jakarta Sans SemiBold";
+        style = Gdiplus::FontStyleRegular;
+    } else if (lf.lfWeight >= 450) {
+        famName = L"Plus Jakarta Sans Medium";
+        style = Gdiplus::FontStyleRegular;
+    }
+    if (lf.lfItalic) style |= Gdiplus::FontStyleItalic;
+
+    Gdiplus::FontFamily family(famName, col);
+    if (family.GetLastStatus() != Gdiplus::Ok) {
+        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    }
+
+    float emPx = static_cast<float>(lf.lfHeight < 0 ? -lf.lfHeight : (lf.lfHeight > 0 ? lf.lfHeight : 14));
+    Gdiplus::Font font(&family, emPx, style, Gdiplus::UnitPixel);
+    if (font.GetLastStatus() != Gdiplus::Ok) {
+        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    }
+
+    Gdiplus::StringFormat sf(Gdiplus::StringFormat::GenericTypographic());
+    INT flags = sf.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces;
+    if (format & DT_SINGLELINE) {
+        flags |= Gdiplus::StringFormatFlagsNoWrap;
+    }
+    sf.SetFormatFlags(flags);
+
+    if (format & DT_CENTER) sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+    else if (format & DT_RIGHT) sf.SetAlignment(Gdiplus::StringAlignmentFar);
+    else sf.SetAlignment(Gdiplus::StringAlignmentNear);
+
+    if (format & DT_VCENTER) sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    else if (format & DT_BOTTOM) sf.SetLineAlignment(Gdiplus::StringAlignmentFar);
+    else sf.SetLineAlignment(Gdiplus::StringAlignmentNear);
+
+    if (format & DT_END_ELLIPSIS) sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    else if (format & DT_PATH_ELLIPSIS) sf.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
+    else sf.SetTrimming(Gdiplus::StringTrimmingNone);
+
+    Gdiplus::Graphics g(hdc);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+    if (format & DT_CALCRECT) {
+        float maxW = (lprc->right > lprc->left) ? static_cast<float>(lprc->right - lprc->left) : 100000.0f;
+        Gdiplus::RectF layout(0.0f, 0.0f, maxW, 100000.0f);
+        Gdiplus::RectF bounds{};
+        g.MeasureString(lpchText, len, &font, layout, &sf, &bounds);
+        int measuredH = static_cast<int>(std::ceil(bounds.Height)) + 1;
+        lprc->bottom = lprc->top + measuredH;
+        if ((format & DT_SINGLELINE) || lprc->right <= lprc->left) {
+            lprc->right = lprc->left + static_cast<LONG>(std::ceil(bounds.Width)) + 1;
+        }
+        return measuredH;
+    }
+
+    COLORREF colRef = GetTextColor(hdc);
+    Gdiplus::SolidBrush br(Gdiplus::Color(255, GetRValue(colRef), GetGValue(colRef), GetBValue(colRef)));
+    Gdiplus::RectF rectF(
+        static_cast<float>(lprc->left),
+        static_cast<float>(lprc->top),
+        static_cast<float>((std::max)(1L, lprc->right - lprc->left)),
+        static_cast<float>((std::max)(1L, lprc->bottom - lprc->top))
+    );
+    g.DrawString(lpchText, len, &font, rectF, &sf, &br);
+    return lprc->bottom - lprc->top;
+}
+
+#ifndef DrawTextW
+#define DrawTextW NanamiDrawTextW
+#endif
