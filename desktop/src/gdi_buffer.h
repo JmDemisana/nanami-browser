@@ -11,6 +11,11 @@
 #include <cwchar>
 #include <unordered_map>
 
+struct NanamiCachedFormat {
+    IDWriteTextFormat* fmt = nullptr;
+    IDWriteInlineObject* ellipsis = nullptr;
+};
+
 struct NanamiDirectWriteState {
     ID2D1Factory* d2dFactory = nullptr;
     ID2D1DCRenderTarget* dcRt = nullptr;
@@ -18,11 +23,23 @@ struct NanamiDirectWriteState {
     IDWriteFactory5* dwFactory = nullptr;
     IDWriteInMemoryFontFileLoader* memLoader = nullptr;
     IDWriteFontCollection1* fontCollection = nullptr;
+    std::unordered_map<uint64_t, NanamiCachedFormat> formatCache;
+    HDC activeDc = nullptr;
+    RECT activeBindRc{};
 };
 
 inline NanamiDirectWriteState& GetNanamiDWrite() {
     static NanamiDirectWriteState s_dw;
     return s_dw;
+}
+
+inline void FlushNanamiDWrite() {
+    auto& dw = GetNanamiDWrite();
+    if (dw.activeDc && dw.dcRt) {
+        dw.dcRt->EndDraw();
+        dw.activeDc = nullptr;
+        dw.activeBindRc = {};
+    }
 }
 
 // Loads embedded Plus Jakarta Sans static TTFs into both GDI (EDIT controls) and DirectWrite (crisp modern text).
@@ -35,7 +52,7 @@ inline void LoadNanamiEmbeddedFonts(HINSTANCE hInst) {
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &dw.d2dFactory);
     if (dw.d2dFactory) {
         D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
             96.0f, 96.0f,
             D2D1_RENDER_TARGET_USAGE_NONE,
@@ -97,6 +114,7 @@ public:
     ~GdiDoubleBuffer() { Reset(); }
 
     void Reset() {
+        FlushNanamiDWrite();
         if (m_bmp) { DeleteObject(m_bmp); m_bmp = nullptr; }
         if (m_dc) { DeleteDC(m_dc); m_dc = nullptr; }
         m_w = 0;
@@ -128,6 +146,7 @@ public:
     }
 
     void End(HDC screenDc, int w, int h) const {
+        FlushNanamiDWrite();
         if (m_dc && w > 0 && h > 0) {
             BitBlt(screenDc, 0, 0, w, h, m_dc, 0, 0, SRCCOPY);
         }
@@ -141,6 +160,7 @@ private:
 };
 
 inline void FillSmoothRoundRect(HDC hdc, RECT r, float radius, COLORREF color) {
+    FlushNanamiDWrite();
     float w = static_cast<float>(r.right - r.left);
     float h = static_cast<float>(r.bottom - r.top);
     if (w <= 0.0f || h <= 0.0f) return;
@@ -166,6 +186,7 @@ inline void FillSmoothRoundRect(HDC hdc, RECT r, float radius, COLORREF color) {
 }
 
 inline void FillSmoothEllipse(HDC hdc, int left, int top, int right, int bottom, COLORREF color) {
+    FlushNanamiDWrite();
     float w = static_cast<float>(right - left);
     float h = static_cast<float>(bottom - top);
     if (w <= 0.0f || h <= 0.0f) return;
@@ -308,9 +329,11 @@ inline void DrawOneUiToggleAnimated(
     DrawOneUiToggleProgress(hdc, trackRc, e.curVal, onTrack, offTrack, thumbColor, insetPx);
 }
 
-// Direct2D + DirectWrite text renderer for Win32 panels (identical crispness to Windows 11 / WebView2).
+// Direct2D + DirectWrite text renderer for Win32 panels (identical crispness to Windows 11 / WebView2,
+// with cached IDWriteTextFormat and batched BindDC/BeginDraw so panel animations stay 60fps smooth).
 inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, UINT format) {
     if (!hdc || !lpchText || !lprc) {
+        FlushNanamiDWrite();
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
     int len = (cchText < 0) ? static_cast<int>(wcslen(lpchText)) : cchText;
@@ -319,45 +342,69 @@ inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, 
     HFONT hf = static_cast<HFONT>(GetCurrentObject(hdc, OBJ_FONT));
     LOGFONTW lf{};
     if (!hf || GetObjectW(hf, sizeof(lf), &lf) == 0) {
+        FlushNanamiDWrite();
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
     // Keep Segoe Fluent Icons / MDL2 Assets on native GDI for exact icon glyph centering.
     if (_wcsicmp(lf.lfFaceName, L"Plus Jakarta Sans") != 0) {
+        FlushNanamiDWrite();
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
     auto& dw = GetNanamiDWrite();
     if (!dw.dwFactory || !dw.fontCollection || !dw.dcRt || !dw.brush) {
+        FlushNanamiDWrite();
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
+    int weightBucket = 0;
     DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_REGULAR;
-    if (lf.lfWeight >= 650) weight = DWRITE_FONT_WEIGHT_BOLD;
-    else if (lf.lfWeight >= 550) weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
-    else if (lf.lfWeight >= 450) weight = DWRITE_FONT_WEIGHT_MEDIUM;
-    DWRITE_FONT_STYLE style = lf.lfItalic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
-    float emPx = static_cast<float>(lf.lfHeight < 0 ? -lf.lfHeight : (lf.lfHeight > 0 ? lf.lfHeight : 14));
+    if (lf.lfWeight >= 650) { weight = DWRITE_FONT_WEIGHT_BOLD; weightBucket = 3; }
+    else if (lf.lfWeight >= 550) { weight = DWRITE_FONT_WEIGHT_SEMI_BOLD; weightBucket = 2; }
+    else if (lf.lfWeight >= 450) { weight = DWRITE_FONT_WEIGHT_MEDIUM; weightBucket = 1; }
+    int italicBit = lf.lfItalic ? 1 : 0;
+    int emPxInt = (lf.lfHeight < 0 ? -lf.lfHeight : (lf.lfHeight > 0 ? lf.lfHeight : 14));
+    int hAlign = (format & DT_CENTER) ? 1 : ((format & DT_RIGHT) ? 2 : 0);
+    int vAlign = (format & DT_VCENTER) ? 1 : ((format & DT_BOTTOM) ? 2 : 0);
+    int singleLine = (format & DT_SINGLELINE) ? 1 : 0;
 
-    IDWriteTextFormat* fmt = nullptr;
-    if (FAILED(dw.dwFactory->CreateTextFormat(
-            L"Plus Jakarta Sans", dw.fontCollection, weight, style,
-            DWRITE_FONT_STRETCH_NORMAL, emPx, L"en-us", &fmt)) || !fmt) {
-        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    uint64_t fmtKey = (static_cast<uint64_t>(emPxInt) << 16)
+        | (static_cast<uint64_t>(weightBucket) << 8)
+        | (static_cast<uint64_t>(italicBit) << 6)
+        | (static_cast<uint64_t>(hAlign) << 4)
+        | (static_cast<uint64_t>(vAlign) << 2)
+        | static_cast<uint64_t>(singleLine);
+
+    NanamiCachedFormat cached{};
+    auto it = dw.formatCache.find(fmtKey);
+    if (it != dw.formatCache.end()) {
+        cached = it->second;
+    } else {
+        IDWriteTextFormat* fmt = nullptr;
+        if (SUCCEEDED(dw.dwFactory->CreateTextFormat(
+                L"Plus Jakarta Sans", dw.fontCollection, weight,
+                italicBit ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, static_cast<float>(emPxInt), L"en-us", &fmt)) && fmt) {
+            if (hAlign == 1) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            else if (hAlign == 2) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            else fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+
+            if (vAlign == 1) fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            else if (vAlign == 2) fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR);
+            else fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
+            fmt->SetWordWrapping(singleLine ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP);
+            IDWriteInlineObject* ell = nullptr;
+            dw.dwFactory->CreateEllipsisTrimmingSign(fmt, &ell);
+            cached = { fmt, ell };
+            dw.formatCache[fmtKey] = cached;
+        }
     }
 
-    if (format & DT_CENTER) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    else if (format & DT_RIGHT) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-    else fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-
-    if (format & DT_VCENTER) fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    else if (format & DT_BOTTOM) fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR);
-    else fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-
-    if (format & DT_SINGLELINE) {
-        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    } else {
-        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    if (!cached.fmt) {
+        FlushNanamiDWrite();
+        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
     bool calcOnly = (format & DT_CALCRECT) != 0;
@@ -365,18 +412,14 @@ inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, 
     float maxH = calcOnly ? 100000.0f : static_cast<float>((std::max)(1L, lprc->bottom - lprc->top));
 
     IDWriteTextLayout* layout = nullptr;
-    if (FAILED(dw.dwFactory->CreateTextLayout(lpchText, static_cast<UINT32>(len), fmt, maxW, maxH, &layout)) || !layout) {
-        fmt->Release();
+    if (FAILED(dw.dwFactory->CreateTextLayout(lpchText, static_cast<UINT32>(len), cached.fmt, maxW, maxH, &layout)) || !layout) {
+        FlushNanamiDWrite();
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
-    if (format & (DT_END_ELLIPSIS | DT_PATH_ELLIPSIS)) {
-        IDWriteInlineObject* ellipsis = nullptr;
-        if (SUCCEEDED(dw.dwFactory->CreateEllipsisTrimmingSign(fmt, &ellipsis)) && ellipsis) {
-            DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
-            layout->SetTrimming(&trim, ellipsis);
-            ellipsis->Release();
-        }
+    if ((format & (DT_END_ELLIPSIS | DT_PATH_ELLIPSIS)) && cached.ellipsis) {
+        DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+        layout->SetTrimming(&trim, cached.ellipsis);
     }
 
     if (calcOnly) {
@@ -390,30 +433,30 @@ inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, 
             }
         }
         layout->Release();
-        fmt->Release();
         return measuredH;
     }
 
-    RECT bindRc = *lprc;
     RECT clipRc{};
     int clipType = GetClipBox(hdc, &clipRc);
-    if (clipType == SIMPLEREGION || clipType == COMPLEXREGION) {
-        RECT inter{};
-        if (!IntersectRect(&inter, &bindRc, &clipRc)) {
-            layout->Release();
-            fmt->Release();
-            return 0;
-        }
-        bindRc = inter;
-    }
-    if (bindRc.right <= bindRc.left || bindRc.bottom <= bindRc.top) {
+    if (clipType == NULLREGION) {
         layout->Release();
-        fmt->Release();
         return 0;
     }
+    if (clipType == ERROR || clipRc.right <= clipRc.left || clipRc.bottom <= clipRc.top) {
+        clipRc = *lprc;
+    }
 
-    HRESULT hr = dw.dcRt->BindDC(hdc, &bindRc);
-    if (SUCCEEDED(hr)) {
+    if (dw.activeDc != hdc || !EqualRect(&dw.activeBindRc, &clipRc)) {
+        FlushNanamiDWrite();
+        if (SUCCEEDED(dw.dcRt->BindDC(hdc, &clipRc))) {
+            dw.dcRt->BeginDraw();
+            dw.dcRt->SetTransform(D2D1::Matrix3x2F::Identity());
+            dw.activeDc = hdc;
+            dw.activeBindRc = clipRc;
+        }
+    }
+
+    if (dw.activeDc == hdc) {
         COLORREF colRef = GetTextColor(hdc);
         dw.brush->SetColor(D2D1::ColorF(
             GetRValue(colRef) / 255.0f,
@@ -421,23 +464,30 @@ inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, 
             GetBValue(colRef) / 255.0f,
             1.0f
         ));
-        dw.dcRt->BeginDraw();
-        dw.dcRt->SetTransform(D2D1::Matrix3x2F::Identity());
         D2D1_POINT_2F origin = D2D1::Point2F(
-            static_cast<float>(lprc->left - bindRc.left),
-            static_cast<float>(lprc->top - bindRc.top)
+            static_cast<float>(lprc->left - dw.activeBindRc.left),
+            static_cast<float>(lprc->top - dw.activeBindRc.top)
         );
         dw.dcRt->DrawTextLayout(origin, layout, dw.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        dw.dcRt->EndDraw();
+        if (GetObjectType(hdc) != OBJ_MEMDC) {
+            FlushNanamiDWrite();
+        }
     } else {
         ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
     layout->Release();
-    fmt->Release();
     return lprc->bottom - lprc->top;
+}
+
+inline int NanamiFillRect(HDC hdc, const RECT* lprc, HBRUSH hbr) {
+    FlushNanamiDWrite();
+    return ::FillRect(hdc, lprc, hbr);
 }
 
 #ifndef DrawTextW
 #define DrawTextW NanamiDrawTextW
+#endif
+#ifndef FillRect
+#define FillRect NanamiFillRect
 #endif

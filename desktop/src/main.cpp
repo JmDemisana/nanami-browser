@@ -81,6 +81,8 @@ struct UpdateStageResult {
 };
 constexpr UINT_PTR kNavLongPressTimerId = 4101;
 constexpr UINT_PTR kLoadingAnimTimerId = 4102;
+constexpr UINT_PTR kWinNotifCleanupTimerId = 4103;
+constexpr UINT kWinNotifTrayId = 9201;
 
 struct ExtDownloadPayload {
     bool ok = false;
@@ -981,15 +983,9 @@ private:
     void HandleCredentialAction(const SavedCredential& cred, bool copyOnly) {
         if (copyOnly || !m_webview || m_isStartPage) {
             CopyTextToClipboard(cred.password);
-            if (m_prompt) {
-                m_prompt->Show(
-                    RailWidth(),
-                    L"Password copied",
-                    L"Copied password for " + cred.siteName + L" to clipboard.",
-                    L"OK",
-                    L"",
-                    [this](bool) { FocusWebView(); }
-                );
+            if (cred.siteName.size() >= 0) {
+                ShowWindowsNotification(L"Password copied", L"Copied password for " + cred.siteName + L" to clipboard.");
+                FocusWebView();
             }
             return;
         }
@@ -1199,16 +1195,8 @@ private:
         if (GetOpenFileNameW(&ofn)) {
             int imported = ImportCredentialsFromCsv(fileBuf);
             PushAutofillAccountsForCurrentPage();
-            if (m_prompt) {
-                m_prompt->Show(
-                    RailWidth(),
-                    L"Passwords imported",
-                    L"Saved " + std::to_wstring(imported) + L" login(s).",
-                    L"OK",
-                    L"",
-                    [this](bool) { FocusWebView(); }
-                );
-            }
+            ShowWindowsNotification(L"Passwords imported", L"Saved " + std::to_wstring(imported) + L" login(s).");
+            FocusWebView();
         }
     }
 
@@ -1226,18 +1214,13 @@ private:
 
         if (GetSaveFileNameW(&ofn)) {
             int exported = ExportCredentialsToCsv(fileBuf);
-            if (m_prompt) {
-                m_prompt->Show(
-                    RailWidth(),
-                    exported >= 0 ? L"Passwords exported" : L"Export failed",
-                    exported >= 0
-                        ? (L"Exported " + std::to_wstring(exported) + L" login(s) in standard browser CSV format.")
-                        : L"Could not write the CSV file to that location.",
-                    L"OK",
-                    L"",
-                    [this](bool) { FocusWebView(); }
-                );
-            }
+            ShowWindowsNotification(
+                exported >= 0 ? L"Passwords exported" : L"Export failed",
+                exported >= 0
+                    ? (L"Exported " + std::to_wstring(exported) + L" login(s) in standard browser CSV format.")
+                    : L"Could not write the CSV file to that location."
+            );
+            FocusWebView();
         }
     }
 
@@ -4098,6 +4081,50 @@ html:not(.nanami-has-kg) #rhs {
         m_webview->add_PermissionRequested(permReq, &token);
         permReq->Release();
 
+        // Route website notifications (Notification API) to native Windows Action Center notifications.
+        ICoreWebView2_24* webview24 = nullptr;
+        if (SUCCEEDED(m_webview->QueryInterface(IID_PPV_ARGS(&webview24))) && webview24) {
+            auto* notifHandler = MakeCallback<
+                ICoreWebView2NotificationReceivedEventHandler,
+                ICoreWebView2*,
+                ICoreWebView2NotificationReceivedEventArgs*
+            >([this](ICoreWebView2*, ICoreWebView2NotificationReceivedEventArgs* args) -> HRESULT {
+                if (!args) return S_OK;
+                ICoreWebView2Notification* notif = nullptr;
+                if (SUCCEEDED(args->get_Notification(&notif)) && notif) {
+                    std::wstring title = L"Nanami Browser";
+                    std::wstring body;
+                    LPWSTR rawTitle = nullptr;
+                    if (SUCCEEDED(notif->get_Title(&rawTitle)) && rawTitle) {
+                        if (rawTitle[0] != L'\0') title = rawTitle;
+                        CoTaskMemFree(rawTitle);
+                    }
+                    LPWSTR rawBody = nullptr;
+                    if (SUCCEEDED(notif->get_Body(&rawBody)) && rawBody) {
+                        body = rawBody;
+                        CoTaskMemFree(rawBody);
+                    }
+                    LPWSTR rawOrigin = nullptr;
+                    if (SUCCEEDED(args->get_SenderOrigin(&rawOrigin)) && rawOrigin) {
+                        std::wstring host = m_core.FormatHost(rawOrigin);
+                        CoTaskMemFree(rawOrigin);
+                        if (!host.empty()) {
+                            if (body.empty()) body = host;
+                            else title += L" (" + host + L")";
+                        }
+                    }
+                    args->put_Handled(TRUE);
+                    ShowWindowsNotification(title, body.empty() ? L"New notification" : body);
+                    notif->ReportShown();
+                    notif->Release();
+                }
+                return S_OK;
+            });
+            webview24->add_NotificationReceived(notifHandler, &token);
+            notifHandler->Release();
+            webview24->Release();
+        }
+
         auto* navStart = MakeCallback<
             ICoreWebView2NavigationStartingEventHandler,
             ICoreWebView2*,
@@ -5752,6 +5779,11 @@ html:not(.nanami-has-kg) #rhs {
             }
 
             case WM_TIMER: {
+                if (wParam == kWinNotifCleanupTimerId) {
+                    KillTimer(hwnd, kWinNotifCleanupTimerId);
+                    ClearWindowsNotificationTray();
+                    return 0;
+                }
                 if (wParam == kNavLongPressTimerId) {
                     KillTimer(hwnd, kNavLongPressTimerId);
                     if (m_longPressAction == RailAction::Back || m_longPressAction == RailAction::Forward) {
@@ -5918,13 +5950,11 @@ html:not(.nanami-has-kg) #rhs {
                 if (res) {
                     if (m_prompt) {
                         if (!res->ok) {
-                            m_prompt->Show(
-                                RailWidth(),
+                            ShowWindowsNotification(
                                 res->isRotator ? L"Rotator check failed" : L"Stable check failed",
-                                res->isRotator ? L"Could not reach rotator releases." : L"No stable release published yet or GitHub unreachable.",
-                                L"OK", L"",
-                                [this](bool) { FocusWebView(); }
+                                res->isRotator ? L"Could not reach rotator releases." : L"No stable release published yet or GitHub unreachable."
                             );
+                            FocusWebView();
                         } else if (res->available) {
                             std::wstring url = res->downloadUrl;
                             std::wstring label = res->remoteLabel;
@@ -5953,14 +5983,11 @@ html:not(.nanami-has-kg) #rhs {
                                 }
                             );
                         } else {
-                            m_prompt->Show(
-                                RailWidth(),
+                            ShowWindowsNotification(
                                 L"Up to date",
-                                L"You are running the latest " + std::wstring(res->isRotator ? L"rotator" : L"stable") + L" build (" + GetInstalledBuildLabel() + L").",
-                                L"OK",
-                                L"",
-                                [this](bool) { FocusWebView(); }
+                                L"You are running the latest " + std::wstring(res->isRotator ? L"rotator" : L"stable") + L" build (" + GetInstalledBuildLabel() + L")."
                             );
+                            FocusWebView();
                         }
                     }
                     delete res;
@@ -5989,14 +6016,11 @@ html:not(.nanami-has-kg) #rhs {
                                 }
                             );
                         } else {
-                            m_prompt->Show(
-                                RailWidth(),
+                            ShowWindowsNotification(
                                 L"Update failed",
-                                L"Could not download or stage " + sr->label + L". Please try again.",
-                                L"OK",
-                                L"",
-                                [this](bool) { FocusWebView(); }
+                                L"Could not download or stage " + sr->label + L". Please try again."
                             );
+                            FocusWebView();
                         }
                     }
                     delete sr;
@@ -6081,6 +6105,7 @@ html:not(.nanami-has-kg) #rhs {
             }
 
             case WM_DESTROY:
+                ClearWindowsNotificationTray();
                 if (!m_isFullscreen) SaveWindowState(hwnd);
                 if (m_agentBridge) m_agentBridge->Stop();
                 if (m_prompt) m_prompt->DismissCancel();
@@ -6090,7 +6115,41 @@ html:not(.nanami-has-kg) #rhs {
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
+    void ClearWindowsNotificationTray() {
+        if (!m_winNotifTrayActive || !m_hwnd) return;
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = m_hwnd;
+        nid.uID = kWinNotifTrayId;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        m_winNotifTrayActive = false;
+    }
+
+    void ShowWindowsNotification(const std::wstring& title, const std::wstring& body) {
+        if (!m_hwnd) return;
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = m_hwnd;
+        nid.uID = kWinNotifTrayId;
+        nid.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
+        nid.hIcon = m_defaultSmallIcon ? m_defaultSmallIcon : LoadIconW(nullptr, IDI_APPLICATION);
+        nid.hBalloonIcon = m_defaultBigIcon ? m_defaultBigIcon : nid.hIcon;
+        nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        wcsncpy_s(nid.szTip, L"Nanami Browser", _TRUNCATE);
+        wcsncpy_s(nid.szInfoTitle, title.c_str(), _TRUNCATE);
+        wcsncpy_s(nid.szInfo, body.c_str(), _TRUNCATE);
+        if (m_winNotifTrayActive) {
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
+        } else {
+            m_winNotifTrayActive = (Shell_NotifyIconW(NIM_ADD, &nid) != FALSE);
+        }
+        if (m_winNotifTrayActive) {
+            SetTimer(m_hwnd, kWinNotifCleanupTimerId, 10000, nullptr);
+        }
+    }
+
     HINSTANCE m_hInstance = nullptr;
+    bool m_winNotifTrayActive = false;
     HWND m_hwnd = nullptr;
     HWND m_tooltip = nullptr;
     UINT m_dpi = 96;
