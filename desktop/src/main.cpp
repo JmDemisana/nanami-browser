@@ -304,6 +304,7 @@ std::wstring PermissionKindLabel(COREWEBVIEW2_PERMISSION_KIND kind) {
         case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION: return L"know your location";
         case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS: return L"show notifications";
         case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ: return L"read your clipboard";
+        case COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE: return L"read and edit files";
         default: return L"access a device permission";
     }
 }

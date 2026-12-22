@@ -26,7 +26,9 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -2585,6 +2587,25 @@ fun NanamiBrowserScreen(
         }
     }
 
+    var pendingFileUploadCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val webFileUploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val cb = pendingFileUploadCallback
+        pendingFileUploadCallback = null
+        if (cb == null) return@rememberLauncherForActivityResult
+        val uris: Array<Uri>? = if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val clip = data?.clipData
+            if (clip != null && clip.itemCount > 0) {
+                Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+            } else {
+                data?.data?.let { arrayOf(it) }
+            }
+        } else {
+            null
+        }
+        cb.onReceiveValue(uris)
+    }
+
     fun fillPasswordIntoPage(item: SavedPasswordItem) {
         val wv = webViewRef ?: return
         wv.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
@@ -3439,6 +3460,54 @@ fun NanamiBrowserScreen(
                                 override fun onHideCustomView() {
                                     exitFullscreenCustomView()
                                 }
+
+                                override fun onShowFileChooser(
+                                    webView: WebView?,
+                                    filePathCallback: ValueCallback<Array<Uri>>?,
+                                    fileChooserParams: FileChooserParams?
+                                ): Boolean {
+                                    if (filePathCallback == null) return false
+                                    pendingFileUploadCallback?.onReceiveValue(null)
+                                    pendingFileUploadCallback = filePathCallback
+
+                                    val rawAccepts = fileChooserParams?.acceptTypes.orEmpty()
+                                        .flatMap { it.split(",") }
+                                        .map { it.trim() }
+                                        .filter { it.isNotBlank() }
+                                    val mimeTypes = rawAccepts.mapNotNull { token ->
+                                        when {
+                                            token == "*/*" -> "*/*"
+                                            token.contains("/") -> token
+                                            token.startsWith(".") -> MimeTypeMap.getSingleton()
+                                                .getMimeTypeFromExtension(token.removePrefix(".").lowercase())
+                                            else -> null
+                                        }
+                                    }.distinct()
+
+                                    val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                                    val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                        when {
+                                            mimeTypes.isEmpty() || mimeTypes.contains("*/*") -> type = "*/*"
+                                            mimeTypes.size == 1 -> type = mimeTypes[0]
+                                            else -> {
+                                                type = "*/*"
+                                                putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+                                            }
+                                        }
+                                    }
+
+                                    return runCatching {
+                                        val title = fileChooserParams?.title?.toString()?.takeIf { it.isNotBlank() } ?: "Choose file"
+                                        webFileUploadLauncher.launch(Intent.createChooser(pickIntent, title))
+                                        true
+                                    }.getOrElse {
+                                        pendingFileUploadCallback?.onReceiveValue(null)
+                                        pendingFileUploadCallback = null
+                                        false
+                                    }
+                                }
                             }
 
                             webViewRef = this
@@ -3508,9 +3577,9 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 Custom One UI Find in page bar + sidebar & menu icon\n" +
-                                "\u2022 App font option in Settings (System font or Built-in)\n" +
-                                "\u2022 Bing search results now open in the same window by default",
+                            "\u2022 Fixed file & photo uploads on websites (single & multi-select)\n" +
+                                "\u2022 Custom One UI Find in page bar + sidebar & menu icon\n" +
+                                "\u2022 App font option in Settings (System font or Built-in)",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp
