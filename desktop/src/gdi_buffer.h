@@ -3,24 +3,61 @@
 #include <windows.h>
 #include <objidl.h>
 #include <gdiplus.h>
+#include <d2d1.h>
+#include <dwrite_3.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
 #include <unordered_map>
 
-inline Gdiplus::PrivateFontCollection*& GetNanamiFontCollection() {
-    static Gdiplus::PrivateFontCollection* s_col = nullptr;
-    return s_col;
+struct NanamiDirectWriteState {
+    ID2D1Factory* d2dFactory = nullptr;
+    ID2D1DCRenderTarget* dcRt = nullptr;
+    ID2D1SolidColorBrush* brush = nullptr;
+    IDWriteFactory5* dwFactory = nullptr;
+    IDWriteInMemoryFontFileLoader* memLoader = nullptr;
+    IDWriteFontCollection1* fontCollection = nullptr;
+};
+
+inline NanamiDirectWriteState& GetNanamiDWrite() {
+    static NanamiDirectWriteState s_dw;
+    return s_dw;
 }
 
-// Loads embedded Plus Jakarta Sans static TTFs into both GDI (EDIT controls) and GDI+ (smooth AA text).
+// Loads embedded Plus Jakarta Sans static TTFs into both GDI (EDIT controls) and DirectWrite (crisp modern text).
 inline void LoadNanamiEmbeddedFonts(HINSTANCE hInst) {
     static bool s_loaded = false;
     if (s_loaded) return;
     s_loaded = true;
-    auto*& col = GetNanamiFontCollection();
-    if (!col) col = new Gdiplus::PrivateFontCollection();
+
+    auto& dw = GetNanamiDWrite();
+    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &dw.d2dFactory);
+    if (dw.d2dFactory) {
+        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+            96.0f, 96.0f,
+            D2D1_RENDER_TARGET_USAGE_NONE,
+            D2D1_FEATURE_LEVEL_DEFAULT
+        );
+        if (SUCCEEDED(dw.d2dFactory->CreateDCRenderTarget(&props, &dw.dcRt)) && dw.dcRt) {
+            dw.dcRt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            dw.dcRt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &dw.brush);
+        }
+    }
+
+    IDWriteFontSetBuilder1* fsBuilder = nullptr;
+    if (SUCCEEDED(DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED,
+            __uuidof(IDWriteFactory5),
+            reinterpret_cast<IUnknown**>(&dw.dwFactory))) && dw.dwFactory) {
+        if (SUCCEEDED(dw.dwFactory->CreateInMemoryFontFileLoader(&dw.memLoader)) && dw.memLoader) {
+            dw.dwFactory->RegisterFontFileLoader(dw.memLoader);
+            dw.dwFactory->CreateFontSetBuilder(&fsBuilder);
+        }
+    }
+
     constexpr int kIds[] = { 201, 202, 203, 204 };
     for (int id : kIds) {
         HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(id), RT_RCDATA);
@@ -32,8 +69,24 @@ inline void LoadNanamiEmbeddedFonts(HINSTANCE hInst) {
         if (data && size > 0) {
             DWORD count = 0;
             AddFontMemResourceEx(data, size, nullptr, &count);
-            col->AddMemoryFont(data, static_cast<INT>(size));
+            if (dw.dwFactory && dw.memLoader && fsBuilder) {
+                IDWriteFontFile* fontFile = nullptr;
+                if (SUCCEEDED(dw.memLoader->CreateInMemoryFontFileReference(
+                        dw.dwFactory, data, size, nullptr, &fontFile)) && fontFile) {
+                    fsBuilder->AddFontFile(fontFile);
+                    fontFile->Release();
+                }
+            }
         }
+    }
+
+    if (fsBuilder && dw.dwFactory) {
+        IDWriteFontSet* fontSet = nullptr;
+        if (SUCCEEDED(fsBuilder->CreateFontSet(&fontSet)) && fontSet) {
+            dw.dwFactory->CreateFontCollectionFromFontSet(fontSet, &dw.fontCollection);
+            fontSet->Release();
+        }
+        fsBuilder->Release();
     }
 }
 
@@ -55,7 +108,18 @@ public:
         if (!m_dc || m_w != w || m_h != h) {
             Reset();
             m_dc = CreateCompatibleDC(screenDc);
-            m_bmp = CreateCompatibleBitmap(screenDc, w, h);
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            m_bmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (!m_bmp) {
+                m_bmp = CreateCompatibleBitmap(screenDc, w, h);
+            }
             SelectObject(m_dc, m_bmp);
             m_w = w;
             m_h = h;
@@ -244,9 +308,7 @@ inline void DrawOneUiToggleAnimated(
     DrawOneUiToggleProgress(hdc, trackRc, e.curVal, onTrack, offTrack, thumbColor, insetPx);
 }
 
-// Smooth GDI+ grayscale-antialiased text replacement for Win32 GDI DrawTextW.
-// Win32 GDI rasterizes unhinted Google Fonts (like Plus Jakarta Sans) with jagged pixel snapping;
-// GDI+ TextRenderingHintAntiAlias produces smooth 256-level grayscale curves matching WebView2/DirectWrite.
+// Direct2D + DirectWrite text renderer for Win32 panels (identical crispness to Windows 11 / WebView2).
 inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, UINT format) {
     if (!hdc || !lpchText || !lprc) {
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
@@ -260,86 +322,119 @@ inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, 
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
-    // Only intercept Plus Jakarta Sans; let Segoe Fluent Icons / MDL2 Assets use native GDI glyph centering.
+    // Keep Segoe Fluent Icons / MDL2 Assets on native GDI for exact icon glyph centering.
     if (_wcsicmp(lf.lfFaceName, L"Plus Jakarta Sans") != 0) {
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
-    Gdiplus::PrivateFontCollection* col = GetNanamiFontCollection();
-    if (!col) {
+    auto& dw = GetNanamiDWrite();
+    if (!dw.dwFactory || !dw.fontCollection || !dw.dcRt || !dw.brush) {
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
-    const wchar_t* famName = L"Plus Jakarta Sans";
-    INT style = Gdiplus::FontStyleRegular;
-    if (lf.lfWeight >= 650) {
-        famName = L"Plus Jakarta Sans";
-        style = Gdiplus::FontStyleBold;
-    } else if (lf.lfWeight >= 550) {
-        famName = L"Plus Jakarta Sans SemiBold";
-        style = Gdiplus::FontStyleRegular;
-    } else if (lf.lfWeight >= 450) {
-        famName = L"Plus Jakarta Sans Medium";
-        style = Gdiplus::FontStyleRegular;
-    }
-    if (lf.lfItalic) style |= Gdiplus::FontStyleItalic;
-
-    Gdiplus::FontFamily family(famName, col);
-    if (family.GetLastStatus() != Gdiplus::Ok) {
-        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
-    }
-
+    DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_REGULAR;
+    if (lf.lfWeight >= 650) weight = DWRITE_FONT_WEIGHT_BOLD;
+    else if (lf.lfWeight >= 550) weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+    else if (lf.lfWeight >= 450) weight = DWRITE_FONT_WEIGHT_MEDIUM;
+    DWRITE_FONT_STYLE style = lf.lfItalic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
     float emPx = static_cast<float>(lf.lfHeight < 0 ? -lf.lfHeight : (lf.lfHeight > 0 ? lf.lfHeight : 14));
-    Gdiplus::Font font(&family, emPx, style, Gdiplus::UnitPixel);
-    if (font.GetLastStatus() != Gdiplus::Ok) {
+
+    IDWriteTextFormat* fmt = nullptr;
+    if (FAILED(dw.dwFactory->CreateTextFormat(
+            L"Plus Jakarta Sans", dw.fontCollection, weight, style,
+            DWRITE_FONT_STRETCH_NORMAL, emPx, L"en-us", &fmt)) || !fmt) {
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
 
-    Gdiplus::StringFormat sf(Gdiplus::StringFormat::GenericTypographic());
-    INT flags = sf.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces;
+    if (format & DT_CENTER) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    else if (format & DT_RIGHT) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+    else fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+
+    if (format & DT_VCENTER) fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    else if (format & DT_BOTTOM) fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR);
+    else fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
     if (format & DT_SINGLELINE) {
-        flags |= Gdiplus::StringFormatFlagsNoWrap;
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    } else {
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     }
-    sf.SetFormatFlags(flags);
 
-    if (format & DT_CENTER) sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-    else if (format & DT_RIGHT) sf.SetAlignment(Gdiplus::StringAlignmentFar);
-    else sf.SetAlignment(Gdiplus::StringAlignmentNear);
+    bool calcOnly = (format & DT_CALCRECT) != 0;
+    float maxW = (lprc->right > lprc->left) ? static_cast<float>(lprc->right - lprc->left) : 100000.0f;
+    float maxH = calcOnly ? 100000.0f : static_cast<float>((std::max)(1L, lprc->bottom - lprc->top));
 
-    if (format & DT_VCENTER) sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    else if (format & DT_BOTTOM) sf.SetLineAlignment(Gdiplus::StringAlignmentFar);
-    else sf.SetLineAlignment(Gdiplus::StringAlignmentNear);
+    IDWriteTextLayout* layout = nullptr;
+    if (FAILED(dw.dwFactory->CreateTextLayout(lpchText, static_cast<UINT32>(len), fmt, maxW, maxH, &layout)) || !layout) {
+        fmt->Release();
+        return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    }
 
-    if (format & DT_END_ELLIPSIS) sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-    else if (format & DT_PATH_ELLIPSIS) sf.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
-    else sf.SetTrimming(Gdiplus::StringTrimmingNone);
-
-    Gdiplus::Graphics g(hdc);
-    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-
-    if (format & DT_CALCRECT) {
-        float maxW = (lprc->right > lprc->left) ? static_cast<float>(lprc->right - lprc->left) : 100000.0f;
-        Gdiplus::RectF layout(0.0f, 0.0f, maxW, 100000.0f);
-        Gdiplus::RectF bounds{};
-        g.MeasureString(lpchText, len, &font, layout, &sf, &bounds);
-        int measuredH = static_cast<int>(std::ceil(bounds.Height)) + 1;
-        lprc->bottom = lprc->top + measuredH;
-        if ((format & DT_SINGLELINE) || lprc->right <= lprc->left) {
-            lprc->right = lprc->left + static_cast<LONG>(std::ceil(bounds.Width)) + 1;
+    if (format & (DT_END_ELLIPSIS | DT_PATH_ELLIPSIS)) {
+        IDWriteInlineObject* ellipsis = nullptr;
+        if (SUCCEEDED(dw.dwFactory->CreateEllipsisTrimmingSign(fmt, &ellipsis)) && ellipsis) {
+            DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+            layout->SetTrimming(&trim, ellipsis);
+            ellipsis->Release();
         }
+    }
+
+    if (calcOnly) {
+        DWRITE_TEXT_METRICS m{};
+        int measuredH = 0;
+        if (SUCCEEDED(layout->GetMetrics(&m))) {
+            measuredH = static_cast<int>(std::ceil(m.height)) + 1;
+            lprc->bottom = lprc->top + measuredH;
+            if ((format & DT_SINGLELINE) || lprc->right <= lprc->left) {
+                lprc->right = lprc->left + static_cast<LONG>(std::ceil(m.widthIncludingTrailingWhitespace)) + 1;
+            }
+        }
+        layout->Release();
+        fmt->Release();
         return measuredH;
     }
 
-    COLORREF colRef = GetTextColor(hdc);
-    Gdiplus::SolidBrush br(Gdiplus::Color(255, GetRValue(colRef), GetGValue(colRef), GetBValue(colRef)));
-    Gdiplus::RectF rectF(
-        static_cast<float>(lprc->left),
-        static_cast<float>(lprc->top),
-        static_cast<float>((std::max)(1L, lprc->right - lprc->left)),
-        static_cast<float>((std::max)(1L, lprc->bottom - lprc->top))
-    );
-    g.DrawString(lpchText, len, &font, rectF, &sf, &br);
+    RECT bindRc = *lprc;
+    RECT clipRc{};
+    int clipType = GetClipBox(hdc, &clipRc);
+    if (clipType == SIMPLEREGION || clipType == COMPLEXREGION) {
+        RECT inter{};
+        if (!IntersectRect(&inter, &bindRc, &clipRc)) {
+            layout->Release();
+            fmt->Release();
+            return 0;
+        }
+        bindRc = inter;
+    }
+    if (bindRc.right <= bindRc.left || bindRc.bottom <= bindRc.top) {
+        layout->Release();
+        fmt->Release();
+        return 0;
+    }
+
+    HRESULT hr = dw.dcRt->BindDC(hdc, &bindRc);
+    if (SUCCEEDED(hr)) {
+        COLORREF colRef = GetTextColor(hdc);
+        dw.brush->SetColor(D2D1::ColorF(
+            GetRValue(colRef) / 255.0f,
+            GetGValue(colRef) / 255.0f,
+            GetBValue(colRef) / 255.0f,
+            1.0f
+        ));
+        dw.dcRt->BeginDraw();
+        dw.dcRt->SetTransform(D2D1::Matrix3x2F::Identity());
+        D2D1_POINT_2F origin = D2D1::Point2F(
+            static_cast<float>(lprc->left - bindRc.left),
+            static_cast<float>(lprc->top - bindRc.top)
+        );
+        dw.dcRt->DrawTextLayout(origin, layout, dw.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        dw.dcRt->EndDraw();
+    } else {
+        ::DrawTextW(hdc, lpchText, cchText, lprc, format);
+    }
+
+    layout->Release();
+    fmt->Release();
     return lprc->bottom - lprc->top;
 }
 
