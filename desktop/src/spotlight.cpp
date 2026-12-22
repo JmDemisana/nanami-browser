@@ -118,7 +118,7 @@ void SpotlightWindow::RebuildResources() {
     if (m_borderPen) DeleteObject(m_borderPen);
     if (m_divPen) DeleteObject(m_divPen);
 
-    m_editFont = CreateFontW(-Scale(18), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Plus Jakarta Sans");
+    m_editFont = CreateFontW(-Scale(18), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Plus Jakarta Sans");
     m_iconFont = CreateFluentIconFont(Scale(16));
     m_smallIconFont = CreateFluentIconFont(Scale(12));
     m_badgeFont = CreateFontW(-Scale(10), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Plus Jakarta Sans");
@@ -204,8 +204,13 @@ void SpotlightWindow::LayoutChildren() {
         m_copyBtnRect = {};
     }
     int width = (std::max)(Scale(120), rightBound - left);
-    int height = Scale(26);
-    MoveWindow(m_edit, left, top, width, height, TRUE);
+    int height = Scale(28);
+    RECT curEdit{};
+    GetWindowRect(m_edit, &curEdit);
+    MapWindowPoints(nullptr, m_hwnd, reinterpret_cast<POINT*>(&curEdit), 2);
+    if (curEdit.left != left || curEdit.top != top || (curEdit.right - curEdit.left) != width || (curEdit.bottom - curEdit.top) != height) {
+        MoveWindow(m_edit, left, top, width, height, FALSE);
+    }
 }
 
 void SpotlightWindow::ResizeForSuggestions() {
@@ -260,7 +265,11 @@ void SpotlightWindow::ResizeForSuggestions() {
     int x = bounds.left + (ownerW - targetW) / 2;
     int y = bounds.top + (std::max)(Scale(60), ownerH / 6);
 
-    SetWindowPos(m_hwnd, useMonitor ? HWND_TOPMOST : HWND_TOP, x, y, targetW, targetH, SWP_NOACTIVATE);
+    RECT curWin{};
+    GetWindowRect(m_hwnd, &curWin);
+    if (curWin.left != x || curWin.top != y || (curWin.right - curWin.left) != targetW || (curWin.bottom - curWin.top) != targetH) {
+        SetWindowPos(m_hwnd, useMonitor ? HWND_TOPMOST : HWND_TOP, x, y, targetW, targetH, SWP_NOACTIVATE);
+    }
     LayoutChildren();
 }
 
