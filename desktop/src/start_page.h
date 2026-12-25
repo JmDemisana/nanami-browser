@@ -117,11 +117,8 @@ inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& bu
         html += L"\n  <div class=\"wn-card\" id=\"wn-card\">"
             L"<div class=\"wn-head\"><span class=\"wn-badge\">What's New</span><span class=\"wn-ver\">" + safeLabel + L"</span></div>"
             L"<ul class=\"wn-list\">"
-            L"<li>Custom One UI Find in page bar (Ctrl+F) + sidebar icon</li>"
-            L"<li>New Plus Jakarta Sans UI font with crisp DirectWrite rendering</li>"
-            L"<li>In-place Windows updates &amp; native Windows notifications</li>"
-            L"<li>Bing search results now open in the same window by default</li>"
-            L"<li>Multi-window Antigravity bridge discovery (control any window)</li>"
+            L"<li>Clearer File System Access permission prompt labels</li>"
+            L"<li>Companion Android release with fixed file &amp; photo uploads</li>"
             L"</ul>"
             L"<div class=\"wn-actions\"><button type=\"button\" class=\"wn-btn\" id=\"wn-dismiss\">Don't show until next update</button></div>"
             L"</div>\n";

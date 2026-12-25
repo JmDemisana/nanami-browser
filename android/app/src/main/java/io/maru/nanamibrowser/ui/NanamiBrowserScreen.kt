@@ -3578,8 +3578,7 @@ fun NanamiBrowserScreen(
                         }
                         Text(
                             "\u2022 Fixed file & photo uploads on websites (single & multi-select)\n" +
-                                "\u2022 Custom One UI Find in page bar + sidebar & menu icon\n" +
-                                "\u2022 App font option in Settings (System font or Built-in)",
+                                "\u2022 Proper MIME & file-extension filtering for web file pickers",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp
