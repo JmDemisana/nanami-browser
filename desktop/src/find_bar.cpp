@@ -71,7 +71,7 @@ void FindBar::RebuildResources() {
     if (m_bgBrush) DeleteObject(m_bgBrush);
 
     m_editFont = CreateFontW(-Scale(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Plus Jakarta Sans");
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Plus Jakarta Sans");
     m_countFont = CreateFontW(-Scale(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Plus Jakarta Sans");
     m_iconFont = CreateFindFluentFont(Scale(13));
@@ -146,8 +146,15 @@ void FindBar::ComputeLayout() {
     if (m_edit) {
         int editLeft = m_iconRect.right + Scale(4);
         int editRight = m_countRect.left - Scale(6);
-        int editH = Scale(20);
-        MoveWindow(m_edit, editLeft, (h - editH) / 2, (std::max)(Scale(60), editRight - editLeft), editH, TRUE);
+        int editH = Scale(22);
+        int editY = (h - editH) / 2;
+        int editW = (std::max)(Scale(60), editRight - editLeft);
+        RECT cur{};
+        GetWindowRect(m_edit, &cur);
+        MapWindowPoints(nullptr, m_hwnd, reinterpret_cast<POINT*>(&cur), 2);
+        if (cur.left != editLeft || cur.top != editY || (cur.right - cur.left) != editW || (cur.bottom - cur.top) != editH) {
+            MoveWindow(m_edit, editLeft, editY, editW, editH, FALSE);
+        }
     }
 }
 
@@ -410,6 +417,20 @@ LRESULT FindBar::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
         case WM_ERASEBKGND:
             return 1;
+
+        case WM_PRINTCLIENT: {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            if (hdc) {
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                int w = rc.right - rc.left;
+                int h = rc.bottom - rc.top;
+                HDC mem = m_buf.Begin(hdc, w, h);
+                Paint(mem ? mem : hdc);
+                if (mem) m_buf.End(hdc, w, h);
+            }
+            return 0;
+        }
 
         case WM_PAINT: {
             PAINTSTRUCT ps{};

@@ -485,9 +485,41 @@ inline int NanamiFillRect(HDC hdc, const RECT* lprc, HBRUSH hbr) {
     return ::FillRect(hdc, lprc, hbr);
 }
 
+inline BOOL NanamiRoundRect(HDC hdc, int l, int t, int r, int b, int w, int h) {
+    FlushNanamiDWrite();
+    return ::RoundRect(hdc, l, t, r, b, w, h);
+}
+
+inline BOOL NanamiRectangle(HDC hdc, int l, int t, int r, int b) {
+    FlushNanamiDWrite();
+    return ::Rectangle(hdc, l, t, r, b);
+}
+
+inline BOOL NanamiLineTo(HDC hdc, int x, int y) {
+    FlushNanamiDWrite();
+    return ::LineTo(hdc, x, y);
+}
+
+inline BOOL NanamiDrawIconEx(HDC hdc, int x, int y, HICON hIcon, int cx, int cy, UINT step, HBRUSH hbr, UINT flags) {
+    FlushNanamiDWrite();
+    return ::DrawIconEx(hdc, x, y, hIcon, cx, cy, step, hbr, flags);
+}
+
 #ifndef DrawTextW
 #define DrawTextW NanamiDrawTextW
 #endif
 #ifndef FillRect
 #define FillRect NanamiFillRect
+#endif
+#ifndef RoundRect
+#define RoundRect NanamiRoundRect
+#endif
+#ifndef Rectangle
+#define Rectangle NanamiRectangle
+#endif
+#ifndef LineTo
+#define LineTo NanamiLineTo
+#endif
+#ifndef DrawIconEx
+#define DrawIconEx NanamiDrawIconEx
 #endif

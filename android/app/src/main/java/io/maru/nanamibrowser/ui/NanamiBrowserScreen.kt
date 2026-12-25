@@ -2854,12 +2854,24 @@ fun NanamiBrowserScreen(
         }
     }
 
-    BackHandler(enabled = customFullscreenView != null || pendingConfirm != null || editingPassword != null || editingScript != null || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
+    BackHandler(enabled = customFullscreenView != null || pendingNewWindowUrl != null || navJumpTitle != null || pendingConfirm != null || editingPassword != null || editingScript != null || showFindBar || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
         when {
             customFullscreenView != null -> exitFullscreenCustomView()
+            pendingNewWindowUrl != null -> pendingNewWindowUrl = null
+            navJumpTitle != null -> {
+                navJumpTitle = null
+                navJumpEntries = emptyList()
+            }
             pendingConfirm != null -> pendingConfirm = null
             editingPassword != null -> editingPassword = null
             editingScript != null -> editingScript = null
+            showFindBar -> {
+                showFindBar = false
+                findQuery = ""
+                findCurrent = 0
+                findTotal = 0
+                webViewRef?.clearMatches()
+            }
             spotlightVisible -> spotlightVisible = false
             activeDrawer == ActiveDrawer.Settings && settingsSearchEngineMode -> settingsSearchEngineMode = false
             activeDrawer != ActiveDrawer.None -> activeDrawer = ActiveDrawer.None
@@ -3116,6 +3128,13 @@ fun NanamiBrowserScreen(
                                     isLoading = true
                                     blockedOnPage = 0
                                     isPageTranslated = false
+                                    if (showFindBar) {
+                                        showFindBar = false
+                                        findQuery = ""
+                                        findCurrent = 0
+                                        findTotal = 0
+                                        view?.clearMatches()
+                                    }
                                     if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:") && !url.startsWith("file:///android_asset/")) {
                                         currentUrl = url
                                         activePageUrlRef.set(url)
@@ -3577,8 +3596,8 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 Fixed file & photo uploads on websites (single & multi-select)\n" +
-                                "\u2022 Proper MIME & file-extension filtering for web file pickers",
+                            "\u2022 Back button now cleanly dismisses Find bar, history jump & new-window prompts\n" +
+                                "\u2022 Find in page auto-clears when navigating to a new page",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp

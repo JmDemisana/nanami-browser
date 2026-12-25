@@ -117,8 +117,9 @@ inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& bu
         html += L"\n  <div class=\"wn-card\" id=\"wn-card\">"
             L"<div class=\"wn-head\"><span class=\"wn-badge\">What's New</span><span class=\"wn-ver\">" + safeLabel + L"</span></div>"
             L"<ul class=\"wn-list\">"
-            L"<li>Clearer File System Access permission prompt labels</li>"
-            L"<li>Companion Android release with fixed file &amp; photo uploads</li>"
+            L"<li>Fixed DirectWrite z-order flush for favicons, borders &amp; extension icons</li>"
+            L"<li>Crisper ClearType text in Find bar, Site permissions &amp; all panel inputs</li>"
+            L"<li>Auto-clear Find bar on navigation &amp; safer minimize / multi-DPI panel layout</li>"
             L"</ul>"
             L"<div class=\"wn-actions\"><button type=\"button\" class=\"wn-btn\" id=\"wn-dismiss\">Don't show until next update</button></div>"
             L"</div>\n";

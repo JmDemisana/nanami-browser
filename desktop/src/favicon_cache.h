@@ -61,6 +61,7 @@ public:
         if (!host.empty()) {
             Gdiplus::Bitmap* bmp = GetOrQueue(host, notifyHwnd);
             if (bmp) {
+                FlushNanamiDWrite();
                 Gdiplus::Graphics g(hdc);
                 g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);

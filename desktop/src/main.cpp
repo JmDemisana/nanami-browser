@@ -4136,6 +4136,9 @@ html:not(.nanami-has-kg) #rhs {
             SetTimer(m_hwnd, kLoadingAnimTimerId, 30, nullptr);
             m_blockedOnPage = 0;
             m_isTranslated = false;
+            if (m_findBar && m_findBar->IsVisible()) {
+                m_findBar->Hide();
+            }
             UINT64 navId = 0;
             if (args && SUCCEEDED(args->get_NavigationId(&navId)) && navId != 0) {
                 m_activeNavId = navId;
@@ -5687,6 +5690,10 @@ html:not(.nanami-has-kg) #rhs {
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         switch (msg) {
             case WM_SIZE:
+                if (wParam == SIZE_MINIMIZED) {
+                    HideAllOverlays();
+                    return 0;
+                }
                 ResizeWebView();
                 if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Reposition();
                 if (m_settings && m_settings->IsVisible()) m_settings->Reposition(RailWidth());
@@ -5734,6 +5741,17 @@ html:not(.nanami-has-kg) #rhs {
                     SWP_NOZORDER | SWP_NOACTIVATE
                 );
                 ResizeWebView();
+                if (m_spotlight && m_spotlight->IsVisible()) m_spotlight->Reposition();
+                if (m_settings && m_settings->IsVisible()) m_settings->Reposition(RailWidth());
+                if (m_shield && m_shield->IsVisible()) m_shield->Reposition(RailWidth());
+                if (m_history && m_history->IsVisible()) m_history->Reposition(RailWidth());
+                if (m_passwords && m_passwords->IsVisible()) m_passwords->Reposition(RailWidth());
+                if (m_scripts && m_scripts->IsVisible()) m_scripts->Reposition(RailWidth());
+                if (m_extensions && m_extensions->IsVisible()) m_extensions->Reposition(RailWidth());
+                if (m_downloads && m_downloads->IsVisible()) m_downloads->Reposition(RailWidth());
+                if (m_translate && m_translate->IsVisible()) m_translate->Reposition(RailWidth());
+                if (m_findBar && m_findBar->IsVisible()) m_findBar->Reposition(RailWidth());
+                if (m_prompt && m_prompt->IsVisible()) m_prompt->Reposition(RailWidth());
                 InvalidateRailOnly();
                 return 0;
             }
