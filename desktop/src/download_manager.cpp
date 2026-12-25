@@ -1148,7 +1148,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
             }
             if (!task->cookieHeader.empty()) {
                 CrackedUrl origParts = CrackUrlW(task->url);
-                if (_wcsicmp(parts.host.c_str(), origParts.host.c_str()) == 0) {
+                if (cu.https == origParts.https && cu.port == origParts.port && _wcsicmp(cu.host.c_str(), origParts.host.c_str()) == 0) {
                     hdrs += L"Cookie: " + task->cookieHeader + L"\r\n";
                 }
             }

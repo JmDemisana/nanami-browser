@@ -314,7 +314,7 @@ void ScriptsPanel::ComputeLayout() {
     if (m_scrollOffset != prevScroll) {
         int dy = prevScroll - m_scrollOffset;
         for (auto& r : m_rows) {
-            OffsetRect(&r.cardRect, 0, dy);
+            OffsetRect(&r.rowRect, 0, dy);
             OffsetRect(&r.toggleRect, 0, dy);
             OffsetRect(&r.editRect, 0, dy);
             OffsetRect(&r.deleteRect, 0, dy);
