@@ -643,6 +643,11 @@ std::wstring ExtractRegistrableDomain(const std::wstring& urlOrHost) {
     if (slash != std::wstring::npos) s = s.substr(0, slash);
     size_t at = s.rfind(L'@');
     if (at != std::wstring::npos) s = s.substr(at + 1);
+    // Preserve bracketed IPv6 literals cleanly (e.g. [::1]:8080 -> [::1])
+    if (!s.empty() && s.front() == L'[') {
+        size_t closeB = s.find(L']');
+        if (closeB != std::wstring::npos) return s.substr(0, closeB + 1);
+    }
     size_t colon = s.find(L':');
     if (colon != std::wstring::npos) s = s.substr(0, colon);
     while (!s.empty() && s.back() == L'.') s.pop_back();
@@ -661,6 +666,18 @@ std::wstring ExtractRegistrableDomain(const std::wstring& urlOrHost) {
         pos = dot + 1;
     }
     if (parts.size() <= 2) return s;
+    // Never truncate IPv4 addresses like 192.168.1.1 -> "1.1"
+    if (parts.size() == 4) {
+        bool allNumeric = true;
+        for (const auto& p : parts) {
+            if (p.empty() || p.size() > 3) { allNumeric = false; break; }
+            for (wchar_t c : p) {
+                if (c < L'0' || c > L'9') { allNumeric = false; break; }
+            }
+            if (!allNumeric) break;
+        }
+        if (allNumeric) return s;
+    }
 
     const std::wstring& last = parts[parts.size() - 1];
     const std::wstring& secondLast = parts[parts.size() - 2];
@@ -1462,16 +1479,41 @@ std::vector<SpotlightSuggestion> FetchBingSuggestions(const std::wstring& query,
                 char esc = body[i++];
                 if (esc == '"' || esc == '\\' || esc == '/') item.push_back(esc);
                 else if (esc == 'u' && i + 4 <= body.size()) {
-                    unsigned int cp = 0;
-                    for (int k = 0; k < 4; ++k) {
-                        char h = body[i + k];
-                        cp <<= 4;
-                        if (h >= '0' && h <= '9') cp |= static_cast<unsigned int>(h - '0');
-                        else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned int>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned int>(h - 'A' + 10);
-                    }
+                    auto parseHex4 = [&](size_t idx) -> unsigned int {
+                        unsigned int val = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            char h = body[idx + k];
+                            val <<= 4;
+                            if (h >= '0' && h <= '9') val |= static_cast<unsigned int>(h - '0');
+                            else if (h >= 'a' && h <= 'f') val |= static_cast<unsigned int>(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') val |= static_cast<unsigned int>(h - 'A' + 10);
+                        }
+                        return val;
+                    };
+                    unsigned int cp = parseHex4(i);
                     i += 4;
-                    if (cp < 0x80) item.push_back(static_cast<char>(cp));
+                    if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 <= body.size() && body[i] == '\\' && body[i + 1] == 'u') {
+                        unsigned int lo = parseHex4(i + 2);
+                        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                            cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                            i += 6;
+                        }
+                    }
+                    if (cp < 0x80) {
+                        item.push_back(static_cast<char>(cp));
+                    } else if (cp < 0x800) {
+                        item.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                        item.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    } else if (cp < 0x10000) {
+                        item.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                        item.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                        item.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    } else if (cp <= 0x10FFFF) {
+                        item.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                        item.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                        item.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                        item.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    }
                 }
             } else {
                 item.push_back(c);
@@ -1616,14 +1658,27 @@ bool DownloadUrlFollowRedirects(const std::wstring& url, std::string& outBody) {
                 if (statusCode >= 200 && statusCode < 300) {
                     outBody.clear();
                     DWORD avail = 0;
-                    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+                    bool readOk = true;
+                    while (true) {
+                        if (!WinHttpQueryDataAvailable(hRequest, &avail)) {
+                            readOk = false;
+                            break;
+                        }
+                        if (avail == 0) break;
                         std::vector<char> chunk(avail);
                         DWORD read = 0;
-                        if (!WinHttpReadData(hRequest, chunk.data(), avail, &read) || read == 0) break;
+                        if (!WinHttpReadData(hRequest, chunk.data(), avail, &read)) {
+                            readOk = false;
+                            break;
+                        }
+                        if (read == 0) break;
                         outBody.append(chunk.data(), read);
-                        if (outBody.size() > 64 * 1024 * 1024) break;
+                        if (outBody.size() > 64 * 1024 * 1024) {
+                            readOk = false;
+                            break;
+                        }
                     }
-                    ok = !outBody.empty();
+                    ok = readOk && !outBody.empty();
                 }
             }
             WinHttpCloseHandle(hRequest);
@@ -1727,7 +1782,7 @@ bool StageWindowsUpdateInPlace(const std::wstring& zipUrl) {
 
     wchar_t tempDir[MAX_PATH]{};
     GetTempPathW(MAX_PATH, tempDir);
-    std::wstring stageDir = std::wstring(tempDir) + L"NanamiBrowserUpdate";
+    std::wstring stageDir = std::wstring(tempDir) + L"NanamiBrowserUpdate_" + std::to_wstring(GetCurrentProcessId());
     CreateDirectoryW(stageDir.c_str(), nullptr);
     std::wstring zipPath = stageDir + L"\\update.zip";
     std::wstring extractDir = stageDir + L"\\extracted";
@@ -1739,11 +1794,21 @@ bool StageWindowsUpdateInPlace(const std::wstring& zipUrl) {
         if (!ofs.good()) return false;
     }
 
+    auto escPsSingle = [](const std::wstring& s) {
+        std::wstring out;
+        out.reserve(s.size() + 8);
+        for (wchar_t ch : s) {
+            if (ch == L'\'') out += L"''";
+            else out.push_back(ch);
+        }
+        return out;
+    };
+
     // Extract synchronously using hidden PowerShell (no process kills, zero interruption)
     std::wstring psCmd =
         L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \""
-        L"if (Test-Path '" + extractDir + L"') { Remove-Item -Path '" + extractDir + L"' -Recurse -Force -ErrorAction SilentlyContinue }; "
-        L"Expand-Archive -Path '" + zipPath + L"' -DestinationPath '" + extractDir + L"' -Force\"";
+        L"if (Test-Path '" + escPsSingle(extractDir) + L"') { Remove-Item -Path '" + escPsSingle(extractDir) + L"' -Recurse -Force -ErrorAction SilentlyContinue }; "
+        L"Expand-Archive -Path '" + escPsSingle(zipPath) + L"' -DestinationPath '" + escPsSingle(extractDir) + L"' -Force\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;

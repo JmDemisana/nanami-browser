@@ -164,7 +164,7 @@ bool SpotlightWindow::Create(HINSTANCE hInstance, HWND owner) {
 
     DWORD cornerPref = 2;
     DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
-    COLORREF borderCol = RGB(0x2F, 0x35, 0x45);
+    COLORREF borderCol = kAccent;
     DwmSetWindowAttribute(m_hwnd, DWMWA_BORDER_COLOR, &borderCol, sizeof(borderCol));
 
     m_edit = CreateWindowExW(
@@ -267,8 +267,9 @@ void SpotlightWindow::ResizeForSuggestions() {
 
     RECT curWin{};
     GetWindowRect(m_hwnd, &curWin);
-    if (curWin.left != x || curWin.top != y || (curWin.right - curWin.left) != targetW || (curWin.bottom - curWin.top) != targetH) {
-        SetWindowPos(m_hwnd, useMonitor ? HWND_TOPMOST : HWND_TOP, x, y, targetW, targetH, SWP_NOACTIVATE);
+    bool isTopMost = (GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (curWin.left != x || curWin.top != y || (curWin.right - curWin.left) != targetW || (curWin.bottom - curWin.top) != targetH || isTopMost != useMonitor) {
+        SetWindowPos(m_hwnd, useMonitor ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, targetW, targetH, SWP_NOACTIVATE);
     }
     LayoutChildren();
 }
@@ -288,6 +289,7 @@ void SpotlightWindow::Reposition() {
 void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll, const std::wstring& pageUrl) {
     if (!m_hwnd || !m_edit) return;
     m_isHiding = false;
+    m_trackingMouse = false;
     m_pageUrl = pageUrl;
     m_copyHover = false;
     m_copiedFeedback = false;
@@ -352,6 +354,7 @@ void SpotlightWindow::Hide() {
     m_copyHover = false;
     m_answerHover = false;
     m_answerCopied = false;
+    m_trackingMouse = false;
     ++m_querySeq;
     m_lastHideTick = GetTickCount64();
     AnimateWindow(m_hwnd, 80, AW_HIDE | AW_BLEND);
@@ -461,12 +464,10 @@ void SpotlightWindow::Paint(HDC screenDc) {
     HDC hdc = m_buf.Begin(screenDc, w, h);
     FillRect(hdc, &rc, m_bgBrush);
 
-    HGDIOBJ oldPen = SelectObject(hdc, m_borderPen);
+    HGDIOBJ oldPen = SelectObject(hdc, m_divPen);
     HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    Rectangle(hdc, 0, 0, w, h);
 
     int divY = Scale(52);
-    SelectObject(hdc, m_divPen);
     MoveToEx(hdc, Scale(14), divY, nullptr);
     LineTo(hdc, w - Scale(14), divY);
 
@@ -613,12 +614,15 @@ LRESULT CALLBACK SpotlightWindow::EditSubclassProc(
             return 0;
         }
         if (wParam == VK_DOWN && !self->m_mergedSugs.empty()) {
-            self->m_selectedIndex = (self->m_selectedIndex + 1) % static_cast<int>(self->m_mergedSugs.size());
+            int n = static_cast<int>(self->m_mergedSugs.size());
+            if (self->m_selectedIndex + 1 >= n) self->m_selectedIndex = -1;
+            else ++self->m_selectedIndex;
             InvalidateRect(self->m_hwnd, nullptr, FALSE);
             return 0;
         }
         if (wParam == VK_UP && !self->m_mergedSugs.empty()) {
-            if (self->m_selectedIndex <= 0) self->m_selectedIndex = static_cast<int>(self->m_mergedSugs.size()) - 1;
+            int n = static_cast<int>(self->m_mergedSugs.size());
+            if (self->m_selectedIndex < 0) self->m_selectedIndex = n - 1;
             else --self->m_selectedIndex;
             InvalidateRect(self->m_hwnd, nullptr, FALSE);
             return 0;
@@ -716,8 +720,23 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 m_answerHover = newAnsHov;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
+            if (!m_trackingMouse) {
+                TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+                m_trackingMouse = true;
+            }
             return 0;
         }
+
+        case WM_MOUSELEAVE:
+            m_trackingMouse = false;
+            if (m_copyHover || m_answerHover || m_selectedIndex != -1) {
+                m_copyHover = false;
+                m_answerHover = false;
+                m_selectedIndex = -1;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
 
         case WM_LBUTTONUP: {
             int x = static_cast<short>(LOWORD(lParam));

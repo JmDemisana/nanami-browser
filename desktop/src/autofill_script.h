@@ -155,7 +155,7 @@ inline std::wstring BuildNanamiAutofillInitScript(bool useOsAutofill) {
   const collectInputs = (root, out = []) => {
     if (!root) return out;
     try {
-      const nodes = root.querySelectorAll('input, iframe, *');
+      const nodes = root.querySelectorAll('input, iframe');
       for (const n of nodes) {
         if (n.tagName === 'INPUT') {
           out.push(n);
@@ -163,9 +163,6 @@ inline std::wstring BuildNanamiAutofillInitScript(bool useOsAutofill) {
           try {
             if (n.contentDocument) collectInputs(n.contentDocument, out);
           } catch {}
-        }
-        if (n.shadowRoot) {
-          collectInputs(n.shadowRoot, out);
         }
       }
     } catch {}
@@ -187,10 +184,15 @@ inline std::wstring BuildNanamiAutofillInitScript(bool useOsAutofill) {
     try {
       el.focus({ preventScroll: true });
     } catch {}
-    const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
     const prev = el.value;
-    if (proto && proto.set) proto.set.call(el, val);
-    else el.value = val;
+    try {
+      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      const proto = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value');
+      if (proto && proto.set) proto.set.call(el, val);
+      else el.value = val;
+    } catch {
+      el.value = val;
+    }
     try {
       const tracker = el._valueTracker;
       if (tracker) tracker.setValue(prev === val ? '' : prev);
@@ -329,10 +331,11 @@ inline std::wstring BuildNanamiAutofillInitScript(bool useOsAutofill) {
       if (bestU) captured.user = bestU.value.trim();
     }
     const clean = (v) => String(v || '').replace(/[\t\r\n]/g, ' ').trim();
-    const sig = location.hostname + '|' + clean(captured.user) + '|' + clean(captured.pass);
+    const cleanPass = (v) => String(v || '').replace(/[\t\r\n]/g, '');
+    const sig = location.hostname + '|' + clean(captured.user) + '|' + cleanPass(captured.pass);
     if (sig === lastSentSig) return;
     lastSentSig = sig;
-    postToNative('AF_SAVE:' + clean(location.href) + '\t' + clean(document.title || location.hostname) + '\t' + clean(captured.user) + '\t' + clean(captured.pass));
+    postToNative('AF_SAVE:' + clean(location.href) + '\t' + clean(document.title || location.hostname) + '\t' + clean(captured.user) + '\t' + cleanPass(captured.pass));
   };
 
   const stripWebauthnBeforeFocus = (e) => {
@@ -417,7 +420,10 @@ inline std::wstring BuildNanamiAutofillInitScript(bool useOsAutofill) {
     }
   }, true);
 
-  window.addEventListener('scroll', hidePopup, true);
+  window.addEventListener('scroll', (e) => {
+    if (popupHost && (e.target === popupHost || (e.composedPath && e.composedPath().includes(popupHost)))) return;
+    hidePopup();
+  }, true);
   window.addEventListener('resize', hidePopup, true);
 
   let waTimer = 0;

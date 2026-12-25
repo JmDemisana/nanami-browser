@@ -8,6 +8,7 @@ internal fun isBetterBingUrl(url: String?): Boolean {
     val host = uri.host?.lowercase().orEmpty()
     val path = uri.path?.lowercase().orEmpty()
     if (host != "bing.com" && !host.endsWith(".bing.com")) return false
+    if (uri.getQueryParameter("view") == "detailV2" || uri.getQueryParameter("mode") == "overlay") return false
     return path == "/search" ||
         path.startsWith("/search/") ||
         path.startsWith("/images/search") ||
@@ -280,7 +281,7 @@ html.nb-ready:not(.nb-has-challenge) header[role="banner"]:not(#nanami-bing-bar)
   text-overflow: ellipsis !important;
   white-space: nowrap !important;
 }
-@media (min-width: 720px) {
+@media (min-width: 600px) {
   .nb-m-top {
     display: grid !important;
     grid-template-columns: 1fr minmax(260px, 600px) 1fr !important;
@@ -578,7 +579,7 @@ html.nb-mode-videos .mc_vtvc_meta {
       } catch {}
     }
     const base = isImages ? '/images/search' : (isVideos ? '/videos/search' : '/search');
-    location.href = 'https://www.bing.com' + base + '?q=' + encodeURIComponent(q) + '&form=QBLH';
+    location.href = location.origin + base + '?q=' + encodeURIComponent(q) + '&form=QBLH';
   };
 
   const isOwn = (r, g, b) => (r===13&&g===14&&b===18) || (r===21&&g===23&&b===31) || (r===28&&g===31&&b===42);
@@ -632,7 +633,20 @@ html.nb-mode-videos .mc_vtvc_meta {
     const hasOverlay = detailView || isOverlayElVisible(ov) || isOverlayElVisible(mask) || isOverlayElVisible(dlg) || root.classList.contains('img_viewer_open');
     root.classList.toggle('nb-img-viewer-open', hasOverlay);
   };
-  const hasWarmGrad = (s) => s && s.includes('gradient') && /rgb\(\s*(1[5-9]|[2-7]\d)\s*,|rgba\(\s*(1[5-9]|[2-7]\d)\s*,|#1[5-9a-f]|#[234][0-9a-f]/i.test(s);
+  const hasWarmGrad = (s) => {
+    if (!s || !s.includes('gradient')) return false;
+    const rgbRe = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g;
+    let m;
+    while ((m = rgbRe.exec(s)) !== null) {
+      if (isMud(+m[1], +m[2], +m[3])) return true;
+    }
+    const hexRe = /#([0-9a-f]{6})\b/gi;
+    while ((m = hexRe.exec(s)) !== null) {
+      const r = parseInt(m[1].slice(0, 2), 16), g = parseInt(m[1].slice(2, 4), 16), b = parseInt(m[1].slice(4, 6), 16);
+      if (isMud(r, g, b)) return true;
+    }
+    return false;
+  };
   const colorLum = (c) => {
     const m = (c || '').match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
     if (!m) return null;
@@ -1088,10 +1102,10 @@ html.nb-mode-videos .mc_vtvc_meta {
       const params = new URLSearchParams(location.search);
       const activeKey = isImages ? 'images' : (isVideos ? 'videos' : (params.get('webscp') === '1' ? 'web' : 'all'));
       const items = [
-        { k: 'all', l: 'All', h: 'https://www.bing.com/search?q=' + q + '&FORM=HDRSC1' },
-        { k: 'web', l: 'Web', h: 'https://www.bing.com/search?q=' + q + '&webscp=1&FORM=HDRWSC' },
-        { k: 'images', l: 'Images', h: 'https://www.bing.com/images/search?q=' + q + '&FORM=HDRSC3' },
-        { k: 'videos', l: 'Videos', h: 'https://www.bing.com/videos/search?q=' + q + '&FORM=HDRSC4' }
+        { k: 'all', l: 'All', h: location.origin + '/search?q=' + q + '&FORM=HDRSC1' },
+        { k: 'web', l: 'Web', h: location.origin + '/search?q=' + q + '&webscp=1&FORM=HDRWSC' },
+        { k: 'images', l: 'Images', h: location.origin + '/images/search?q=' + q + '&FORM=HDRSC3' },
+        { k: 'videos', l: 'Videos', h: location.origin + '/videos/search?q=' + q + '&FORM=HDRSC4' }
       ];
       if (row.dataset.sig !== activeKey + '|' + q) {
         row.dataset.sig = activeKey + '|' + q;
@@ -1117,8 +1131,8 @@ html.nb-mode-videos .mc_vtvc_meta {
   if (document.body && !document.getElementById('nanami-bing-bar')) {
     const bar = document.createElement('header');
     bar.id = 'nanami-bing-bar';
-    const hintText = window.innerWidth >= 720
-      ? 'Search with Ctrl+Space or the address button on the sidebar'
+    const hintText = window.innerWidth >= 600
+      ? 'Tap here or use the address button on the sidebar'
       : 'Search with a two-finger tap to open the menu';
     bar.innerHTML =
       '<div class="nb-m-top">' +
@@ -1163,7 +1177,7 @@ html.nb-mode-videos .mc_vtvc_meta {
     acctBtn.addEventListener('click', e => {
       e.stopPropagation();
       if ((acctBtn.dataset.sig || '').startsWith('in|')) acctMenu.classList.toggle('open');
-      else location.href = hbMeta.signInHref || ('https://www.bing.com/fd/auth/signin/v2?action=interactive&provider=windows_live_id&src=EXPLICIT&device=mobile&return_url=' + encodeURIComponent(location.href));
+      else location.href = hbMeta.signInHref || (location.origin + '/fd/auth/signin/v2?action=interactive&provider=windows_live_id&src=EXPLICIT&device=mobile&return_url=' + encodeURIComponent(location.href));
     });
     document.addEventListener('click', e => { if (!acctMenu.contains(e.target) && e.target !== acctBtn) acctMenu.classList.remove('open'); });
   }

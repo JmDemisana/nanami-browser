@@ -1,6 +1,7 @@
 package io.maru.nanamibrowser.ui
 
 import androidx.compose.ui.graphics.asImageBitmap
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.KeyguardManager
@@ -25,8 +26,10 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -98,12 +101,14 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -126,7 +131,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -156,6 +163,8 @@ import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
 
@@ -861,24 +870,33 @@ private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
             "/(switch to microsoft edge|use microsoft edge|try microsoft edge|get microsoft edge|browse with edge|browse in edge|recommended by microsoft|try edge|use edge|bing app|continue in bing|open in app|get the bing app|get the app)/i"
         }};
         const dismissUpsells = () => {
-            const candidates = document.querySelectorAll('ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer, iframe[name="callout"], div, section, aside, dialog, [role="dialog"], [role="alertdialog"], [role="banner"]');
+            const candidates = document.querySelectorAll('ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer, iframe[name="callout"], dialog, [role="dialog"], [role="alertdialog"], [role="banner"], [class*="upsell" i], [id*="upsell" i], [class*="promo" i], [id*="promo" i], [class*="callout" i]');
             for (const el of candidates) {
-                if (!el) continue;
+                if (!el || el.dataset.nanamiChecked === '1') continue;
                 const tag = el.tagName;
                 if (tag === 'IFRAME' && el.getAttribute('name') === 'callout') {
+                    el.dataset.nanamiChecked = '1';
                     el.style.setProperty('display', 'none', 'important');
                     continue;
                 }
                 if (tag === 'YTD-MEALBAR-PROMO-RENDERER' || tag === 'YT-MEALBAR-PROMO-RENDERER' || tag === 'YTM-MEALBAR-PROMO-RENDERER') {
-                    if (/chrome/i.test(el.innerText || '')) el.style.setProperty('display', 'none', 'important');
+                    if (/chrome/i.test(el.innerText || '')) {
+                        el.dataset.nanamiChecked = '1';
+                        el.style.setProperty('display', 'none', 'important');
+                    }
                     continue;
                 }
                 if (el.offsetParent === null) continue;
                 const style = window.getComputedStyle(el);
                 const pos = style.position;
-                if (pos !== 'fixed' && pos !== 'sticky' && el.getAttribute('role') !== 'dialog' && el.getAttribute('role') !== 'alertdialog' && el.getAttribute('role') !== 'banner') continue;
+                if (pos !== 'fixed' && pos !== 'sticky' && el.getAttribute('role') !== 'dialog' && el.getAttribute('role') !== 'alertdialog' && el.getAttribute('role') !== 'banner') {
+                    el.dataset.nanamiChecked = '1';
+                    continue;
+                }
                 const txt = (el.innerText || '').trim();
-                if (!txt || txt.length > 650) continue;
+                if (!txt) continue;
+                el.dataset.nanamiChecked = '1';
+                if (txt.length > 650) continue;
                 if (nagRe.test(txt)) {
                     const btns = el.querySelectorAll('a, button, [role="button"]');
                     for (const b of btns) {
@@ -896,7 +914,11 @@ private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
         };
         dismissUpsells();
         if (!window.__nanamiUpsellObs) {
-            window.__nanamiUpsellObs = new MutationObserver(() => dismissUpsells());
+            let upT = 0;
+            window.__nanamiUpsellObs = new MutationObserver(() => {
+                if (upT) return;
+                upT = setTimeout(() => { upT = 0; dismissUpsells(); }, 250);
+            });
             window.__nanamiUpsellObs.observe(document.documentElement || document.body, { childList: true, subtree: true });
         }
     })();"""
@@ -1381,11 +1403,13 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
   const collectInputs = (root, out = []) => {
     if (!root) return out;
     try {
-      const nodes = root.querySelectorAll('input, iframe, *');
+      const nodes = root.querySelectorAll('input, iframe');
       for (const n of nodes) {
         if (n.tagName === 'INPUT') out.push(n);
         else if (n.tagName === 'IFRAME') { try { if (n.contentDocument) collectInputs(n.contentDocument, out); } catch {} }
-        if (n.shadowRoot) collectInputs(n.shadowRoot, out);
+      }
+      if (root === document && document.activeElement && document.activeElement.shadowRoot) {
+        collectInputs(document.activeElement.shadowRoot, out);
       }
     } catch {}
     return out;
@@ -1403,7 +1427,9 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
   const setNativeValue = (el, val) => {
     if (!el || val == null) return;
     try { el.focus({ preventScroll: true }); } catch {}
-    const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const InputCtor = (win && win.HTMLInputElement) || HTMLInputElement;
+    const proto = Object.getOwnPropertyDescriptor(InputCtor.prototype, 'value');
     const prev = el.value;
     if (proto && proto.set) proto.set.call(el, val); else el.value = val;
     try { if (el._valueTracker) el._valueTracker.setValue(prev === val ? '' : prev); } catch {}
@@ -1533,7 +1559,10 @@ private const val ANDROID_AUTOFILL_INIT_JS = """
   document.addEventListener('input', (e) => trackTyped((e.composedPath && e.composedPath()[0]) || e.target), true);
   document.addEventListener('change', (e) => trackTyped((e.composedPath && e.composedPath()[0]) || e.target), true);
   document.addEventListener('submit', () => maybeCapture(), true);
-  window.addEventListener('scroll', hidePopup, true);
+  window.addEventListener('scroll', (e) => {
+    if (popupHost && e && e.target && (e.target === popupHost || (popupHost.contains && popupHost.contains(e.target)))) return;
+    hidePopup();
+  }, true);
 
   let waTimer = 0;
   const startWebauthnObserver = () => {
@@ -1881,6 +1910,12 @@ private const val ANDROID_YT_ADBLOCK_JS = """
         }
       } else if (existing) {
         existing.remove();
+        document.querySelectorAll('[data-nanami-ad-hidden="1"]').forEach((el) => {
+          try {
+            el.style.removeProperty('display');
+            delete el.dataset.nanamiAdHidden;
+          } catch {}
+        });
       }
     } catch {}
   };
@@ -2001,6 +2036,8 @@ private const val ANDROID_YT_ADBLOCK_JS = """
   };
 
   let adMutedVideo = false;
+  let adBoostedRate = false;
+  let adSavedRate = 1;
   const tick = () => {
     syncAdCss();
     if (!window.__nanamiYtAdblockEnabled) return;
@@ -2012,14 +2049,25 @@ private const val ANDROID_YT_ADBLOCK_JS = """
       if (inAd) {
         if (v) {
           if (!v.muted) { v.muted = true; adMutedVideo = true; }
-          if (isFinite(v.duration) && v.duration > 0) v.currentTime = v.duration;
-          else v.playbackRate = 16;
+          if (isFinite(v.duration) && v.duration > 0) {
+            v.currentTime = v.duration;
+          } else {
+            if (!adBoostedRate && v.playbackRate !== 16) adSavedRate = v.playbackRate || 1;
+            v.playbackRate = 16;
+            adBoostedRate = true;
+          }
         }
         const skip = document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button,.ytp-ad-skip-button-slot button,button[id^="skip-button"],.ytp-ad-overlay-close-button');
         if (skip) skip.click();
-      } else if (adMutedVideo && v) {
-        v.muted = false;
-        adMutedVideo = false;
+      } else if (v) {
+        if (adMutedVideo) {
+          v.muted = false;
+          adMutedVideo = false;
+        }
+        if (adBoostedRate) {
+          v.playbackRate = adSavedRate || 1;
+          adBoostedRate = false;
+        }
       }
     } catch {}
   };
@@ -2184,6 +2232,13 @@ private fun handleExternalAppUri(context: Context, view: WebView?, rawUrl: Strin
         val fallback = parsed.getStringExtra("browser_fallback_url")
         parsed.component = null
         parsed.selector = null
+        parsed.addCategory(Intent.CATEGORY_BROWSABLE)
+        parsed.flags = parsed.flags and (
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            ).inv()
         parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         val exactOk = runCatching {
@@ -2207,7 +2262,8 @@ private fun handleExternalAppUri(context: Context, view: WebView?, rawUrl: Strin
             if (genericOk) return true
         }
 
-        if (!fallback.isNullOrBlank()) {
+        if (!fallback.isNullOrBlank() &&
+            (fallback.startsWith("http://", ignoreCase = true) || fallback.startsWith("https://", ignoreCase = true))) {
             if (view != null) {
                 view.post { view.loadUrl(fallback) }
                 return true
@@ -2424,7 +2480,7 @@ fun NanamiBrowserScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val config = LocalConfiguration.current
-    val isTablet = config.screenWidthDp >= 600
+    val isTablet = config.smallestScreenWidthDp >= 600
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl.orEmpty()) }
@@ -2457,11 +2513,20 @@ fun NanamiBrowserScreen(
     var activeSearchEngineId by remember { mutableStateOf(prefs.getString("active_search_engine_id", "bing").orEmpty().ifBlank { "bing" }) }
     var settingsSearchEngineMode by remember { mutableStateOf(false) }
     val activeSearchEngine = remember(searchEngines, activeSearchEngineId) {
-        searchEngines.firstOrNull { it.id == activeSearchEngineId } ?: searchEngines.first()
+        (searchEngines.firstOrNull { it.id == activeSearchEngineId } ?: searchEngines.first()).also { eng ->
+            NanamiCore.setSearchEngine(eng.name, eng.urlTemplate)
+        }
     }
     LaunchedEffect(activeSearchEngine) {
         NanamiCore.setSearchEngine(activeSearchEngine.name, activeSearchEngine.urlTemplate)
     }
+    val youtubeAdblockRef = remember { AtomicBoolean(youtubeAdblockEnabled) }
+    val antiAdblockStealthRef = remember { AtomicBoolean(antiAdblockStealthEnabled) }
+    SideEffect {
+        youtubeAdblockRef.set(youtubeAdblockEnabled)
+        antiAdblockStealthRef.set(antiAdblockStealthEnabled)
+    }
+    val translateGen = remember { AtomicInteger(0) }
     var translateTargetLang by remember { mutableStateOf(prefs.getString("translate_target_lang", "en").orEmpty().ifBlank { "en" }) }
     var isPageTranslated by remember { mutableStateOf(false) }
     var autoTranslateSites by remember { mutableStateOf(prefs.getStringSet("auto_translate_sites", emptySet())?.toSet() ?: emptySet()) }
@@ -2484,6 +2549,14 @@ fun NanamiBrowserScreen(
     var editingPassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingSaveCred by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingNewWindowUrl by remember { mutableStateOf<String?>(null) }
+    var pendingSitePermRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+    var pendingGeoRequest by remember { mutableStateOf<Pair<String, GeolocationPermissions.Callback>?>(null) }
+    var pendingRuntimePermAction by remember { mutableStateOf<((Map<String, Boolean>) -> Unit)?>(null) }
+    val runtimePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        val act = pendingRuntimePermAction
+        pendingRuntimePermAction = null
+        act?.invoke(grants)
+    }
     var showWhatsNew by remember { mutableStateOf(prefs.getInt("whats_new_dismissed_code", 0) < BuildConfig.VERSION_CODE) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
@@ -2495,6 +2568,17 @@ fun NanamiBrowserScreen(
     var bingUiUpdating by remember { mutableStateOf(false) }
     var navJumpTitle by remember { mutableStateOf<String?>(null) }
     var navJumpEntries by remember { mutableStateOf<List<NavHistoryJumpEntry>>(emptyList()) }
+
+    LaunchedEffect(activeDrawer) {
+        if (activeDrawer != ActiveDrawer.Passwords) {
+            passwordsRevealed = false
+            passwordSyncMode = false
+            withContext(Dispatchers.IO) {
+                runCatching { NanamiCore.vaultShareStop() }
+                runCatching { NanamiCore.vaultReceiveStop() }
+            }
+        }
+    }
 
     LaunchedEffect(bingUiUpdating) {
         if (bingUiUpdating) {
@@ -2606,6 +2690,19 @@ fun NanamiBrowserScreen(
         cb.onReceiveValue(uris)
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingFileUploadCallback?.onReceiveValue(null)
+            pendingFileUploadCallback = null
+            runCatching { pendingSitePermRequest?.deny() }
+            pendingSitePermRequest = null
+            pendingGeoRequest?.let { (origin, cb) -> runCatching { cb.invoke(origin, false, false) } }
+            pendingGeoRequest = null
+            runCatching { NanamiCore.vaultShareStop() }
+            runCatching { NanamiCore.vaultReceiveStop() }
+        }
+    }
+
     fun fillPasswordIntoPage(item: SavedPasswordItem) {
         val wv = webViewRef ?: return
         wv.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
@@ -2652,13 +2749,22 @@ fun NanamiBrowserScreen(
         isStartPage = true
         isShowingErrorPage = false
         lastFailedUrl = ""
+        lastErrorHtml = ""
         currentUrl = ""
         activePageUrlRef.set("")
         blockedOnPage = 0
+        isPageTranslated = false
+        translateGen.incrementAndGet()
         onTitleChanged("Nanami Browser")
         setWebViewZoomAllowed(wv, false)
         wv?.setBackgroundColor(android.graphics.Color.BLACK)
         wv?.loadDataWithBaseURL("about:blank", buildStartPageHtml(isTablet), "text/html", "UTF-8", null)
+    }
+
+    LaunchedEffect(isTablet) {
+        if (isStartPage && webViewRef != null) {
+            loadStartPage(webViewRef)
+        }
     }
 
     fun effectiveUserAgentForUrl(url: String?): String {
@@ -2714,6 +2820,13 @@ fun NanamiBrowserScreen(
     fun checkUpdateChannel(rotator: Boolean) {
         val readyUrl = if (rotator) pendingRotatorUrl else pendingStableUrl
         if (readyUrl != null) {
+            if (rotator) {
+                pendingRotatorUrl = null
+                rotatorStatus = "Downloading rotator..."
+            } else {
+                pendingStableUrl = null
+                stableStatus = "Downloading stable..."
+            }
             val fileName = if (rotator) "NanamiBrowser-rotator.apk" else "NanamiBrowser-stable.apk"
             NanamiDownloadManager.startDownload(
                 context = context,
@@ -2751,10 +2864,12 @@ fun NanamiBrowserScreen(
                 val remoteCode = result.optInt("buildCode", 0)
                 val remoteLabel = result.optString("buildLabel", "Build $remoteCode")
                 val apkUrl = result.optString("androidUrl", "")
+                val onRotatorBuild = BuildConfig.BUILD_LABEL.startsWith("Rotator", ignoreCase = true)
                 val canInstall = if (rotator) {
                     remoteCode > BuildConfig.VERSION_CODE && apkUrl.isNotBlank()
                 } else {
-                    remoteCode != BuildConfig.VERSION_CODE && apkUrl.isNotBlank()
+                    remoteCode > 0 && apkUrl.isNotBlank() &&
+                        (remoteCode > BuildConfig.VERSION_CODE || (onRotatorBuild && remoteCode != BuildConfig.VERSION_CODE))
                 }
                 if (canInstall) {
                     if (rotator) {
@@ -2775,6 +2890,7 @@ fun NanamiBrowserScreen(
     fun setPageTranslateEnabled(enable: Boolean) {
         val wv = webViewRef ?: return
         if (isStartPage) return
+        translateGen.incrementAndGet()
         if (!enable) {
             isPageTranslated = false
             wv.evaluateJavascript(
@@ -2854,15 +2970,39 @@ fun NanamiBrowserScreen(
         }
     }
 
-    BackHandler(enabled = customFullscreenView != null || pendingNewWindowUrl != null || navJumpTitle != null || pendingConfirm != null || editingPassword != null || editingScript != null || showFindBar || spotlightVisible || activeDrawer != ActiveDrawer.None || (!isTablet && mobileRailOpen) || canGoBack) {
+    BackHandler(
+        enabled = customFullscreenView != null ||
+            pendingConfirm != null ||
+            navJumpTitle != null ||
+            pendingSitePermRequest != null ||
+            pendingGeoRequest != null ||
+            pendingNewWindowUrl != null ||
+            pendingSaveCred != null ||
+            editingPassword != null ||
+            editingScript != null ||
+            showFindBar ||
+            spotlightVisible ||
+            activeDrawer != ActiveDrawer.None ||
+            (!isTablet && mobileRailOpen) ||
+            canGoBack
+    ) {
         when {
             customFullscreenView != null -> exitFullscreenCustomView()
-            pendingNewWindowUrl != null -> pendingNewWindowUrl = null
+            pendingConfirm != null -> pendingConfirm = null
             navJumpTitle != null -> {
                 navJumpTitle = null
                 navJumpEntries = emptyList()
             }
-            pendingConfirm != null -> pendingConfirm = null
+            pendingSitePermRequest != null -> {
+                runCatching { pendingSitePermRequest?.deny() }
+                pendingSitePermRequest = null
+            }
+            pendingGeoRequest != null -> {
+                pendingGeoRequest?.let { (origin, cb) -> runCatching { cb.invoke(origin, false, false) } }
+                pendingGeoRequest = null
+            }
+            pendingNewWindowUrl != null -> pendingNewWindowUrl = null
+            pendingSaveCred != null -> pendingSaveCred = null
             editingPassword != null -> editingPassword = null
             editingScript != null -> editingScript = null
             showFindBar -> {
@@ -2874,6 +3014,7 @@ fun NanamiBrowserScreen(
             }
             spotlightVisible -> spotlightVisible = false
             activeDrawer == ActiveDrawer.Settings && settingsSearchEngineMode -> settingsSearchEngineMode = false
+            activeDrawer == ActiveDrawer.Passwords && passwordSyncMode -> passwordSyncMode = false
             activeDrawer != ActiveDrawer.None -> activeDrawer = ActiveDrawer.None
             !isTablet && mobileRailOpen -> mobileRailOpen = false
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
@@ -3034,11 +3175,14 @@ fun NanamiBrowserScreen(
                                         val text = payload.orEmpty()
                                         if (text.isBlank()) return
                                         val lang = translateTargetLang
+                                        val gen = translateGen.get()
                                         scope.launch {
                                             val tr = translateTextMobile(text, lang)
-                                            if (isPageTranslated && tr.isNotBlank()) {
+                                            if (isPageTranslated && gen == translateGen.get() && tr.isNotBlank()) {
                                                 mainHandler.post {
-                                                    evaluateJavascript("if (window.__nanamiApplyTr) window.__nanamiApplyTr($batchId, '${escapeJs(tr)}');", null)
+                                                    if (isPageTranslated && gen == translateGen.get()) {
+                                                        evaluateJavascript("if (window.__nanamiApplyTr) window.__nanamiApplyTr($batchId, '${escapeJs(tr)}');", null)
+                                                    }
                                                 }
                                             }
                                         }
@@ -3079,11 +3223,11 @@ fun NanamiBrowserScreen(
                                     if (pageUrl.isNotBlank() && reqUrl == pageUrl) return null
                                     if (isGoogleAuthUrl(pageUrl) || isGoogleAuthUrl(reqUrl) ||
                                         isMicrosoftAuthUrl(pageUrl) || isMicrosoftAuthUrl(reqUrl)) return null
-                                    if (!youtubeAdblockEnabled && isYouTubeUrlMobile(pageUrl)) return null
+                                    if (!youtubeAdblockRef.get() && isYouTubeUrlMobile(pageUrl)) return null
                                     val rt = androidInferResourceType(request, reqUrl)
                                     if (NanamiCore.adblockShouldBlock(reqUrl, pageUrl, rt)) {
-                                        blockedOnPage += 1
-                                        if (antiAdblockStealthEnabled && !isYouTubeUrlMobile(pageUrl) && (rt == 2 || rt == 5) && isStealthBaitScriptUrlAndroid(reqUrl)) {
+                                        mainHandler.post { blockedOnPage += 1 }
+                                        if (antiAdblockStealthRef.get() && !isYouTubeUrlMobile(pageUrl) && (rt == 2 || rt == 5) && isStealthBaitScriptUrlAndroid(reqUrl)) {
                                             return WebResourceResponse(
                                                 "application/javascript",
                                                 "utf-8",
@@ -3117,8 +3261,11 @@ fun NanamiBrowserScreen(
                                         }
                                         return false
                                     }
-                                    if (scheme == "about" || scheme == "data" || scheme == "blob") {
+                                    if (scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") {
                                         return false
+                                    }
+                                    if (!request.isForMainFrame && !request.hasGesture()) {
+                                        return true
                                     }
                                     handleExternalAppUri(ctx, view, rawUrl)
                                     return true
@@ -3128,6 +3275,7 @@ fun NanamiBrowserScreen(
                                     isLoading = true
                                     blockedOnPage = 0
                                     isPageTranslated = false
+                                    translateGen.incrementAndGet()
                                     if (showFindBar) {
                                         showFindBar = false
                                         findQuery = ""
@@ -3140,6 +3288,8 @@ fun NanamiBrowserScreen(
                                         activePageUrlRef.set(url)
                                         isStartPage = false
                                         isShowingErrorPage = false
+                                        lastErrorHtml = ""
+                                        lastFailedUrl = ""
                                     }
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
@@ -3158,7 +3308,6 @@ fun NanamiBrowserScreen(
                                         } else {
                                             bingUiUpdating = false
                                         }
-                                        view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
                                         view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
                                         view?.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
                                         if (isYouTubeUrlMobile(url)) {
@@ -3235,9 +3384,17 @@ fun NanamiBrowserScreen(
                                     error: SslError?
                                 ) {
                                     handler?.cancel()
-                                    val failed = error?.url ?: currentUrl
+                                    val errUrl = error?.url.orEmpty()
+                                    val livePage = activePageUrlRef.get().ifBlank { currentUrl }
+                                    val isMainFrameSsl = errUrl.isBlank() ||
+                                        livePage.isBlank() ||
+                                        errUrl.equals(livePage, ignoreCase = true) ||
+                                        NanamiCore.formatHost(errUrl).equals(NanamiCore.formatHost(livePage), ignoreCase = true)
+                                    if (!isMainFrameSsl) return
+                                    val failed = errUrl.ifBlank { livePage }
                                     if (failed.isNotBlank()) {
                                         isLoading = false
+                                        bingUiUpdating = false
                                         isShowingErrorPage = true
                                         lastFailedUrl = failed
                                         val html = buildNanamiErrorPageHtml(
@@ -3282,7 +3439,6 @@ fun NanamiBrowserScreen(
                                         return
                                     }
                                     if (!isShowingErrorPage) {
-                                        view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
                                         if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
                                             view?.setBackgroundColor(android.graphics.Color.WHITE)
                                             val pageHost = NanamiCore.formatHost(url)
@@ -3324,6 +3480,8 @@ fun NanamiBrowserScreen(
                                     }
                                     if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
                                         isShowingErrorPage = false
+                                        lastErrorHtml = ""
+                                        lastFailedUrl = ""
                                         currentUrl = url
                                         setWebViewZoomAllowed(view, true)
                                     }
@@ -3333,7 +3491,6 @@ fun NanamiBrowserScreen(
                                         onTitleChanged(title)
                                         historyList = recordPersistentHistoryVisit(context, title, url)
                                         NanamiCore.syncAnnounce(url, title)
-                                        view?.evaluateJavascript(ANDROID_BG_MEDIA_JS, null)
                                         view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
                                         view?.evaluateJavascript(ANDROID_AUTOFILL_INIT_JS, null)
                                         if (isYouTubeUrlMobile(url)) {
@@ -3446,7 +3603,7 @@ fun NanamiBrowserScreen(
                                                         handleExternalAppUri(ctx, view, target)
                                                     }
                                                 } else {
-                                                    blockedOnPage += 1
+                                                    mainHandler.post { blockedOnPage += 1 }
                                                 }
                                                 mainHandler.post {
                                                     runCatching {
@@ -3480,6 +3637,58 @@ fun NanamiBrowserScreen(
                                     exitFullscreenCustomView()
                                 }
 
+                                override fun onPermissionRequest(request: PermissionRequest?) {
+                                    if (request == null) return
+                                    val resources = request.resources.orEmpty().toList()
+                                    val origin = request.origin?.toString().orEmpty()
+                                    if (resources.size == 1 &&
+                                        resources[0] == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID &&
+                                        origin.startsWith("https://", ignoreCase = true)) {
+                                        mainHandler.post {
+                                            runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) }
+                                        }
+                                        return
+                                    }
+                                    val supported = resources.filter {
+                                        it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                                            it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                                            it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                    }
+                                    if (supported.isEmpty()) {
+                                        mainHandler.post { runCatching { request.deny() } }
+                                        return
+                                    }
+                                    mainHandler.post {
+                                        runCatching { pendingSitePermRequest?.deny() }
+                                        pendingSitePermRequest = request
+                                    }
+                                }
+
+                                override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                                    mainHandler.post {
+                                        if (pendingSitePermRequest == request) pendingSitePermRequest = null
+                                    }
+                                }
+
+                                override fun onGeolocationPermissionsShowPrompt(
+                                    origin: String?,
+                                    callback: GeolocationPermissions.Callback?
+                                ) {
+                                    if (origin.isNullOrBlank() || callback == null) return
+                                    mainHandler.post {
+                                        pendingGeoRequest?.let { (prevOrigin, prevCb) ->
+                                            runCatching { prevCb.invoke(prevOrigin, false, false) }
+                                        }
+                                        pendingGeoRequest = origin to callback
+                                    }
+                                }
+
+                                override fun onGeolocationPermissionsHidePrompt() {
+                                    mainHandler.post {
+                                        pendingGeoRequest = null
+                                    }
+                                }
+
                                 override fun onShowFileChooser(
                                     webView: WebView?,
                                     filePathCallback: ValueCallback<Array<Uri>>?,
@@ -3493,13 +3702,21 @@ fun NanamiBrowserScreen(
                                         .flatMap { it.split(",") }
                                         .map { it.trim() }
                                         .filter { it.isNotBlank() }
+                                    var hasUnmappedAccept = false
                                     val mimeTypes = rawAccepts.mapNotNull { token ->
                                         when {
                                             token == "*/*" -> "*/*"
                                             token.contains("/") -> token
-                                            token.startsWith(".") -> MimeTypeMap.getSingleton()
-                                                .getMimeTypeFromExtension(token.removePrefix(".").lowercase())
-                                            else -> null
+                                            token.startsWith(".") -> {
+                                                val mapped = MimeTypeMap.getSingleton()
+                                                    .getMimeTypeFromExtension(token.removePrefix(".").lowercase())
+                                                if (mapped == null) hasUnmappedAccept = true
+                                                mapped
+                                            }
+                                            else -> {
+                                                hasUnmappedAccept = true
+                                                null
+                                            }
                                         }
                                     }.distinct()
 
@@ -3508,7 +3725,7 @@ fun NanamiBrowserScreen(
                                         addCategory(Intent.CATEGORY_OPENABLE)
                                         if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                                         when {
-                                            mimeTypes.isEmpty() || mimeTypes.contains("*/*") -> type = "*/*"
+                                            hasUnmappedAccept || mimeTypes.isEmpty() || mimeTypes.contains("*/*") -> type = "*/*"
                                             mimeTypes.size == 1 -> type = mimeTypes[0]
                                             else -> {
                                                 type = "*/*"
@@ -3561,6 +3778,13 @@ fun NanamiBrowserScreen(
                             (container.getChildAt(0) as? WebView)?.importantForAutofill =
                                 if (useOsAutofill) View.IMPORTANT_FOR_AUTOFILL_YES else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                         }
+                    },
+                    onRelease = { container ->
+                        (container.getChildAt(0) as? WebView)?.apply {
+                            stopLoading()
+                            loadUrl("about:blank")
+                            destroy()
+                        }
                     }
                 )
                 val smoothProgress by animateFloatAsState(
@@ -3576,8 +3800,8 @@ fun NanamiBrowserScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .widthIn(max = 420.dp)
+                            .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(Color(0xFF14161D))
                             .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
@@ -3596,8 +3820,9 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 Back button now cleanly dismisses Find bar, history jump & new-window prompts\n" +
-                                "\u2022 Find in page auto-clears when navigating to a new page",
+                            "\u2022 WebRTC camera, microphone, DRM & location permission prompts now supported\n" +
+                                "\u2022 Safer downloads with truncated-file checks, cross-origin cookie isolation & 1x storage\n" +
+                                "\u2022 Fixed landscape phone layout, tablet sidebar scrolling & custom font in text fields",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp
@@ -3625,8 +3850,8 @@ fun NanamiBrowserScreen(
                     }
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .widthIn(max = 380.dp)
+                            .fillMaxWidth()
                             .height(46.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color(0xFF14161D))
@@ -3653,7 +3878,7 @@ fun NanamiBrowserScreen(
                                     }
                                 },
                                 singleLine = true,
-                                textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                                textStyle = LocalTextStyle.current.copy(color = TextPrimary, fontSize = 13.sp),
                                 cursorBrush = SolidColor(OneUiBlue),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = {
@@ -3713,6 +3938,36 @@ fun NanamiBrowserScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Rounded.Close, "Close find", tint = TextMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                // Smooth "Working on it..." overlay scoped inside the WebView area so the tablet rail stays interactive
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = bingUiUpdating && !isStartPage && !isShowingErrorPage,
+                    enter = fadeIn(tween(80)),
+                    exit = fadeOut(tween(180))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF0D0E12)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = OneUiBlue,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = "Working on it...",
+                                color = TextMuted,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -4246,17 +4501,27 @@ fun NanamiBrowserScreen(
                             syncStatus = "No saved passwords on this device to share."
                             syncError = true
                         } else {
-                            val tsv = serializePasswordsToTsv(savedPasswords)
-                            val sess = NanamiCore.vaultShareStart(tsv, savedPasswords.size)
-                            if (sess != null) {
-                                shareCode = sess.code
-                                shareAddr = "${NanamiCore.syncLocalIp()}:${sess.port}"
-                                shareCount = savedPasswords.size
-                                syncStatus = "Sharing ready! Enter the address & code on your PC."
-                                syncError = false
-                            } else {
-                                syncStatus = "Could not start local Wi-Fi share."
-                                syncError = true
+                            val listSnapshot = savedPasswords
+                            syncStatus = "Starting local Wi-Fi share..."
+                            syncError = false
+                            scope.launch {
+                                val pair = withContext(Dispatchers.IO) {
+                                    val tsv = serializePasswordsToTsv(listSnapshot)
+                                    val sess = NanamiCore.vaultShareStart(tsv, listSnapshot.size)
+                                    val ip = if (sess != null) NanamiCore.syncLocalIp() else ""
+                                    sess to ip
+                                }
+                                val sess = pair.first
+                                if (sess != null) {
+                                    shareCode = sess.code
+                                    shareAddr = "${pair.second}:${sess.port}"
+                                    shareCount = listSnapshot.size
+                                    syncStatus = "Sharing ready! Enter the address & code on your PC."
+                                    syncError = false
+                                } else {
+                                    syncStatus = "Could not start local Wi-Fi share."
+                                    syncError = true
+                                }
                             }
                         }
                     }
@@ -4328,15 +4593,19 @@ fun NanamiBrowserScreen(
                                 } else {
                                     Text("Works on any Wi-Fi (even Public Wi-Fi). PC sends encrypted missing logins straight to your phone.", color = TextMuted, fontSize = 11.sp)
                                     DrawerTabChip("Receive from PC", true, Modifier.fillMaxWidth()) {
-                                        val rx = NanamiCore.vaultReceiveStart()
-                                        if (rx != null) {
-                                            recvCode = rx.code
-                                            recvAddr = "${rx.ip}:${rx.port}"
-                                            syncStatus = "Listening! Type the address & code on your PC."
-                                            syncError = false
-                                        } else {
-                                            syncStatus = "Could not open local receiver."
-                                            syncError = true
+                                        syncStatus = "Opening local receiver..."
+                                        syncError = false
+                                        scope.launch {
+                                            val rx = withContext(Dispatchers.IO) { NanamiCore.vaultReceiveStart() }
+                                            if (rx != null) {
+                                                recvCode = rx.code
+                                                recvAddr = "${rx.ip}:${rx.port}"
+                                                syncStatus = "Listening! Type the address & code on your PC."
+                                                syncError = false
+                                            } else {
+                                                syncStatus = "Could not open local receiver."
+                                                syncError = true
+                                            }
                                         }
                                     }
                                 }
@@ -4438,7 +4707,7 @@ fun NanamiBrowserScreen(
                                                 singleLine = true,
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                                                 cursorBrush = SolidColor(OneUiBlue),
-                                                textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
+                                                textStyle = LocalTextStyle.current.copy(color = TextPrimary, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                         }
@@ -4554,7 +4823,7 @@ fun NanamiBrowserScreen(
                                     onValueChange = { passwordSearch = it },
                                     singleLine = true,
                                     cursorBrush = SolidColor(OneUiBlue),
-                                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                                    textStyle = LocalTextStyle.current.copy(color = TextPrimary, fontSize = 13.sp),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -5013,12 +5282,21 @@ fun NanamiBrowserScreen(
         // History & Devices drawer
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.History, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             var tab by remember { mutableIntStateOf(0) }
+            var peers by remember { mutableStateOf<List<LanPeer>>(emptyList()) }
             LaunchedEffect(activeDrawer) {
                 if (activeDrawer == ActiveDrawer.History) {
                     historyList = loadHistoryFromPrefs(context)
+                    peers = NanamiCore.syncGetPeers()
                 }
             }
-            val peers: List<LanPeer> = remember(activeDrawer, tab) { NanamiCore.syncGetPeers() }
+            LaunchedEffect(activeDrawer, tab) {
+                if (activeDrawer == ActiveDrawer.History && tab == 1) {
+                    while (activeDrawer == ActiveDrawer.History && tab == 1) {
+                        peers = withContext(Dispatchers.IO) { NanamiCore.syncGetPeers() }
+                        delay(1500)
+                    }
+                }
+            }
             SlideoutShell(railOffset, sidebarOnRight, "History & Devices", onDismiss = { activeDrawer = ActiveDrawer.None }) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -5435,8 +5713,8 @@ fun NanamiBrowserScreen(
                 val label = if (cred.username.isNotBlank()) "${cred.username} on $dom" else dom
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .widthIn(max = 420.dp)
+                        .fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp))
                         .background(PanelBg)
                         .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
@@ -5483,8 +5761,8 @@ fun NanamiBrowserScreen(
                 }
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .widthIn(max = 420.dp)
+                        .fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp))
                         .background(PanelBg)
                         .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
@@ -5510,6 +5788,142 @@ fun NanamiBrowserScreen(
                             val openTarget = targetUrl
                             pendingNewWindowUrl = null
                             onOpenNewWindow(openTarget)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Site Permission Prompt Card (WebRTC Camera / Microphone / Protected Media)
+        AnimatedVisibility(
+            visible = pendingSitePermRequest != null,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.96f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.96f),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 18.dp)
+        ) {
+            pendingSitePermRequest?.let { req ->
+                val host = NanamiCore.formatHost(req.origin?.toString().orEmpty()).ifBlank { "This site" }
+                val resList = req.resources.orEmpty().toList()
+                val wantsCam = PermissionRequest.RESOURCE_VIDEO_CAPTURE in resList
+                val wantsMic = PermissionRequest.RESOURCE_AUDIO_CAPTURE in resList
+                val wantsDrm = PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID in resList
+                val detail = when {
+                    wantsCam && wantsMic -> "$host wants to use your camera and microphone."
+                    wantsCam -> "$host wants to use your camera."
+                    wantsMic -> "$host wants to use your microphone."
+                    wantsDrm -> "$host wants to play protected media."
+                    else -> "$host wants to access a device permission."
+                }
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(PanelBg)
+                        .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Site permission", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(detail, color = TextMuted, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DrawerTabChip("Block", false, Modifier.weight(1f)) {
+                            val r = pendingSitePermRequest
+                            pendingSitePermRequest = null
+                            runCatching { r?.deny() }
+                        }
+                        DrawerTabChip("Allow", true, Modifier.weight(1f)) {
+                            val r = pendingSitePermRequest
+                            pendingSitePermRequest = null
+                            if (r != null) {
+                                val requested = r.resources.orEmpty().toList()
+                                val neededRuntime = mutableListOf<String>()
+                                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in requested &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                    neededRuntime.add(Manifest.permission.CAMERA)
+                                }
+                                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in requested &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                    neededRuntime.add(Manifest.permission.RECORD_AUDIO)
+                                }
+                                val finishGrant: () -> Unit = {
+                                    val allowed = requested.filter { item ->
+                                        when (item) {
+                                            PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                                                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                            PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                                                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                            PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> true
+                                            else -> false
+                                        }
+                                    }
+                                    runCatching {
+                                        if (allowed.isNotEmpty()) r.grant(allowed.toTypedArray()) else r.deny()
+                                    }
+                                }
+                                if (neededRuntime.isEmpty()) {
+                                    finishGrant()
+                                } else {
+                                    pendingRuntimePermAction = { finishGrant() }
+                                    runtimePermLauncher.launch(neededRuntime.toTypedArray())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Geolocation Permission Prompt Card
+        AnimatedVisibility(
+            visible = pendingGeoRequest != null,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.96f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.96f),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 18.dp)
+        ) {
+            pendingGeoRequest?.let { (origin, _) ->
+                val host = NanamiCore.formatHost(origin).ifBlank { origin }
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(PanelBg)
+                        .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Site permission", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("$host wants to know your location.", color = TextMuted, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DrawerTabChip("Block", false, Modifier.weight(1f)) {
+                            val pair = pendingGeoRequest
+                            pendingGeoRequest = null
+                            pair?.let { (org, cb) -> runCatching { cb.invoke(org, false, false) } }
+                        }
+                        DrawerTabChip("Allow", true, Modifier.weight(1f)) {
+                            val pair = pendingGeoRequest
+                            pendingGeoRequest = null
+                            if (pair != null) {
+                                val (org, cb) = pair
+                                val hasLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                if (hasLoc) {
+                                    runCatching { cb.invoke(org, true, false) }
+                                } else {
+                                    pendingRuntimePermAction = { grants ->
+                                        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                                            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+                                        runCatching { cb.invoke(org, granted, false) }
+                                    }
+                                    runtimePermLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -5581,37 +5995,6 @@ fun NanamiBrowserScreen(
             )
         }
 
-        // Smooth "Working on it..." overlay while BetterBing UI finishes applying on mobile
-        AnimatedVisibility(
-            visible = bingUiUpdating && !isStartPage && !isShowingErrorPage,
-            enter = fadeIn(tween(80)),
-            exit = fadeOut(tween(180))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF0D0E12)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = OneUiBlue,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Text(
-                        text = "Working on it...",
-                        color = TextMuted,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-
         // Samsung One UI Multi-Page Back / Forward History Jump Panel (triggered by long-pressing Back/Forward)
         AnimatedVisibility(
             visible = navJumpTitle != null,
@@ -5634,8 +6017,8 @@ fun NanamiBrowserScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .widthIn(max = 400.dp)
+                        .fillMaxWidth()
                         .heightIn(max = 460.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(PanelBg)
@@ -5743,8 +6126,8 @@ fun NanamiBrowserScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .widthIn(max = 380.dp)
+                            .fillMaxWidth()
                             .clip(RoundedCornerShape(22.dp))
                             .background(PanelBg)
                             .border(1.dp, CardBorder, RoundedCornerShape(22.dp))
@@ -5844,8 +6227,8 @@ private fun MobileGridMenuOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 420.dp)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
                 .background(PanelBg)
                 .border(1.dp, CardBorder, RoundedCornerShape(24.dp))
@@ -6026,8 +6409,8 @@ private fun PasswordEditorOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 480.dp)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(PanelBg)
                 .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
@@ -6072,7 +6455,14 @@ private fun PasswordEditorOverlay(
             EditorField("Site name", site, onValueChange = { site = it }, singleLine = true)
             EditorField("Website URL", url, onValueChange = { url = it }, singleLine = true)
             EditorField("Username or email", username, onValueChange = { username = it }, singleLine = true)
-            EditorField("Password", password, onValueChange = { password = it }, singleLine = true)
+            EditorField(
+                label = "Password",
+                value = password,
+                onValueChange = { password = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = PasswordVisualTransformation()
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onDismiss)
@@ -6305,8 +6695,8 @@ private fun ScriptEditorOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 520.dp)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(PanelBg)
                 .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
@@ -6374,7 +6764,9 @@ private fun EditorField(
     value: String,
     onValueChange: (String) -> Unit,
     singleLine: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, color = TextMuted, fontSize = 11.sp)
@@ -6390,11 +6782,13 @@ private fun EditorField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = singleLine,
+                keyboardOptions = keyboardOptions,
+                visualTransformation = visualTransformation,
                 cursorBrush = SolidColor(OneUiBlue),
-                textStyle = TextStyle(
+                textStyle = LocalTextStyle.current.copy(
                     color = TextPrimary,
                     fontSize = 13.sp,
-                    fontFamily = if (singleLine) FontFamily.Default else FontFamily.Monospace
+                    fontFamily = if (singleLine) LocalTextStyle.current.fontFamily else FontFamily.Monospace
                 ),
                 modifier = Modifier.fillMaxSize()
             )
@@ -6409,7 +6803,7 @@ private fun DrawerTabChip(label: String, active: Boolean, modifier: Modifier, on
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) AccentPill else CardBg)
             .clickable(onClick = onClick)
-            .padding(vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(label, color = if (active) AccentFg else TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -6486,55 +6880,69 @@ private fun NanamiNavigationRail(
     onReloadOrStop: () -> Unit,
     onToggleDrawer: (ActiveDrawer) -> Unit
 ) {
-    Column(
-        modifier = Modifier.width(46.dp).fillMaxHeight().background(RailBg).padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    BoxWithConstraints(
+        modifier = Modifier.width(46.dp).fillMaxHeight().background(RailBg)
     ) {
-        Box(
-            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onBrandClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_nanami_browser_logo),
-                contentDescription = "Nanami Browser",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(28.dp)
-            )
+        val compact = maxHeight < 520.dp
+        val colMod = if (compact) {
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)
+        } else {
+            Modifier.fillMaxSize().padding(vertical = 8.dp)
         }
+        Column(
+            modifier = colMod,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onBrandClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_nanami_browser_logo),
+                    contentDescription = "Nanami Browser",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
 
-        Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(10.dp))
 
-        RailIconButton(Icons.Rounded.Public, "Address", accent = true, enabled = true, onClick = onOpenSpotlight)
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", accent = false, enabled = canGoBack, onLongClick = onBackLongPress, onClick = onBack)
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", accent = false, enabled = canGoForward, onLongClick = onForwardLongPress, onClick = onForward)
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(
-            if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-            if (isLoading) "Stop" else "Reload",
-            accent = isLoading,
-            enabled = true,
-            onClick = onReloadOrStop
-        )
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.Rounded.Search, "Find in page", accent = isFindOpen, enabled = true, onClick = onOpenFind)
+            RailIconButton(Icons.Rounded.Public, "Address", accent = true, enabled = true, onClick = onOpenSpotlight)
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", accent = false, enabled = canGoBack, onLongClick = onBackLongPress, onClick = onBack)
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", accent = false, enabled = canGoForward, onLongClick = onForwardLongPress, onClick = onForward)
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(
+                if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                if (isLoading) "Stop" else "Reload",
+                accent = isLoading,
+                enabled = true,
+                onClick = onReloadOrStop
+            )
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.Rounded.Search, "Find in page", accent = isFindOpen, enabled = true, onClick = onOpenFind)
 
-        Spacer(Modifier.weight(1f))
+            if (compact) {
+                Spacer(Modifier.height(12.dp))
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
 
-        RailIconButton(Icons.Rounded.Download, "Downloads", accent = hasActiveDownloads, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Downloads) })
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.Rounded.Translate, "Translate", accent = isTranslated, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Translate) })
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.Rounded.Code, "Scripts & Styles", accent = hasRunningScripts, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Scripts) })
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.Rounded.Key, "Password Manager", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Passwords) })
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.Rounded.Shield, "Ad Blocking", accent = true, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Shield) })
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.Rounded.History, "History & Devices", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.History) })
-        Spacer(Modifier.height(4.dp))
-        RailIconButton(Icons.Rounded.Settings, "Settings", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Settings) })
+            RailIconButton(Icons.Rounded.Download, "Downloads", accent = hasActiveDownloads, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Downloads) })
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.Rounded.Translate, "Translate", accent = isTranslated, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Translate) })
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.Rounded.Code, "Scripts & Styles", accent = hasRunningScripts, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Scripts) })
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.Rounded.Key, "Password Manager", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Passwords) })
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.Rounded.Shield, "Ad Blocking", accent = true, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Shield) })
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.Rounded.History, "History & Devices", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.History) })
+            Spacer(Modifier.height(4.dp))
+            RailIconButton(Icons.Rounded.Settings, "Settings", accent = false, enabled = true, onClick = { onToggleDrawer(ActiveDrawer.Settings) })
+        }
     }
 }
 
@@ -6772,7 +7180,9 @@ private fun AndroidDownloadCard(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (item.status) {
                 AndroidDownloadStatus.Connecting, AndroidDownloadStatus.Downloading -> {
-                    DrawerTabChip("Pause", true, Modifier.weight(1f), onClick = onPause)
+                    if (!item.isYouTube) {
+                        DrawerTabChip("Pause", true, Modifier.weight(1f), onClick = onPause)
+                    }
                     DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onCancel)
                 }
                 AndroidDownloadStatus.Paused -> {
@@ -6971,11 +7381,12 @@ private fun SpotlightOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 560.dp)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(CardBg)
                 .border(1.dp, OneUiBlue.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                .verticalScroll(rememberScrollState())
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
         ) {
             Row(
@@ -6993,7 +7404,7 @@ private fun SpotlightOverlay(
                         onValueChange = { field = it },
                         singleLine = true,
                         cursorBrush = SolidColor(OneUiBlue),
-                        textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp),
+                        textStyle = LocalTextStyle.current.copy(color = TextPrimary, fontSize = 15.sp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { onSubmit(effectiveSubmitText, false) }),
                         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)

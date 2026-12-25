@@ -560,7 +560,9 @@ void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const
     m_isHiding = false;
     Reposition(railWidthPx);
 
+    ResetOneUiTogglesForWindow(m_hwnd);
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     LayoutChildEdits();
     UpdateSyncTimer();
     SetForegroundWindow(m_hwnd);
@@ -902,8 +904,8 @@ void PasswordPanel::Paint(HDC screenDc) {
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
-    RECT rightBorder{ w - 1, 0, w, h };
-    FillRect(hdc, &rightBorder, m_divBrush);
+    RECT edgeBorder = m_rightSide ? RECT{ 0, 0, 1, h } : RECT{ w - 1, 0, w, h };
+    FillRect(hdc, &edgeBorder, m_divBrush);
 
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -1079,7 +1081,16 @@ LRESULT CALLBACK PasswordPanel::ChildEditProc(
 ) {
     auto* self = reinterpret_cast<PasswordPanel*>(dwRefData);
     if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && self) {
-        self->Hide();
+        if (self->m_syncMode) {
+            self->m_syncMode = false;
+            self->UpdateSyncTimer();
+            self->ComputeLayout();
+            self->LayoutChildEdits();
+            SetFocus(self->m_hwnd);
+            InvalidateRect(self->m_hwnd, nullptr, FALSE);
+        } else {
+            self->Hide();
+        }
         return 0;
     }
     if (msg == WM_KEYDOWN && wParam == VK_RETURN && uIdSubclass == 2 && self) {
@@ -1090,6 +1101,12 @@ LRESULT CALLBACK PasswordPanel::ChildEditProc(
             self->StartPullFromSelectedPeer();
         }
         return 0;
+    }
+    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, PasswordPanel::ChildEditProc, uIdSubclass);
     }
     if (msg == WM_MOUSEWHEEL && self) {
         SendMessageW(self->m_hwnd, WM_MOUSEWHEEL, wParam, lParam);
@@ -1109,6 +1126,7 @@ LRESULT CALLBACK PasswordPanel::ChildEditProc(
                 ph = L"e.g. 192.168.1.5:48210";
             }
             if (ph) {
+                HideCaret(hwnd);
                 HDC hdc = GetDC(hwnd);
                 if (hdc) {
                     RECT rc{};
@@ -1121,6 +1139,7 @@ LRESULT CALLBACK PasswordPanel::ChildEditProc(
                     SelectObject(hdc, oldF);
                     ReleaseDC(hwnd, hdc);
                 }
+                ShowCaret(hwnd);
             }
         }
         return res;
@@ -1290,6 +1309,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 if (len > 0) GetWindowTextW(m_searchEdit, buf.data(), len + 1);
                 m_searchQuery = std::move(buf);
                 ApplyFilter();
+                ComputeLayout();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -1337,8 +1357,11 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         case WM_MOUSEWHEEL: {
             if (!m_syncMode) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-                m_scrollOffset -= (delta / WHEEL_DELTA) * Scale(44);
+                int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
+                if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
+                m_scrollOffset -= step;
                 if (m_scrollOffset < 0) m_scrollOffset = 0;
+                ComputeLayout();
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;

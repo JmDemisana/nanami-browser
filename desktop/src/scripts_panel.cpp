@@ -308,8 +308,18 @@ void ScriptsPanel::ComputeLayout() {
 
     int viewH = m_listViewport.bottom - m_listViewport.top;
     m_maxScroll = (std::max)(0, totalContentH - viewH);
+    int prevScroll = m_scrollOffset;
     if (m_scrollOffset > m_maxScroll) m_scrollOffset = m_maxScroll;
     if (m_scrollOffset < 0) m_scrollOffset = 0;
+    if (m_scrollOffset != prevScroll) {
+        int dy = prevScroll - m_scrollOffset;
+        for (auto& r : m_rows) {
+            OffsetRect(&r.cardRect, 0, dy);
+            OffsetRect(&r.toggleRect, 0, dy);
+            OffsetRect(&r.editRect, 0, dy);
+            OffsetRect(&r.deleteRect, 0, dy);
+        }
+    }
 
     int gap = Scale(8);
     int btnW = (w - pad * 2 - gap) / 2;
@@ -382,7 +392,9 @@ void ScriptsPanel::Show(int railWidthPx, const std::wstring& currentUrl, std::ve
     RebuildDisplayRows();
     Reposition(railWidthPx);
 
+    ResetOneUiTogglesForWindow(m_hwnd);
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     LayoutEditorControl();
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
@@ -463,8 +475,8 @@ void ScriptsPanel::Paint(HDC screenDc) {
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
-    RECT rightBorder{ w - 1, 0, w, h };
-    FillRect(hdc, &rightBorder, m_divBrush);
+    RECT edgeBorder = m_rightSide ? RECT{ 0, 0, 1, h } : RECT{ w - 1, 0, w, h };
+    FillRect(hdc, &edgeBorder, m_divBrush);
 
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -620,15 +632,17 @@ LRESULT CALLBACK ScriptsPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 LRESULT ScriptsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_ACTIVATE:
-            if (LOWORD(wParam) == WA_INACTIVE) {
+            if (LOWORD(wParam) == WA_INACTIVE && !m_suppressDeactivate) {
                 HWND next = reinterpret_cast<HWND>(lParam);
                 if (next != m_codeEdit && next != m_hwnd) Hide();
             }
             return 0;
 
         case WM_KILLFOCUS: {
-            HWND next = reinterpret_cast<HWND>(wParam);
-            if (next != m_codeEdit && next != m_hwnd) Hide();
+            if (!m_suppressDeactivate) {
+                HWND next = reinterpret_cast<HWND>(wParam);
+                if (next != m_codeEdit && next != m_hwnd) Hide();
+            }
             return 0;
         }
 
@@ -650,8 +664,11 @@ LRESULT ScriptsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_MOUSEWHEEL: {
             if (!m_editMode) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-                m_scrollOffset -= (delta / WHEEL_DELTA) * Scale(44);
+                int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
+                if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
+                m_scrollOffset -= step;
                 m_scrollOffset = (std::clamp)(m_scrollOffset, 0, m_maxScroll);
+                ComputeLayout();
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -752,7 +769,15 @@ LRESULT ScriptsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 return 0;
             }
             if (inRect(m_importRect)) {
-                if (m_onImport) m_onImport();
+                if (m_onImport) {
+                    m_suppressDeactivate = true;
+                    m_onImport();
+                    m_suppressDeactivate = false;
+                    if (IsVisible()) {
+                        SetForegroundWindow(m_hwnd);
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                    }
+                }
                 return 0;
             }
             if (inRect(m_folderRect)) {

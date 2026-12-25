@@ -49,6 +49,7 @@ private:
     bool m_rightSide = false;
     bool m_isHiding = false;
     bool m_trackingMouse = false;
+    bool m_queryPending = false;
     ULONGLONG m_lastHideTick = 0;
 
     std::wstring m_query;

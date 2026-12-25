@@ -126,6 +126,18 @@ void PromptCard::Reposition(int railWidthPx) {
 
     int cardW = (std::min)(Scale(360), (std::max)(Scale(250), cw - railWidthPx - Scale(32)));
     int cardH = Scale(136);
+    if (m_hwnd && m_bodyFont && !m_body.empty()) {
+        HDC hdc = GetDC(m_hwnd);
+        if (hdc) {
+            HGDIOBJ oldF = SelectObject(hdc, m_bodyFont);
+            RECT calc{ 0, 0, cardW - Scale(28), 0 };
+            DrawTextW(hdc, m_body.c_str(), -1, &calc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+            SelectObject(hdc, oldF);
+            ReleaseDC(m_hwnd, hdc);
+            int neededH = Scale(36) + (calc.bottom - calc.top) + Scale(58);
+            cardH = (std::clamp)(neededH, Scale(136), Scale(220));
+        }
+    }
 
     int cardX = m_rightSide ? (cw - railWidthPx - Scale(14) - cardW) : (railWidthPx + Scale(14));
     POINT pos{ cardX, (std::max)(Scale(14), ch - cardH - Scale(14)) };
@@ -187,6 +199,7 @@ void PromptCard::Show(
 ) {
     // Cancel any existing pending prompt cleanly so deferrals never leak
     if (m_onDecision) {
+        m_wasDismissed = true;
         auto prev = std::move(m_onDecision);
         m_onDecision = nullptr;
         prev(false);
@@ -198,6 +211,8 @@ void PromptCard::Show(
     m_secondaryLabel = secondaryBtn;
     m_onDecision = std::move(onDecision);
     m_destructive = destructive;
+    m_wasDismissed = false;
+    m_isResolving = false;
     m_hoveredBtn = 0;
 
     Reposition(railWidthPx);
@@ -210,22 +225,27 @@ void PromptCard::Show(
 
 void PromptCard::DismissCancel() {
     if (IsVisible()) {
-        Resolve(false);
+        Resolve(false, true);
     } else if (m_onDecision) {
+        m_wasDismissed = true;
         auto cb = std::move(m_onDecision);
         m_onDecision = nullptr;
         cb(false);
     }
 }
 
-void PromptCard::Resolve(bool accepted) {
+void PromptCard::Resolve(bool accepted, bool dismissed) {
+    if (m_isResolving) return;
+    m_isResolving = true;
+    m_wasDismissed = dismissed;
     if (m_hwnd && IsWindowVisible(m_hwnd)) {
         AnimateWindow(m_hwnd, 85, AW_HIDE | AW_SLIDE | AW_VER_POSITIVE);
         if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     }
-    if (m_onDecision) {
-        auto cb = std::move(m_onDecision);
-        m_onDecision = nullptr;
+    auto cb = std::move(m_onDecision);
+    m_onDecision = nullptr;
+    m_isResolving = false;
+    if (cb) {
         cb(accepted);
     }
 }
@@ -270,7 +290,9 @@ void PromptCard::Paint(HDC screenDc) {
         RoundRect(hdc, m_secondaryRect.left, m_secondaryRect.top, m_secondaryRect.right, m_secondaryRect.bottom, Scale(7), Scale(7));
         SetTextColor(hdc, kTextPrimary);
         RECT secCopy = m_secondaryRect;
-        DrawTextW(hdc, m_secondaryLabel.c_str(), -1, &secCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        secCopy.left += Scale(6);
+        secCopy.right -= Scale(6);
+        DrawTextW(hdc, m_secondaryLabel.c_str(), -1, &secCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
 
     HBRUSH priBrush = m_destructive
@@ -307,7 +329,7 @@ LRESULT PromptCard::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     switch (msg) {
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                Resolve(false);
+                Resolve(false, true);
                 return 0;
             }
             if (wParam == VK_RETURN) {

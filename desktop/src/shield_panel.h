@@ -73,6 +73,8 @@ private:
     ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;
     HitZone m_hovered = HitZone::None;
+    int m_scrollY = 0;
+    int m_maxScrollY = 0;
 
     std::wstring m_host;
     bool m_paused = false;

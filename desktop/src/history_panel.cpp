@@ -195,6 +195,7 @@ void HistoryPanel::Show(int railWidthPx, const std::vector<HistoryEntry>& histor
     Reposition(railWidthPx);
 
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -235,8 +236,8 @@ void HistoryPanel::Paint(HDC screenDc) {
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
-    RECT rightBorder{ w - 1, 0, w, h };
-    FillRect(hdc, &rightBorder, m_divBrush);
+    RECT edgeBorder = m_rightSide ? RECT{ 0, 0, 1, h } : RECT{ w - 1, 0, w, h };
+    FillRect(hdc, &edgeBorder, m_divBrush);
 
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -269,9 +270,9 @@ void HistoryPanel::Paint(HDC screenDc) {
     drawTab(m_tab1Rect, devLabel.c_str(), m_activeTab == 1, m_hoveredSpecial == 3);
 
     int listTop = Scale(96);
-    int listBottom = h - Scale(58);
+    int listBottom = h - Scale(56);
     int saved = SaveDC(hdc);
-    IntersectClipRect(hdc, 0, listTop, w - 1, listBottom);
+    IntersectClipRect(hdc, m_rightSide ? 1 : 0, listTop, m_rightSide ? w : (w - 1), listBottom);
 
     size_t count = (m_activeTab == 0) ? m_history.size() : m_peers.size();
     if (count == 0) {
@@ -391,8 +392,11 @@ LRESULT HistoryPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            m_scrollOffset -= (delta / WHEEL_DELTA) * Scale(44);
+            int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
+            if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
+            m_scrollOffset -= step;
             if (m_scrollOffset < 0) m_scrollOffset = 0;
+            ComputeLayout();
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -453,10 +457,14 @@ LRESULT HistoryPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             } else if (inRect(m_tab0Rect)) {
                 m_activeTab = 0;
                 m_scrollOffset = 0;
+                m_hoveredRow = -1;
+                ComputeLayout();
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else if (inRect(m_tab1Rect)) {
                 m_activeTab = 1;
                 m_scrollOffset = 0;
+                m_hoveredRow = -1;
+                ComputeLayout();
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else if (inRect(m_actionBtnRect)) {
                 if (m_activeTab == 0) {

@@ -1452,9 +1452,16 @@ inline std::wstring GetBetterBingJs() {
     document.querySelectorAll('#b_topw, #b_topw > *, #b_pole, #b_pole > *, #b_results > li, #b_results > li > div, #b_context > li').forEach(rewriteVarsOnEl);
   };
 
-  const hasWarmGradient = (bgi) =>
-    bgi && bgi.includes('gradient') &&
-    /rgb\(\s*(1[5-9]|[2-7]\d)\s*,|rgba\(\s*(1[5-9]|[2-7]\d)\s*,|#1[5-9a-f]|#[234][0-9a-f]/i.test(bgi);
+  const hasWarmGradient = (bgi) => {
+    if (!bgi || !bgi.includes('gradient')) return false;
+    const rgbRe = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi;
+    let m;
+    while ((m = rgbRe.exec(bgi)) !== null) {
+      const r = +m[1], g = +m[2], b = +m[3];
+      if (r >= 15 && r <= 79 && Math.abs(r - g) <= 14 && Math.abs(g - b) <= 14 && r >= b) return true;
+    }
+    return false;
+  };
 
   const colorLum = (c) => {
     const m = (c || '').match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\s*\)$/);
@@ -1506,6 +1513,7 @@ inline std::wstring GetBetterBingJs() {
       }
       el.shadowRoot.querySelectorAll('*').forEach(ch => scrubElement(ch, true));
     }
+    if (el.dataset && el.dataset.nbScrubbed === '1' && el.dataset.nbTxtFixed === '1') return;
     const cs = getComputedStyle(el);
     fixDarkTextContrast(el, cs);
     if (el.dataset && el.dataset.nbScrubbed === '1') return;
@@ -1559,7 +1567,8 @@ inline std::wstring GetBetterBingJs() {
     const root = document.documentElement;
     if (!root || !root.classList.contains('nanami-bing-dark')) return;
     rewriteBrownVars();
-    const containers = document.querySelectorAll('#b_topw, #b_pole, #b_content, #vm_c, #mmComponent_images_2, main');
+    const rawContainers = Array.from(document.querySelectorAll('#b_topw, #b_pole, #b_content, #vm_c, #mmComponent_images_2, main'));
+    const containers = rawContainers.filter((c) => !rawContainers.some((other) => other !== c && other.contains(c)));
     for (const c of containers) {
       const nodes = c.querySelectorAll('div, section, span, p, h1, h2, h3, h4, cite, aside, article, ul, li, a, button, td, th, strong, em, b, small');
       for (let i = 0; i < nodes.length && i < 4500; i++) {

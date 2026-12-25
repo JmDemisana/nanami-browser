@@ -181,11 +181,12 @@ void ExtensionsPanel::Reposition(int railWidthPx) {
     POINT tl{ 0, 0 };
     ClientToScreen(m_owner, &tl);
 
-    int panelW = Scale(348);
+    int clientW = static_cast<int>(rc.right - rc.left);
+    int panelW = (std::min)(Scale(348), (std::max)(Scale(250), clientW - railWidthPx - Scale(24)));
     int panelH = (std::max)(Scale(320), static_cast<int>(rc.bottom - rc.top));
     int x = m_rightSide
-        ? (tl.x + static_cast<int>(rc.right - rc.left) - railWidthPx - panelW)
-        : (tl.x + railWidthPx);
+        ? (tl.x + clientW - railWidthPx - 1 - panelW)
+        : (tl.x + railWidthPx + 1);
     int y = tl.y;
 
     SetWindowPos(m_hwnd, HWND_TOP, x, y, panelW, panelH, SWP_NOACTIVATE);
@@ -302,8 +303,10 @@ void ExtensionsPanel::Show(int railWidthPx, std::vector<ExtensionEntry> extensio
     m_isHiding = false;
     Reposition(railWidthPx);
 
+    ResetOneUiTogglesForWindow(m_hwnd);
     if (m_urlEdit) ShowWindow(m_urlEdit, SW_SHOW);
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -311,6 +314,15 @@ void ExtensionsPanel::Show(int railWidthPx, std::vector<ExtensionEntry> extensio
 
 void ExtensionsPanel::UpdateExtensions(std::vector<ExtensionEntry> extensions) {
     m_extensions = std::move(extensions);
+    // Evict stale icon cache entries so removed/reinstalled extensions never hold outdated bitmaps
+    for (auto it = m_iconCache.begin(); it != m_iconCache.end(); ) {
+        bool stillPresent = false;
+        for (const auto& e : m_extensions) {
+            if (e.id == it->first) { stillPresent = true; break; }
+        }
+        if (!stillPresent) it = m_iconCache.erase(it);
+        else ++it;
+    }
     ComputeLayout();
     LayoutUrlEdit();
     if (IsVisible()) {
@@ -376,7 +388,7 @@ void ExtensionsPanel::Paint(HDC hdc) {
     FillRect(mem, &edge, m_divBrush);
 
     // Header
-    SelectObject(mem, m_headerFont);
+    HGDIOBJ oldFont = SelectObject(mem, m_headerFont);
     SetTextColor(mem, kTextPrimary);
     RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
     DrawTextW(mem, L"Extensions", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -457,12 +469,21 @@ void ExtensionsPanel::Paint(HDC hdc) {
             if (!ext.iconPath.empty()) {
                 auto it = m_iconCache.find(ext.id);
                 if (it == m_iconCache.end()) {
-                    auto bmp = std::unique_ptr<Gdiplus::Bitmap>(Gdiplus::Bitmap::FromFile(ext.iconPath.c_str()));
-                    if (bmp && bmp->GetLastStatus() == Gdiplus::Ok) {
-                        it = m_iconCache.emplace(ext.id, std::move(bmp)).first;
-                    } else {
-                        it = m_iconCache.emplace(ext.id, nullptr).first;
+                    std::unique_ptr<Gdiplus::Bitmap> memBmp;
+                    auto fileBmp = std::unique_ptr<Gdiplus::Bitmap>(Gdiplus::Bitmap::FromFile(ext.iconPath.c_str()));
+                    if (fileBmp && fileBmp->GetLastStatus() == Gdiplus::Ok) {
+                        UINT bw = fileBmp->GetWidth();
+                        UINT bh = fileBmp->GetHeight();
+                        if (bw > 0 && bh > 0) {
+                            auto cloned = std::make_unique<Gdiplus::Bitmap>(static_cast<INT>(bw), static_cast<INT>(bh), PixelFormat32bppARGB);
+                            if (cloned && cloned->GetLastStatus() == Gdiplus::Ok) {
+                                Gdiplus::Graphics cg(cloned.get());
+                                cg.DrawImage(fileBmp.get(), 0, 0, static_cast<INT>(bw), static_cast<INT>(bh));
+                                memBmp = std::move(cloned);
+                            }
+                        }
                     }
+                    it = m_iconCache.emplace(ext.id, std::move(memBmp)).first;
                 }
                 if (it != m_iconCache.end() && it->second) {
                     FlushNanamiDWrite();
@@ -547,6 +568,7 @@ void ExtensionsPanel::Paint(HDC hdc) {
     RestoreDC(mem, saved);
 
     if (mem != hdc) {
+        SelectObject(mem, oldFont);
         m_buf.End(hdc, w, h);
     }
 }
@@ -562,6 +584,8 @@ LRESULT CALLBACK ExtensionsPanel::UrlEditProc(HWND hwnd, UINT msg, WPARAM wParam
             self->Hide();
             return 0;
         }
+    } else if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
+        return 0;
     } else if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, ExtensionsPanel::UrlEditProc, uIdSubclass);
     }
@@ -617,7 +641,9 @@ LRESULT ExtensionsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            m_scrollY -= (delta / WHEEL_DELTA) * Scale(44);
+            int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
+            if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
+            m_scrollY -= step;
             if (m_scrollY < 0) m_scrollY = 0;
             if (m_scrollY > m_maxScrollY) m_scrollY = m_maxScrollY;
             ComputeLayout();

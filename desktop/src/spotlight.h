@@ -80,6 +80,7 @@ private:
     std::wstring m_previewLabel = L"Search Bing";
     int m_previewKind = 1;
     bool m_isHiding = false;
+    bool m_trackingMouse = false;
     ULONGLONG m_lastHideTick = 0;
     RECT m_copyBtnRect{};
     bool m_copyHover = false;

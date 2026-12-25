@@ -395,17 +395,15 @@ pub unsafe extern "C" fn nanami_vault_take_received(out_tsv: *mut c_char, cap: u
     if out_tsv.is_null() || cap == 0 {
         return -1;
     }
-    match crate::sync::take_received_vault_tsv() {
-        Some(tsv) => {
-            if tsv.len() + 1 > cap {
-                return -4;
-            }
+    match crate::sync::take_received_vault_tsv_if_fits(cap) {
+        Ok(Some(tsv)) => {
             if write_c_string(&tsv, out_tsv, cap) != 0 {
                 return -4;
             }
             tsv.len() as c_int
         }
-        None => -1,
+        Ok(None) => -1,
+        Err(()) => -4,
     }
 }
 

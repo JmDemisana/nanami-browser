@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <atomic>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -10,15 +12,32 @@ struct AgentBridgeCommand {
     std::string method;   // "GET" or "POST"
     std::string path;     // "/status", "/navigate", "/eval", "/screenshot", "/back", "/forward", "/reload"
     std::string body;     // raw UTF-8 body
+    std::mutex mtx;
     std::string response; // JSON response filled by UI thread
+    bool timedOut = false;
     HANDLE doneEvent = nullptr;
+
+    ~AgentBridgeCommand() {
+        if (doneEvent) {
+            CloseHandle(doneEvent);
+            doneEvent = nullptr;
+        }
+    }
+
+    void Complete(std::string json) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (!timedOut) {
+            response = std::move(json);
+            if (doneEvent) SetEvent(doneEvent);
+        }
+    }
 };
 
 // Local loopback-only (127.0.0.1) opt-in HTTP bridge so Antigravity can control webpages
 // in Nanami Browser cleanly when enabled by the user.
 class AgentBridge {
 public:
-    using DispatchCallback = std::function<void(AgentBridgeCommand* cmd)>;
+    using DispatchCallback = std::function<void(std::shared_ptr<AgentBridgeCommand> cmd)>;
 
     explicit AgentBridge(DispatchCallback onDispatch);
     ~AgentBridge();
@@ -40,7 +59,7 @@ private:
     DispatchCallback m_onDispatch;
     std::atomic<bool> m_running{ false };
     std::thread m_thread;
-    uintptr_t m_listenSock = static_cast<uintptr_t>(-1);
+    std::atomic<uintptr_t> m_listenSock{ static_cast<uintptr_t>(-1) };
     int m_port = 0;
     std::string m_token;
     std::string m_urlUtf8;

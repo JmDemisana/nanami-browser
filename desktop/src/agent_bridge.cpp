@@ -75,11 +75,28 @@ std::string EscapeJsonBridge(const std::string& s) {
 bool IsProcessAlive(DWORD pid) {
     if (pid == 0) return false;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!h) return false;
+    if (!h) {
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
     DWORD code = 0;
     bool alive = (GetExitCodeProcess(h, &code) != 0 && code == STILL_ACTIVE);
     CloseHandle(h);
     return alive;
+}
+
+bool WriteFileAtomicUtf8(const std::wstring& path, const std::string& data) {
+    std::wstring tmp = path + L".tmp." + std::to_wstring(GetCurrentProcessId());
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!ofs.good()) return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
 }
 
 std::string ToLowerAscii(std::string s) {
@@ -97,7 +114,12 @@ void SendHttpResponse(SOCKET client, int status, const char* statusText, const s
         << "Connection: close\r\n\r\n"
         << jsonBody;
     std::string resp = oss.str();
-    send(client, resp.data(), static_cast<int>(resp.size()), 0);
+    size_t sentTotal = 0;
+    while (sentTotal < resp.size()) {
+        int n = send(client, resp.data() + sentTotal, static_cast<int>(resp.size() - sentTotal), 0);
+        if (n <= 0) break;
+        sentTotal += static_cast<size_t>(n);
+    }
 }
 
 } // namespace
@@ -135,7 +157,7 @@ void AgentBridge::Start() {
         return;
     }
 
-    m_listenSock = static_cast<uintptr_t>(sock);
+    m_listenSock.store(static_cast<uintptr_t>(sock));
     m_port = chosenPort;
     m_token = GenerateHexToken();
     m_running.store(true);
@@ -157,8 +179,7 @@ void AgentBridge::UpdateWindowMeta(const std::wstring& url, const std::wstring& 
 
 void AgentBridge::Stop() {
     if (!m_running.exchange(false)) return;
-    SOCKET s = static_cast<SOCKET>(m_listenSock);
-    m_listenSock = static_cast<uintptr_t>(INVALID_SOCKET);
+    SOCKET s = static_cast<SOCKET>(m_listenSock.exchange(static_cast<uintptr_t>(INVALID_SOCKET)));
     if (s != INVALID_SOCKET) {
         closesocket(s);
     }
@@ -169,18 +190,17 @@ void AgentBridge::Stop() {
 }
 
 void AgentBridge::WriteBridgeInfoFile() const {
-    std::ofstream ofs(BridgeJsonPath(), std::ios::binary | std::ios::trunc);
-    if (!ofs) return;
-    ofs << "{\"host\":\"127.0.0.1\",\"port\":" << m_port
+    std::ostringstream oss;
+    oss << "{\"host\":\"127.0.0.1\",\"port\":" << m_port
         << ",\"pid\":" << GetCurrentProcessId()
         << ",\"token\":\"" << m_token << "\"}\n";
+    WriteFileAtomicUtf8(BridgeJsonPath(), oss.str());
 }
 
 void AgentBridge::WriteWindowRegistryFile() const {
     DWORD pid = GetCurrentProcessId();
-    std::ofstream ofs(WindowBridgeJsonPath(pid), std::ios::binary | std::ios::trunc);
-    if (!ofs) return;
-    ofs << "{\"host\":\"127.0.0.1\",\"port\":" << m_port
+    std::ostringstream oss;
+    oss << "{\"host\":\"127.0.0.1\",\"port\":" << m_port
         << ",\"pid\":" << pid
         << ",\"token\":\"" << m_token << "\""
         << ",\"url\":\"" << EscapeJsonBridge(m_urlUtf8) << "\""
@@ -188,17 +208,43 @@ void AgentBridge::WriteWindowRegistryFile() const {
         << ",\"focused\":" << (m_focused ? "true" : "false")
         << ",\"updatedAt\":" << static_cast<unsigned long long>(GetTickCount64())
         << "}\n";
+    WriteFileAtomicUtf8(WindowBridgeJsonPath(pid), oss.str());
 }
 
 void AgentBridge::RemoveBridgeInfoFile() const {
     DeleteFileW(WindowBridgeJsonPath(GetCurrentProcessId()).c_str());
-    // Only remove if this process owns the current bridge.json
+    // Only remove or reassign if this process owns the current bridge.json
     std::ifstream ifs(BridgeJsonPath());
     if (ifs) {
         std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         ifs.close();
         if (content.find("\"" + m_token + "\"") != std::string::npos) {
-            DeleteFileW(BridgeJsonPath().c_str());
+            // Promote another surviving live window so bridge.json never goes missing while another window is open
+            std::string replacement;
+            std::wstring pattern = BridgesDirPath() + L"\\win-*.json";
+            WIN32_FIND_DATAW fd{};
+            HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+            if (hFind != INVALID_HANDLE_VALUE) {
+                do {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    DWORD pid = (wcsncmp(fd.cFileName, L"win-", 4) == 0) ? static_cast<DWORD>(_wtoi(fd.cFileName + 4)) : 0;
+                    if (pid == 0 || pid == GetCurrentProcessId() || !IsProcessAlive(pid)) continue;
+                    std::ifstream wfs(BridgesDirPath() + L"\\" + fd.cFileName, std::ios::binary);
+                    if (wfs) {
+                        std::string raw((std::istreambuf_iterator<char>(wfs)), std::istreambuf_iterator<char>());
+                        if (!raw.empty() && raw.front() == '{') {
+                            replacement = std::move(raw);
+                            break;
+                        }
+                    }
+                } while (FindNextFileW(hFind, &fd));
+                FindClose(hFind);
+            }
+            if (!replacement.empty()) {
+                WriteFileAtomicUtf8(BridgeJsonPath(), replacement);
+            } else {
+                DeleteFileW(BridgeJsonPath().c_str());
+            }
         }
     }
 }
@@ -239,7 +285,7 @@ std::string AgentBridge::BuildWindowsListJson() const {
 
 void AgentBridge::ServerLoop() {
     while (m_running.load()) {
-        SOCKET listenSock = static_cast<SOCKET>(m_listenSock);
+        SOCKET listenSock = static_cast<SOCKET>(m_listenSock.load());
         if (listenSock == INVALID_SOCKET) break;
 
         SOCKET client = accept(listenSock, nullptr, nullptr);
@@ -325,7 +371,7 @@ void AgentBridge::ServerLoop() {
             continue;
         }
 
-        auto* cmd = new AgentBridgeCommand();
+        auto cmd = std::make_shared<AgentBridgeCommand>();
         cmd->method = method;
         cmd->path = path;
         cmd->body = body;
@@ -335,15 +381,20 @@ void AgentBridge::ServerLoop() {
             m_onDispatch(cmd);
             DWORD waitRes = WaitForSingleObject(cmd->doneEvent, 12000);
             if (waitRes == WAIT_OBJECT_0) {
-                SendHttpResponse(client, 200, "OK", cmd->response.empty() ? "{\"ok\":true}" : cmd->response);
+                std::string resp;
+                {
+                    std::lock_guard<std::mutex> lk(cmd->mtx);
+                    resp = cmd->response;
+                }
+                SendHttpResponse(client, 200, "OK", resp.empty() ? "{\"ok\":true}" : resp);
             } else {
+                {
+                    std::lock_guard<std::mutex> lk(cmd->mtx);
+                    cmd->timedOut = true;
+                }
                 SendHttpResponse(client, 504, "Gateway Timeout", "{\"error\":\"timeout\"}");
             }
-            CloseHandle(cmd->doneEvent);
-            delete cmd;
         } else {
-            if (cmd->doneEvent) CloseHandle(cmd->doneEvent);
-            delete cmd;
             SendHttpResponse(client, 500, "Internal Server Error", "{\"error\":\"dispatch_failed\"}");
         }
 

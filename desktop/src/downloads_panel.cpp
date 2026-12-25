@@ -227,6 +227,7 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
     Reposition(railWidthPx);
 
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     UpdateTimerState();
@@ -356,8 +357,17 @@ void DownloadsPanel::ComputeLayout() {
 
     int viewH = m_listViewport.bottom - m_listViewport.top;
     m_maxScroll = (std::max)(0, totalH - viewH);
+    int prevScroll = m_scrollOffset;
     if (m_scrollOffset > m_maxScroll) m_scrollOffset = m_maxScroll;
     if (m_scrollOffset < 0) m_scrollOffset = 0;
+    if (m_scrollOffset != prevScroll) {
+        int dy = prevScroll - m_scrollOffset;
+        for (auto& c : m_cards) {
+            OffsetRect(&c.cardRect, 0, dy);
+            OffsetRect(&c.primaryBtn, 0, dy);
+            OffsetRect(&c.secondaryBtn, 0, dy);
+        }
+    }
 
     int fGap = Scale(8);
     int fBtnW = (w - pad * 2 - fGap) / 2;
@@ -378,8 +388,8 @@ void DownloadsPanel::Paint(HDC screenDc) {
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
-    RECT rightBorder{ w - 1, 0, w, h };
-    FillRect(hdc, &rightBorder, m_divBrush);
+    RECT edgeBorder = m_rightSide ? RECT{ 0, 0, 1, h } : RECT{ w - 1, 0, w, h };
+    FillRect(hdc, &edgeBorder, m_divBrush);
 
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -648,9 +658,12 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            m_scrollOffset -= (delta / WHEEL_DELTA) * Scale(44);
+            int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
+            if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
+            m_scrollOffset -= step;
             if (m_scrollOffset < 0) m_scrollOffset = 0;
             if (m_scrollOffset > m_maxScroll) m_scrollOffset = m_maxScroll;
+            ComputeLayout();
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

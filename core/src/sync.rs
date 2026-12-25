@@ -9,9 +9,9 @@
 //!   ChaCha20 + HMAC-SHA256. Zero cloud servers, zero accounts, zero external crates.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -446,15 +446,15 @@ fn from_hex(s: &str) -> Option<Vec<u8>> {
 // ============================================================================
 
 fn sanitize_field(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            '|' | '\n' | '\r' | '\t' => ' ',
-            _ => c,
-        })
-        .take(240)
-        .collect::<String>()
-        .trim()
-        .to_string()
+    let mut out = String::with_capacity(s.len().min(1024));
+    for c in s.chars().take(1024) {
+        match c {
+            '|' => out.push_str("%7C"),
+            '\n' | '\r' | '\t' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_string()
 }
 
 fn build_beacon(st: &SyncState) -> Option<String> {
@@ -733,7 +733,45 @@ pub fn format_peers_tsv() -> String {
 // Encrypted Pairing-PIN Vault Share & Pull
 // ============================================================================
 
+const MAX_VAULT_CONCURRENT_CLIENTS: usize = 4;
+const MAX_VAULT_AUTH_LINE_BYTES: u64 = 4096;
+const MAX_VAULT_PUSH_LINE_BYTES: u64 = 2 * 1024 * 1024;
+static VAULT_ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+
+struct VaultClientGuard;
+impl VaultClientGuard {
+    fn try_acquire() -> Option<Self> {
+        let prev = VAULT_ACTIVE_CLIENTS.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_VAULT_CONCURRENT_CLIENTS {
+            VAULT_ACTIVE_CLIENTS.fetch_sub(1, Ordering::AcqRel);
+            None
+        } else {
+            Some(Self)
+        }
+    }
+}
+impl Drop for VaultClientGuard {
+    fn drop(&mut self) {
+        VAULT_ACTIVE_CLIENTS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn read_bounded_line(stream: &TcpStream, max_bytes: u64) -> Option<String> {
+    let cloned = stream.try_clone().ok()?;
+    let mut limited = BufReader::new(cloned).take(max_bytes + 1);
+    let mut line = String::new();
+    let n = limited.read_line(&mut line).ok()?;
+    if n == 0 || (n as u64) > max_bytes || !line.ends_with('\n') {
+        return None;
+    }
+    Some(line)
+}
+
 fn handle_vault_client(mut stream: TcpStream, session_id: u64) {
+    let _guard = match VaultClientGuard::try_acquire() {
+        Some(g) => g,
+        None => return,
+    };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(6)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
 
@@ -751,14 +789,9 @@ fn handle_vault_client(mut stream: TcpStream, session_id: u64) {
     }
     let _ = stream.flush();
 
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
+    let Some(line) = read_bounded_line(&stream, MAX_VAULT_AUTH_LINE_BYTES) else {
         return;
-    }
+    };
     let trimmed = line.trim();
     let Some(proof_hex) = trimmed.strip_prefix("AUTH|") else {
         let _ = stream.write_all(b"ERR|BAD_REQ\n");
@@ -988,6 +1021,10 @@ pub fn pull_vault_from_peer(ip: &str, port: u16, code: &str) -> Result<String, i
 }
 
 fn handle_vault_push_client(mut stream: TcpStream, session_id: u64) {
+    let _guard = match VaultClientGuard::try_acquire() {
+        Some(g) => g,
+        None => return,
+    };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
 
@@ -1005,14 +1042,9 @@ fn handle_vault_push_client(mut stream: TcpStream, session_id: u64) {
     }
     let _ = stream.flush();
 
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
+    let Some(line) = read_bounded_line(&stream, MAX_VAULT_PUSH_LINE_BYTES) else {
         return;
-    }
+    };
     let trimmed = line.trim();
     let mut parts = trimmed.splitn(4, '|');
     if parts.next() != Some("PUSH") {
@@ -1168,6 +1200,16 @@ pub fn is_vault_receive_active() -> bool {
         st.active_receive = None;
     }
     false
+}
+
+pub fn take_received_vault_tsv_if_fits(max_len_with_nul: usize) -> Result<Option<String>, ()> {
+    let Ok(mut st) = state().lock() else { return Ok(None) };
+    if let Some(ref tsv) = st.received_tsv {
+        if tsv.len() + 1 > max_len_with_nul {
+            return Err(());
+        }
+    }
+    Ok(st.received_tsv.take())
 }
 
 pub fn take_received_vault_tsv() -> Option<String> {

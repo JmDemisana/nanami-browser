@@ -7,6 +7,7 @@ namespace {
 
 constexpr wchar_t kFindBarClass[] = L"NanamiFindBarPopup";
 constexpr int kFindEditId = 4101;
+constexpr UINT_PTR kFindDebounceTimerId = 4105;
 
 constexpr COLORREF kBarBg = RGB(0x14, 0x16, 0x1D);
 constexpr COLORREF kBarBorder = RGB(0x2A, 0x2E, 0x3B);
@@ -137,7 +138,7 @@ void FindBar::ComputeLayout() {
     m_nextRect = { m_closeRect.left - gap - btnSz, btnY, m_closeRect.left - gap, btnY + btnSz };
     m_prevRect = { m_nextRect.left - gap - btnSz, btnY, m_nextRect.left - gap, btnY + btnSz };
 
-    int countW = Scale(52);
+    int countW = Scale(68);
     m_countRect = { m_prevRect.left - Scale(6) - countW, 0, m_prevRect.left - Scale(6), h };
 
     int iconSz = Scale(24);
@@ -186,7 +187,7 @@ void FindBar::Reposition(int railWidthPx) {
     int y = tl.y + margin;
 
     SetWindowPos(m_hwnd, HWND_TOP, x, y, barW, barH, SWP_NOACTIVATE);
-    HRGN rgn = CreateRoundRectRgn(0, 0, barW + 1, barH + 1, Scale(14), Scale(14));
+    HRGN rgn = CreateRoundRectRgn(0, 0, barW + 1, barH + 1, Scale(28), Scale(28));
     SetWindowRgn(m_hwnd, rgn, TRUE);
     ComputeLayout();
 }
@@ -205,6 +206,8 @@ void FindBar::Show(int railWidthPx) {
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
     if (!wasVisible && !m_query.empty() && m_onQuery) {
+        KillTimer(m_hwnd, kFindDebounceTimerId);
+        m_queryPending = false;
         m_onQuery(m_query);
     }
 }
@@ -212,11 +215,14 @@ void FindBar::Show(int railWidthPx) {
 void FindBar::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
+    KillTimer(m_hwnd, kFindDebounceTimerId);
+    m_queryPending = false;
+    m_currentMatch = 0;
+    m_totalMatches = 0;
     m_lastHideTick = GetTickCount64();
     ShowWindow(m_hwnd, SW_HIDE);
     m_hoveredBtn = 0;
     if (m_onClose) m_onClose();
-    if (m_owner) SetFocus(m_owner);
     m_isHiding = false;
 }
 
@@ -250,7 +256,7 @@ void FindBar::Paint(HDC hdc) {
     SetBkMode(hdc, TRANSPARENT);
 
     // Magnifying glass icon
-    SelectObject(hdc, m_iconFont);
+    HGDIOBJ oldFont = SelectObject(hdc, m_iconFont);
     SetTextColor(hdc, focused ? kFocusBorder : kTextMuted);
     DrawTextW(hdc, L"\uE721", 1, &m_iconRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
@@ -276,10 +282,11 @@ void FindBar::Paint(HDC hdc) {
     drawBtn(m_prevRect, L"\uE70E", 1, hasMatches);
     drawBtn(m_nextRect, L"\uE70D", 2, hasMatches);
     drawBtn(m_closeRect, L"\uE711", 3, true);
+    SelectObject(hdc, oldFont);
 }
 
 LRESULT CALLBACK FindBar::EditProc(
-    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR dwRefData
+    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData
 ) {
     auto* self = reinterpret_cast<FindBar*>(dwRefData);
     if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
@@ -293,6 +300,12 @@ LRESULT CALLBACK FindBar::EditProc(
             return 0;
         }
         if (wParam == VK_RETURN || wParam == VK_F3 || (ctrl && wParam == 'G')) {
+            if (self->m_queryPending) {
+                KillTimer(self->m_hwnd, kFindDebounceTimerId);
+                self->m_queryPending = false;
+                if (self->m_onQuery) self->m_onQuery(self->m_query);
+                return 0;
+            }
             if (self->m_onStep) self->m_onStep(!shift);
             return 0;
         }
@@ -304,9 +317,13 @@ LRESULT CALLBACK FindBar::EditProc(
     if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
         return 0; // suppress system beep
     }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, FindBar::EditProc, uIdSubclass);
+    }
     if (msg == WM_PAINT && self) {
         LRESULT res = DefSubclassProc(hwnd, msg, wParam, lParam);
         if (GetWindowTextLengthW(hwnd) == 0) {
+            HideCaret(hwnd);
             HDC hdc = GetDC(hwnd);
             if (hdc) {
                 RECT rc{};
@@ -318,6 +335,7 @@ LRESULT CALLBACK FindBar::EditProc(
                 SelectObject(hdc, oldF);
                 ReleaseDC(hwnd, hdc);
             }
+            ShowCaret(hwnd);
         }
         return res;
     }
@@ -343,11 +361,28 @@ LRESULT FindBar::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             if (LOWORD(wParam) == kFindEditId && HIWORD(wParam) == EN_CHANGE) {
                 m_query = ReadFindEditText(m_edit);
                 if (m_query.empty()) {
+                    KillTimer(hwnd, kFindDebounceTimerId);
+                    m_queryPending = false;
                     m_currentMatch = 0;
                     m_totalMatches = 0;
+                    if (m_onQuery) m_onQuery(m_query);
+                } else {
+                    m_queryPending = true;
+                    SetTimer(hwnd, kFindDebounceTimerId, 70, nullptr);
                 }
-                if (m_onQuery) m_onQuery(m_query);
                 InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            break;
+        }
+
+        case WM_TIMER: {
+            if (wParam == kFindDebounceTimerId) {
+                KillTimer(hwnd, kFindDebounceTimerId);
+                if (m_queryPending) {
+                    m_queryPending = false;
+                    if (m_onQuery) m_onQuery(m_query);
+                }
                 return 0;
             }
             break;

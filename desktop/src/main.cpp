@@ -93,8 +93,32 @@ struct ExtDownloadPayload {
 
 struct TranslateBatchResult {
     int batchId = 0;
+    uint64_t generation = 0;
     std::wstring translated;
 };
+
+bool IsChromeWebStoreUrl(const std::wstring& url) {
+    std::wstring low = url;
+    for (auto& ch : low) ch = static_cast<wchar_t>(towlower(ch));
+    return low.rfind(L"https://chromewebstore.google.com/", 0) == 0 ||
+           low == L"https://chromewebstore.google.com" ||
+           low.rfind(L"https://chrome.google.com/webstore", 0) == 0;
+}
+
+bool IsUnsafeExternalScheme(const std::wstring& scheme) {
+    if (scheme.empty()) return true;
+    static const wchar_t* kUnsafe[] = {
+        L"javascript", L"vbscript", L"file", L"about", L"data", L"blob",
+        L"ms-msdt", L"search-ms", L"search", L"shell", L"mhtml", L"its",
+        L"ms-appinstaller", L"ms-word", L"ms-excel", L"ms-powerpoint",
+        L"ms-officecmd", L"ms-access", L"ms-visio", L"ms-publisher",
+        L"ms-project", L"ms-cxh", L"ms-windows-store-pdp"
+    };
+    for (const wchar_t* s : kUnsafe) {
+        if (scheme == s) return true;
+    }
+    return false;
+}
 
 struct HiResIconPayload {
     std::wstring pageUrl;
@@ -603,6 +627,7 @@ public:
             [this]() {
                 ClearFindInPage();
                 InvalidateRailOnly();
+                FocusWebView();
             }
         );
         m_findBar->Create(m_hInstance, m_hwnd);
@@ -814,11 +839,16 @@ public:
         m_navHistoryPopup->Create(m_hInstance, m_hwnd);
         m_navHistoryPopup->SetRightSide(m_sidebarOnRight);
 
-        m_agentBridge = std::make_unique<AgentBridge>([this](AgentBridgeCommand* cmd) {
+        m_agentBridge = std::make_unique<AgentBridge>([this](std::shared_ptr<AgentBridgeCommand> cmd) {
+            if (!cmd) return;
             if (IsWindow(m_hwnd)) {
-                PostMessageW(m_hwnd, WM_APP_AGENT_CMD, 0, reinterpret_cast<LPARAM>(cmd));
-            } else if (cmd && cmd->doneEvent) {
-                SetEvent(cmd->doneEvent);
+                auto* heapPtr = new std::shared_ptr<AgentBridgeCommand>(cmd);
+                if (!PostMessageW(m_hwnd, WM_APP_AGENT_CMD, 0, reinterpret_cast<LPARAM>(heapPtr))) {
+                    delete heapPtr;
+                    cmd->Complete("{\"ok\":false,\"error\":\"window_closing\"}");
+                }
+            } else {
+                cmd->Complete("{\"ok\":false,\"error\":\"window_closed\"}");
             }
         });
         if (m_agentBridgeEnabled) {
@@ -1454,11 +1484,10 @@ private:
         }).detach();
     }
 
-    void ExecuteAgentCommand(AgentBridgeCommand* cmd) {
+    void ExecuteAgentCommand(std::shared_ptr<AgentBridgeCommand> cmd) {
         if (!cmd) return;
-        auto finish = [cmd](std::string json) {
-            cmd->response = std::move(json);
-            if (cmd->doneEvent) SetEvent(cmd->doneEvent);
+        auto finish = [&cmd](std::string json) {
+            cmd->Complete(std::move(json));
         };
 
         if (cmd->path == "/status") {
@@ -1508,11 +1537,10 @@ private:
                 LPCWSTR
             >([cmd](HRESULT hr, LPCWSTR resultJson) -> HRESULT {
                 if (SUCCEEDED(hr) && resultJson) {
-                    cmd->response = "{\"ok\":true,\"result\":" + WideToUtf8(resultJson) + "}";
+                    cmd->Complete("{\"ok\":true,\"result\":" + WideToUtf8(resultJson) + "}");
                 } else {
-                    cmd->response = "{\"ok\":false,\"error\":\"eval_failed\"}";
+                    cmd->Complete("{\"ok\":false,\"error\":\"eval_failed\"}");
                 }
-                if (cmd->doneEvent) SetEvent(cmd->doneEvent);
                 return S_OK;
             });
             if (FAILED(m_webview->ExecuteScript(js.c_str(), cb))) {
@@ -1547,11 +1575,10 @@ private:
                 stream->Commit(STGC_DEFAULT);
                 stream->Release();
                 if (SUCCEEDED(hr)) {
-                    cmd->response = "{\"ok\":true,\"path\":\"" + JsonEscapeUtf8(WideToUtf8(outPath)) + "\"}";
+                    cmd->Complete("{\"ok\":true,\"path\":\"" + JsonEscapeUtf8(WideToUtf8(outPath)) + "\"}");
                 } else {
-                    cmd->response = "{\"ok\":false,\"error\":\"capture_failed\"}";
+                    cmd->Complete("{\"ok\":false,\"error\":\"capture_failed\"}");
                 }
-                if (cmd->doneEvent) SetEvent(cmd->doneEvent);
                 return S_OK;
             });
             if (FAILED(m_webview->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream, cb))) {
@@ -2427,7 +2454,14 @@ private:
                     ResizeWebView();
                     if (!m_initialUrl.empty()) {
                         ResolvedNav nav = m_core.ResolveInput(m_initialUrl);
-                        NavigateTo(nav.url);
+                        if (nav.kind == NavKind::Command || nav.url.rfind(L"nanami://command/", 0) == 0) {
+                            NavigateToStartPage();
+                            if (nav.url != L"nanami://command/home") {
+                                HandleSpotlightSubmit(nav.url, false);
+                            }
+                        } else {
+                            NavigateTo(nav.url);
+                        }
                     } else {
                         NavigateToStartPage();
                     }
@@ -3132,40 +3166,66 @@ private:
             try {
                 if (typeof EventTarget !== 'undefined' && EventTarget.prototype && typeof EventTarget.prototype.addEventListener === 'function') {
                     const origAdd = EventTarget.prototype.addEventListener;
+                    const origRemove = EventTarget.prototype.removeEventListener;
                     const CAPTURE_TYPES = new Set(['click', 'mousedown', 'pointerdown', 'touchstart']);
                     const isGlobalTarget = (t) => t === window || (typeof document !== 'undefined' && (t === document || t === document.documentElement || t === document.body));
+                    const wrappedMap = new WeakMap();
                     EventTarget.prototype.addEventListener = function(type, listener, options) {
                         const cap = typeof options === 'boolean' ? options : !!(options && options.capture);
                         if (cap && typeof listener === 'function' && CAPTURE_TYPES.has(String(type)) && isGlobalTarget(this) && !listener.__nanamiShieldSelf) {
-                            const wrapped = function(e) {
-                                if (!e || window.__nanamiShieldPaused === true) return listener.call(this, e);
-                                const prevBlocked = blockedOpenCount;
-                                let wantPD = false, wantSP = false, wantSIP = false;
-                                const oPD = e.preventDefault, oSP = e.stopPropagation, oSIP = e.stopImmediatePropagation;
-                                try {
-                                    e.preventDefault = () => { wantPD = true; };
-                                    e.stopPropagation = () => { wantSP = true; };
-                                    e.stopImmediatePropagation = () => { wantSIP = true; };
-                                    return listener.call(this, e);
-                                } finally {
-                                    e.preventDefault = oPD;
-                                    e.stopPropagation = oSP;
-                                    e.stopImmediatePropagation = oSIP;
-                                    const t = e.target;
-                                    const isAgeGateBtn = !!(t && t.closest && t.closest('.age-gate__submit, .age-gate__form button'));
-                                    const wasPopunder = blockedOpenCount > prevBlocked;
-                                    if (!wasPopunder && !(isAgeGateBtn && (wantSP || wantSIP))) {
-                                        if (wantPD && typeof oPD === 'function') oPD.call(e);
-                                        if (wantSIP && typeof oSIP === 'function') oSIP.call(e);
-                                        else if (wantSP && typeof oSP === 'function') oSP.call(e);
+                            let entries = wrappedMap.get(listener);
+                            if (!entries) { entries = []; wrappedMap.set(listener, entries); }
+                            let rec = entries.find((r) => r.target === this && r.type === String(type) && r.cap === cap);
+                            if (!rec) {
+                                const wrapped = function(e) {
+                                    if (!e || window.__nanamiShieldPaused === true) return listener.call(this, e);
+                                    const prevBlocked = blockedOpenCount;
+                                    let wantPD = false, wantSP = false, wantSIP = false;
+                                    const oPD = e.preventDefault, oSP = e.stopPropagation, oSIP = e.stopImmediatePropagation;
+                                    try {
+                                        e.preventDefault = () => { wantPD = true; };
+                                        e.stopPropagation = () => { wantSP = true; };
+                                        e.stopImmediatePropagation = () => { wantSIP = true; };
+                                        return listener.call(this, e);
+                                    } finally {
+                                        e.preventDefault = oPD;
+                                        e.stopPropagation = oSP;
+                                        e.stopImmediatePropagation = oSIP;
+                                        const t = e.target;
+                                        const isAgeGateBtn = !!(t && t.closest && t.closest('.age-gate__submit, .age-gate__form button'));
+                                        const wasPopunder = blockedOpenCount > prevBlocked;
+                                        if (!wasPopunder && !(isAgeGateBtn && (wantSP || wantSIP))) {
+                                            if (wantPD && typeof oPD === 'function') oPD.call(e);
+                                            if (wantSIP && typeof oSIP === 'function') oSIP.call(e);
+                                            else if (wantSP && typeof oSP === 'function') oSP.call(e);
+                                        }
                                     }
-                                }
-                            };
-                            wrapped.__nanamiShieldSelf = true;
-                            return origAdd.call(this, type, wrapped, options);
+                                };
+                                wrapped.__nanamiShieldSelf = true;
+                                rec = { target: this, type: String(type), cap, wrapped };
+                                entries.push(rec);
+                            }
+                            return origAdd.call(this, type, rec.wrapped, options);
                         }
                         return origAdd.call(this, type, listener, options);
                     };
+                    if (typeof origRemove === 'function') {
+                        EventTarget.prototype.removeEventListener = function(type, listener, options) {
+                            const cap = typeof options === 'boolean' ? options : !!(options && options.capture);
+                            if (cap && typeof listener === 'function') {
+                                const entries = wrappedMap.get(listener);
+                                if (entries) {
+                                    const idx = entries.findIndex((r) => r.target === this && r.type === String(type) && r.cap === cap);
+                                    if (idx !== -1) {
+                                        const wrapped = entries[idx].wrapped;
+                                        entries.splice(idx, 1);
+                                        return origRemove.call(this, type, wrapped, options);
+                                    }
+                                }
+                            }
+                            return origRemove.call(this, type, listener, options);
+                        };
+                    }
                 }
             } catch {}
             try {
@@ -3271,17 +3331,19 @@ private:
 
             const sweep = () => {
                 injectCss();
-                const nodes = document.querySelectorAll('ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer, iframe[name="callout"], [role="dialog"], [role="alertdialog"], [role="banner"], aside, section, div');
+                const nodes = document.querySelectorAll('ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer, iframe[name="callout"], [role="dialog"], [role="alertdialog"], [role="banner"], [class*="upsell" i], [id*="upsell" i], [class*="promo" i], [id*="promo" i], [class*="callout" i]');
                 for (const el of nodes) {
                     if (!el || el.dataset.nanamiChecked === '1') continue;
                     const tag = el.tagName;
                     if (tag === 'IFRAME' && el.getAttribute('name') === 'callout') {
+                        el.dataset.nanamiChecked = '1';
                         el.style.setProperty('display', 'none', 'important');
                         continue;
                     }
                     if (tag === 'YTD-MEALBAR-PROMO-RENDERER' || tag === 'YT-MEALBAR-PROMO-RENDERER' || tag === 'YTM-MEALBAR-PROMO-RENDERER') {
                         const t = (el.innerText || '');
                         if (nagRe.test(t) || /chrome/i.test(t)) {
+                            el.dataset.nanamiChecked = '1';
                             el.style.setProperty('display', 'none', 'important');
                         }
                         continue;
@@ -3289,10 +3351,14 @@ private:
                     if (el.offsetParent === null) continue;
                     const st = window.getComputedStyle(el);
                     const isFloating = (st.position === 'fixed' || st.position === 'sticky' || el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'alertdialog' || el.getAttribute('role') === 'banner');
-                    if (!isFloating) continue;
+                    if (!isFloating) {
+                        el.dataset.nanamiChecked = '1';
+                        continue;
+                    }
                     const txt = (el.innerText || '').trim();
-                    if (!txt || txt.length > 650) continue;
-                    if (!nagRe.test(txt)) continue;
+                    if (!txt) continue;
+                    el.dataset.nanamiChecked = '1';
+                    if (txt.length > 650 || !nagRe.test(txt)) continue;
 
                     const btns = el.querySelectorAll('button, a, [role="button"]');
                     for (const b of btns) {
@@ -3313,7 +3379,11 @@ private:
             } else {
                 sweep();
             }
-            const obs = new MutationObserver(() => sweep());
+            let obsTimer = 0;
+            const obs = new MutationObserver(() => {
+                if (obsTimer) return;
+                obsTimer = setTimeout(() => { obsTimer = 0; sweep(); }, 250);
+            });
             const startObs = () => {
                 if (document.documentElement) obs.observe(document.documentElement, { childList: true, subtree: true });
             };
@@ -3449,7 +3519,7 @@ html:not(.nanami-has-kg) #rhs {
 
                 POINT loc{};
                 args->get_Location(&loc);
-                POINT screenPt{ loc.x + (RailWidth() > 0 ? RailWidth() + 1 : 0), loc.y };
+                POINT screenPt{ loc.x + (!m_sidebarOnRight && RailWidth() > 0 ? RailWidth() + 1 : 0), loc.y };
                 ClientToScreen(m_hwnd, &screenPt);
 
                 bool hasLink = false;
@@ -3932,6 +4002,8 @@ html:not(.nanami-has-kg) #rhs {
                 ICoreWebView2*,
                 ICoreWebView2LaunchingExternalUriSchemeEventArgs*
             >([this](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) -> HRESULT {
+                BOOL isUserInitiated = TRUE;
+                args->get_IsUserInitiated(&isUserInitiated);
                 LPWSTR uriPtr = nullptr;
                 if (SUCCEEDED(args->get_Uri(&uriPtr)) && uriPtr) {
                     std::wstring extTarget(uriPtr);
@@ -3946,11 +4018,10 @@ html:not(.nanami-has-kg) #rhs {
                             NavigateTo(extTarget);
                             return S_OK;
                         }
-                        bool unsafeScheme = (scheme == L"javascript" || scheme == L"vbscript" || scheme == L"file" ||
-                                             scheme == L"ms-msdt" || scheme == L"search-ms");
-                        if (!unsafeScheme) {
-                            ShellExecuteW(m_hwnd, L"open", extTarget.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        if (!isUserInitiated || IsUnsafeExternalScheme(scheme)) {
+                            return S_OK;
                         }
+                        ShellExecuteW(m_hwnd, L"open", extTarget.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     }
                 }
                 return S_OK;
@@ -4065,7 +4136,17 @@ html:not(.nanami-has-kg) #rhs {
                     L"Allow",
                     L"Block",
                     [this, args, deferral](bool accepted) {
-                        args->put_State(accepted ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        bool dismissed = (!accepted && m_prompt && m_prompt->WasDismissed());
+                        if (dismissed) {
+                            ICoreWebView2PermissionRequestedEventArgs3* args3 = nullptr;
+                            if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args3))) && args3) {
+                                args3->put_SavesInProfile(FALSE);
+                                args3->Release();
+                            }
+                            args->put_State(COREWEBVIEW2_PERMISSION_STATE_DEFAULT);
+                        } else {
+                            args->put_State(accepted ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        }
                         deferral->Complete();
                         deferral->Release();
                         args->Release();
@@ -4131,11 +4212,25 @@ html:not(.nanami-has-kg) #rhs {
             ICoreWebView2*,
             ICoreWebView2NavigationStartingEventArgs*
         >([this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+            std::wstring u;
+            std::wstring uLow;
+            LPWSTR uri = nullptr;
+            if (args && SUCCEEDED(args->get_Uri(&uri)) && uri) {
+                u = uri;
+                CoTaskMemFree(uri);
+                uLow = u;
+                for (auto& ch : uLow) ch = static_cast<wchar_t>(towlower(ch));
+                if (uLow.rfind(L"edge://", 0) == 0 || uLow.rfind(L"chrome://", 0) == 0) {
+                    args->put_Cancel(TRUE);
+                    return S_OK;
+                }
+            }
             m_isLoading = true;
             m_loadingPhase = 0.0f;
             SetTimer(m_hwnd, kLoadingAnimTimerId, 30, nullptr);
             m_blockedOnPage = 0;
             m_isTranslated = false;
+            ++m_translateGen;
             if (m_findBar && m_findBar->IsVisible()) {
                 m_findBar->Hide();
             }
@@ -4143,25 +4238,11 @@ html:not(.nanami-has-kg) #rhs {
             if (args && SUCCEEDED(args->get_NavigationId(&navId)) && navId != 0) {
                 m_activeNavId = navId;
             }
-            LPWSTR uri = nullptr;
-            if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
-                std::wstring u(uri);
-                CoTaskMemFree(uri);
-                std::wstring uLow = u;
-                for (auto& ch : uLow) ch = static_cast<wchar_t>(towlower(ch));
-                if (uLow.rfind(L"edge://", 0) == 0 || uLow.rfind(L"chrome://", 0) == 0) {
-                    args->put_Cancel(TRUE);
-                    m_isLoading = false;
-                    KillTimer(m_hwnd, kLoadingAnimTimerId);
-                    InvalidateRailOnly();
-                    return S_OK;
-                }
-                if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0 || uLow.rfind(L"chrome-extension://", 0) == 0) {
-                    m_currentUrl = u;
-                    m_isStartPage = false;
-                    m_isShowingErrorPage = false;
-                    UpdateWebViewDefaultBackground(false);
-                }
+            if (!u.empty() && (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0 || uLow.rfind(L"chrome-extension://", 0) == 0)) {
+                m_currentUrl = u;
+                m_isStartPage = false;
+                m_isShowingErrorPage = false;
+                UpdateWebViewDefaultBackground(false);
             }
             InvalidateRailOnly();
             return S_OK;
@@ -4349,8 +4430,7 @@ html:not(.nanami-has-kg) #rhs {
                             SpawnNewBrowserWindow(target);
                             return S_OK;
                         }
-                        if (!scheme.empty() && scheme != L"javascript" && scheme != L"vbscript" && scheme != L"file" &&
-                            scheme != L"ms-msdt" && scheme != L"search-ms" && scheme != L"about") {
+                        if (!IsUnsafeExternalScheme(scheme)) {
                             m_lastExternalUriTick = GetTickCount64();
                             ShellExecuteW(m_hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                         }
@@ -4427,33 +4507,47 @@ html:not(.nanami-has-kg) #rhs {
                 } else if (msg.rfind(L"ELMOD_CLEAR:", 0) == 0) {
                     HandleElementModClear(msg.substr(12));
                 } else if (msg.rfind(L"EXT_INSTALL:", 0) == 0) {
-                    StartChromeStoreInstall(msg.substr(12));
+                    if (IsChromeWebStoreUrl(m_currentUrl)) {
+                        StartChromeStoreInstall(msg.substr(12));
+                    }
                 } else if (msg.rfind(L"EXT_UNINSTALL:", 0) == 0) {
-                    RemoveBrowserExtension(msg.substr(14));
+                    if (IsChromeWebStoreUrl(m_currentUrl)) {
+                        RemoveBrowserExtension(msg.substr(14));
+                    }
                 } else if (msg.rfind(L"PROTO_REG:", 0) == 0) {
                     std::wstring rest = msg.substr(10);
                     size_t barPos = rest.find(L'|');
-                    std::wstring scheme = (barPos != std::wstring::npos) ? rest.substr(0, barPos) : rest;
-                    std::wstring host = (barPos != std::wstring::npos) ? rest.substr(barPos + 1) : m_core.FormatHost(m_currentUrl);
-                    if (host.empty()) host = L"This site";
-                    std::wstring what = (scheme == L"mailto") ? L"open email links"
-                        : ((scheme == L"webcal") ? L"open calendar links" : (L"open " + scheme + L": links"));
-                    if (m_prompt) {
-                        m_prompt->Show(
-                            RailWidth(),
-                            L"Site permission",
-                            host + L" wants to " + what + L".",
-                            L"Allow",
-                            L"Block",
-                            [this, scheme](bool accepted) {
-                                if (m_webview) {
-                                    std::wstring js = L"try{localStorage.setItem('nanami_proto_choice_" + EscapeJsString(scheme) +
-                                        L"','" + (accepted ? L"allow" : L"block") + L"');}catch{}";
-                                    m_webview->ExecuteScript(js.c_str(), nullptr);
+                    std::wstring rawScheme = (barPos != std::wstring::npos) ? rest.substr(0, barPos) : rest;
+                    std::wstring scheme;
+                    for (wchar_t ch : rawScheme) {
+                        wchar_t lo = static_cast<wchar_t>(towlower(ch));
+                        if ((lo >= L'a' && lo <= L'z') || (lo >= L'0' && lo <= L'9') || lo == L'+' || lo == L'-' || lo == L'.') {
+                            scheme.push_back(lo);
+                            if (scheme.size() >= 32) break;
+                        }
+                    }
+                    if (!scheme.empty()) {
+                        std::wstring host = m_core.FormatHost(m_currentUrl);
+                        if (host.empty()) host = L"This site";
+                        std::wstring what = (scheme == L"mailto") ? L"open email links"
+                            : ((scheme == L"webcal") ? L"open calendar links" : (L"open " + scheme + L": links"));
+                        if (m_prompt) {
+                            m_prompt->Show(
+                                RailWidth(),
+                                L"Site permission",
+                                host + L" wants to " + what + L".",
+                                L"Allow",
+                                L"Block",
+                                [this, scheme](bool accepted) {
+                                    if (m_webview) {
+                                        std::wstring js = L"try{localStorage.setItem('nanami_proto_choice_" + EscapeJsString(scheme) +
+                                            L"','" + (accepted ? L"allow" : L"block") + L"');}catch{}";
+                                        m_webview->ExecuteScript(js.c_str(), nullptr);
+                                    }
+                                    FocusWebView();
                                 }
-                                FocusWebView();
-                            }
-                        );
+                            );
+                        }
                     }
                 } else if (msg.rfind(L"WHATS_NEW_DISMISS:", 0) == 0) {
                     SaveDismissedWhatsNewBuildCode(GetInstalledBuildCode());
@@ -4470,11 +4564,12 @@ html:not(.nanami-has-kg) #rhs {
                         int batchId = _wtoi(msg.substr(3, sep - 3).c_str());
                         std::wstring payload = msg.substr(sep + 1);
                         std::wstring targetLang = m_translateTargetLang;
+                        uint64_t trGen = m_translateGen;
                         HWND targetHwnd = m_hwnd;
-                        std::thread([targetHwnd, batchId, payload = std::move(payload), targetLang = std::move(targetLang)]() {
+                        std::thread([targetHwnd, batchId, trGen, payload = std::move(payload), targetLang = std::move(targetLang)]() {
                             std::wstring tr = TranslateTextToLanguage(payload, targetLang);
                             if (IsWindow(targetHwnd)) {
-                                auto* res = new TranslateBatchResult{ batchId, std::move(tr) };
+                                auto* res = new TranslateBatchResult{ batchId, trGen, std::move(tr) };
                                 PostMessageW(targetHwnd, WM_APP_TRANSLATE_RESULT, 0, reinterpret_cast<LPARAM>(res));
                             }
                         }).detach();
@@ -4512,25 +4607,25 @@ html:not(.nanami-has-kg) #rhs {
             } else if ((vk == VK_F3 || (ctrl && !alt && vk == 'G')) && m_findBar && m_findBar->IsVisible()) {
                 args->put_Handled(TRUE);
                 StepFindInPage(!shift);
-            } else if (ctrl && vk == 'N') {
+            } else if (ctrl && !alt && !shift && vk == 'N') {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_APP_SPAWN_WINDOW, 0, 0);
-            } else if (ctrl && vk == 'H') {
+            } else if (ctrl && !alt && !shift && vk == 'H') {
                 args->put_Handled(TRUE);
                 TriggerRailAction(RailAction::HistoryDevices);
-            } else if (ctrl && vk == 'J') {
+            } else if (ctrl && !alt && !shift && vk == 'J') {
                 args->put_Handled(TRUE);
                 TriggerRailAction(RailAction::Downloads);
-            } else if (ctrl && vk == 'W') {
+            } else if (ctrl && !alt && !shift && vk == 'W') {
                 args->put_Handled(TRUE);
                 PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
-            } else if ((ctrl && vk == 'R') || vk == VK_F5) {
+            } else if ((ctrl && !alt && !shift && vk == 'R') || vk == VK_F5) {
                 args->put_Handled(TRUE);
                 ReloadOrStop();
-            } else if (alt && vk == VK_LEFT) {
+            } else if (alt && !ctrl && !shift && vk == VK_LEFT) {
                 args->put_Handled(TRUE);
                 GoBack();
-            } else if (alt && vk == VK_RIGHT) {
+            } else if (alt && !ctrl && !shift && vk == VK_RIGHT) {
                 args->put_Handled(TRUE);
                 GoForward();
             } else if (vk == VK_F11) {
@@ -4772,6 +4867,7 @@ html:not(.nanami-has-kg) #rhs {
         m_lastFailedUrl.clear();
         m_blockedOnPage = 0;
         m_isTranslated = false;
+        ++m_translateGen;
         m_isShowingErrorPage = false;
         m_isStartPage = true;
         UpdateWebViewDefaultBackground(true);
@@ -4808,7 +4904,7 @@ html:not(.nanami-has-kg) #rhs {
 
     void HandleSpotlightSubmit(const std::wstring& rawInput, bool openInNewWindow) {
         ResolvedNav nav = m_core.ResolveInput(rawInput);
-        if (nav.kind == NavKind::Command) {
+        if (nav.kind == NavKind::Command || nav.url.rfind(L"nanami://command/", 0) == 0) {
             if (nav.url == L"nanami://command/default") {
                 OpenDefaultAppsSettings(m_hwnd);
                 return;
@@ -4959,6 +5055,7 @@ html:not(.nanami-has-kg) #rhs {
     void SetPageTranslateEnabled(bool enable) {
         if (!m_webview || m_isStartPage) return;
         std::wstring host = m_core.FormatHost(m_currentUrl);
+        ++m_translateGen;
         if (!enable) {
             m_isTranslated = false;
             m_webview->ExecuteScript(
@@ -5108,6 +5205,9 @@ html:not(.nanami-has-kg) #rhs {
                 SetWindowPlacement(m_hwnd, &m_preFsPlacement);
             }
             SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            if (m_webview) {
+                m_webview->ExecuteScript(L"if (document.fullscreenElement) { try { document.exitFullscreen(); } catch {} }", nullptr);
+            }
         }
         ResizeWebView();
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -5148,15 +5248,21 @@ html:not(.nanami-has-kg) #rhs {
         return LR"JS(
 (() => {
   if (window.__nanamiFind) return;
-  let styleEl = document.getElementById('__nanami_find_style');
-  if (!styleEl) {
-    styleEl = document.createElement('style');
-    styleEl.id = '__nanami_find_style';
-    styleEl.textContent =
-      '::highlight(nanami-find-all){background-color:rgba(255,214,70,0.42);color:#000;}' +
-      '::highlight(nanami-find-active){background-color:#3E91FF;color:#fff;}';
-    (document.head || document.documentElement).appendChild(styleEl);
-  }
+  const kHighlightCss =
+    '::highlight(nanami-find-all){background-color:rgba(255,214,70,0.42);color:#000;}' +
+    '::highlight(nanami-find-active){background-color:#3E91FF;color:#fff;}';
+  const ensureHighlightStyle = (root) => {
+    try {
+      if (!root) return;
+      const target = root.head || root;
+      if (root.querySelector && root.querySelector('#__nanami_find_style')) return;
+      const st = document.createElement('style');
+      st.id = '__nanami_find_style';
+      st.textContent = kHighlightCss;
+      target.appendChild(st);
+    } catch {}
+  };
+  ensureHighlightStyle(document);
   const state = { ranges: [], idx: -1, q: '' };
   const post = (cur, tot) => {
     try {
@@ -5171,9 +5277,12 @@ html:not(.nanami-has-kg) #rhs {
     CSS.highlights.delete('nanami-find-active');
     if (!state.ranges.length) return;
     try {
-      CSS.highlights.set('nanami-find-all', new Highlight(...state.ranges));
-      if (state.idx >= 0 && state.idx < state.ranges.length) {
-        CSS.highlights.set('nanami-find-active', new Highlight(state.ranges[state.idx]));
+      const live = state.ranges.filter((r) => r && r.startContainer && r.startContainer.isConnected);
+      if (!live.length) return;
+      CSS.highlights.set('nanami-find-all', new Highlight(...live));
+      const cur = state.ranges[state.idx];
+      if (cur && cur.startContainer && cur.startContainer.isConnected) {
+        CSS.highlights.set('nanami-find-active', new Highlight(cur));
       }
     } catch {}
   };
@@ -5181,14 +5290,63 @@ html:not(.nanami-has-kg) #rhs {
     if (state.idx < 0 || state.idx >= state.ranges.length) return;
     try {
       const r = state.ranges[state.idx];
+      if (!r || !r.startContainer || !r.startContainer.isConnected) return;
+      const hostEl = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+      if (hostEl && typeof hostEl.scrollIntoView === 'function') {
+        hostEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        return;
+      }
       const rect = r.getBoundingClientRect();
       if (rect && (rect.width > 0 || rect.height > 0)) {
         const targetY = window.scrollY + rect.top - (window.innerHeight * 0.42);
         window.scrollTo({ top: Math.max(0, targetY), behavior: 'smooth' });
-      } else if (r.startContainer && r.startContainer.parentElement) {
-        r.startContainer.parentElement.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
       }
     } catch {}
+  };
+  const collectMatchesInRoot = (root, needle) => {
+    if (!root || state.ranges.length >= 2000) return;
+    if (root instanceof ShadowRoot) ensureHighlightStyle(root);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+      acceptNode(node) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          if (node.shadowRoot) return NodeFilter.FILTER_ACCEPT;
+          return NodeFilter.FILTER_SKIP;
+        }
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        const tag = p.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'TEXTAREA') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        const cs = getComputedStyle(p);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.shadowRoot) collectMatchesInRoot(node.shadowRoot, needle);
+        continue;
+      }
+      const hay = node.nodeValue.toLowerCase();
+      let pos = 0;
+      while ((pos = hay.indexOf(needle, pos)) !== -1) {
+        const r = document.createRange();
+        r.setStart(node, pos);
+        r.setEnd(node, pos + needle.length);
+        const rect = r.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          state.ranges.push(r);
+        }
+        pos += needle.length;
+        if (state.ranges.length >= 2000) break;
+      }
+      if (state.ranges.length >= 2000) break;
+    }
   };
   window.__nanamiFind = {
     search(q) {
@@ -5203,39 +5361,8 @@ html:not(.nanami-has-kg) #rhs {
       const needle = state.q.toLowerCase();
       const root = document.body || document.documentElement;
       if (!root) { post(0, 0); return; }
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        acceptNode(node) {
-          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-          const p = node.parentElement;
-          if (!p) return NodeFilter.FILTER_REJECT;
-          const tag = p.tagName;
-          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'TEXTAREA') {
-            return NodeFilter.FILTER_REJECT;
-          }
-          const cs = getComputedStyle(p);
-          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') {
-            return NodeFilter.FILTER_REJECT;
-          }
-          return NodeFilter.FILTER_ACCEPT;
-        }
-      });
-      let node;
-      while ((node = walker.nextNode())) {
-        const hay = node.nodeValue.toLowerCase();
-        let pos = 0;
-        while ((pos = hay.indexOf(needle, pos)) !== -1) {
-          const r = document.createRange();
-          r.setStart(node, pos);
-          r.setEnd(node, pos + needle.length);
-          const rect = r.getBoundingClientRect();
-          if (rect.width > 0 || rect.height > 0) {
-            state.ranges.push(r);
-          }
-          pos += needle.length;
-          if (state.ranges.length >= 2000) break;
-        }
-        if (state.ranges.length >= 2000) break;
-      }
+      ensureHighlightStyle(document);
+      collectMatchesInRoot(root, needle);
       if (state.ranges.length > 0) {
         state.idx = 0;
         applyHighlights();
@@ -5248,10 +5375,23 @@ html:not(.nanami-has-kg) #rhs {
     },
     step(dir) {
       if (!state.ranges.length) { post(0, 0); return; }
-      state.idx = (state.idx + (dir >= 0 ? 1 : -1) + state.ranges.length) % state.ranges.length;
-      applyHighlights();
-      scrollActive();
-      post(state.idx + 1, state.ranges.length);
+      const n = state.ranges.length;
+      const stepDelta = dir >= 0 ? 1 : -1;
+      for (let tries = 0; tries < n; tries++) {
+        state.idx = (state.idx + stepDelta + n) % n;
+        const r = state.ranges[state.idx];
+        if (r && r.startContainer && r.startContainer.isConnected) {
+          applyHighlights();
+          scrollActive();
+          post(state.idx + 1, n);
+          return;
+        }
+      }
+      if (state.q) {
+        window.__nanamiFind.search(state.q);
+      } else {
+        post(0, 0);
+      }
     },
     clear() {
       state.ranges = [];
@@ -5889,31 +6029,31 @@ html:not(.nanami-has-kg) #rhs {
                     StepFindInPage(!shift);
                     return 0;
                 }
-                if (ctrl && wParam == 'N') {
+                if (ctrl && !alt && !shift && wParam == 'N') {
                     SpawnNewBrowserWindow(L"");
                     return 0;
                 }
-                if (ctrl && wParam == 'H') {
+                if (ctrl && !alt && !shift && wParam == 'H') {
                     TriggerRailAction(RailAction::HistoryDevices);
                     return 0;
                 }
-                if (ctrl && wParam == 'J') {
+                if (ctrl && !alt && !shift && wParam == 'J') {
                     TriggerRailAction(RailAction::Downloads);
                     return 0;
                 }
-                if (ctrl && wParam == 'W') {
+                if (ctrl && !alt && !shift && wParam == 'W') {
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     return 0;
                 }
-                if ((ctrl && wParam == 'R') || wParam == VK_F5) {
+                if ((ctrl && !alt && !shift && wParam == 'R') || wParam == VK_F5) {
                     ReloadOrStop();
                     return 0;
                 }
-                if (alt && wParam == VK_LEFT) {
+                if (alt && !ctrl && !shift && wParam == VK_LEFT) {
                     GoBack();
                     return 0;
                 }
-                if (alt && wParam == VK_RIGHT) {
+                if (alt && !ctrl && !shift && wParam == VK_RIGHT) {
                     GoForward();
                     return 0;
                 }
@@ -5925,7 +6065,12 @@ html:not(.nanami-has-kg) #rhs {
             }
 
             case WM_APP_OPEN_SPOTLIGHT:
-                OpenSpotlight();
+                if (wParam == 1 && m_spotlight && m_spotlight->IsVisible()) {
+                    m_spotlight->Hide();
+                    FocusWebView();
+                } else {
+                    OpenSpotlight();
+                }
                 return 0;
 
             case WM_APP_OPEN_FIND:
@@ -5948,7 +6093,7 @@ html:not(.nanami-has-kg) #rhs {
             case WM_APP_TRANSLATE_RESULT: {
                 auto* res = reinterpret_cast<TranslateBatchResult*>(lParam);
                 if (res) {
-                    if (m_webview && m_isTranslated && !res->translated.empty()) {
+                    if (m_webview && m_isTranslated && res->generation == m_translateGen && !res->translated.empty()) {
                         std::wstring js = L"if (window.__nanamiApplyTr) window.__nanamiApplyTr(" +
                             std::to_wstring(res->batchId) + L", '" + EscapeJsString(res->translated) + L"');";
                         m_webview->ExecuteScript(js.c_str(), nullptr);
@@ -5959,8 +6104,12 @@ html:not(.nanami-has-kg) #rhs {
             }
 
             case WM_APP_AGENT_CMD: {
-                auto* cmd = reinterpret_cast<AgentBridgeCommand*>(lParam);
-                ExecuteAgentCommand(cmd);
+                auto* heapPtr = reinterpret_cast<std::shared_ptr<AgentBridgeCommand>*>(lParam);
+                if (heapPtr) {
+                    auto cmd = *heapPtr;
+                    delete heapPtr;
+                    ExecuteAgentCommand(std::move(cmd));
+                }
                 return 0;
             }
 
@@ -6017,6 +6166,18 @@ html:not(.nanami-has-kg) #rhs {
             case WM_APP_UPDATE_STAGED: {
                 auto* sr = reinterpret_cast<UpdateStageResult*>(lParam);
                 if (sr) {
+                    if (sr->ok && LoadGlobalSpotlightEnabled()) {
+                        StopSpotlightDaemon();
+                        std::thread([]() {
+                            for (int i = 0; i < 20; ++i) {
+                                HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, kSpotlightDaemonMutexName);
+                                if (!h) break;
+                                CloseHandle(h);
+                                Sleep(100);
+                            }
+                            EnsureSpotlightDaemonRunning();
+                        }).detach();
+                    }
                     if (m_prompt) {
                         if (sr->ok) {
                             m_prompt->Show(
@@ -6250,6 +6411,7 @@ html:not(.nanami-has-kg) #rhs {
     bool m_agentBridgeEnabled = true;
     bool m_updatingFilters = false;
     bool m_isTranslated = false;
+    uint64_t m_translateGen = 0;
     bool m_youtubeAdblockEnabled = true;
     bool m_antiAdblockStealthEnabled = true;
     bool m_alwaysFocusEnabled = false;
@@ -6327,10 +6489,14 @@ struct SpotlightDaemonState {
     void TriggerGlobalSpotlight() {
         HWND fg = GetForegroundWindow();
         if (fg) {
-            wchar_t cls[64]{};
-            if (GetClassNameW(fg, cls, 64) > 0 && wcscmp(cls, kMainClassName) == 0) {
-                PostMessageW(fg, WM_APP_OPEN_SPOTLIGHT, 0, 0);
-                return;
+            HWND cur = fg;
+            for (int depth = 0; cur && depth < 6; ++depth) {
+                wchar_t cls[64]{};
+                if (GetClassNameW(cur, cls, 64) > 0 && wcscmp(cls, kMainClassName) == 0) {
+                    PostMessageW(cur, WM_APP_OPEN_SPOTLIGHT, (cur != fg) ? 1 : 0, 0);
+                    return;
+                }
+                cur = GetWindow(cur, GW_OWNER);
             }
         }
         if (!spotlight) return;

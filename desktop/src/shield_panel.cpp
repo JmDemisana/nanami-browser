@@ -281,16 +281,22 @@ void ShieldPanel::ComputeLayout() {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
     int pad = Scale(14);
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
 
+    int contentTotalH = Scale(60) + Scale(54) + Scale(18) + Scale(56) * 4 + Scale(16) + Scale(196) + Scale(14);
+    m_maxScrollY = (std::max)(0, contentTotalH - h);
+    m_scrollY = (std::clamp)(m_scrollY, 0, m_maxScrollY);
+
+    int yOff = -m_scrollY;
     // Top Samsung One UI Master Toggle Pill
-    m_masterRect = { pad, Scale(60), w - pad, Scale(114) };
+    m_masterRect = { pad, Scale(60) + yOff, w - pad, Scale(114) + yOff };
 
     // Grouped One UI Rounded Card (4 rows: Blocked stats + Block YouTube ads + Anti-Adblock Stealth + Update filters)
-    int groupTop = Scale(132);
+    int groupTop = Scale(132) + yOff;
     int rowH = Scale(56);
     m_statsRowRect = { pad, groupTop, w - pad, groupTop + rowH };
     m_youtubeRowRect = { pad, groupTop + rowH, w - pad, groupTop + rowH * 2 };
@@ -350,10 +356,13 @@ void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, b
     m_updating = updating;
     m_hovered = HitZone::None;
     m_isHiding = false;
+    m_scrollY = 0;
+    ResetOneUiTogglesForWindow(m_hwnd);
     Reposition(railWidthPx);
     StartAuditForUrl(currentUrl);
 
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -408,24 +417,17 @@ void ShieldPanel::Paint(HDC screenDc) {
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
-    RECT rightBorder{ w - 1, 0, w, h };
-    FillRect(hdc, &rightBorder, m_divBrush);
+    RECT edgeBorder = m_rightSide ? RECT{ 0, 0, 1, h } : RECT{ w - 1, 0, w, h };
+    FillRect(hdc, &edgeBorder, m_divBrush);
 
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
     HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
 
-    // Header
-    SetTextColor(hdc, kTextPrimary);
-    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
-    DrawTextW(hdc, L"Ad Blocking", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    if (m_hovered == HitZone::Close) {
-        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
-    }
-    SelectObject(hdc, m_smallIconFont);
-    SetTextColor(hdc, m_hovered == HitZone::Close ? kTextPrimary : kTextMuted);
-    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // Header (drawn after clipped scrollable content so scrolling never paints over header)
+    int bodyTop = Scale(52);
+    int savedBody = SaveDC(hdc);
+    IntersectClipRect(hdc, m_rightSide ? 1 : 0, bodyTop, m_rightSide ? w : (w - 1), h);
 
     // Samsung One UI Master Toggle Pill Bar
     bool isOn = !m_paused;
@@ -541,8 +543,8 @@ void ShieldPanel::Paint(HDC screenDc) {
     SetTextColor(hdc, kTextMuted);
     DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // Site Security Audit One UI Card
-    if (m_auditCardRect.bottom <= h - Scale(6)) {
+    // Site Security Audit One UI Card (always drawn; panel scrolls when window is short)
+    if (true) {
         FillSmoothRoundRect(hdc, m_auditCardRect, static_cast<float>(Scale(16)), kCardBg);
 
         int ax = m_auditCardRect.left + Scale(16);
@@ -626,6 +628,23 @@ void ShieldPanel::Paint(HDC screenDc) {
         }
     }
 
+    RestoreDC(hdc, savedBody);
+
+    // Sticky header bar above scrolled cards
+    RECT hdrBg = m_rightSide ? RECT{ 1, 0, w, bodyTop } : RECT{ 0, 0, w - 1, bodyTop };
+    FillRect(hdc, &hdrBg, m_bgBrush);
+    SelectObject(hdc, m_headerFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Ad Blocking", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_hovered == HitZone::Close) {
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hovered == HitZone::Close ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
     m_buf.End(screenDc, w, h);
@@ -672,6 +691,16 @@ LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 return 0;
             }
             break;
+
+        case WM_MOUSEWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
+            if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
+            m_scrollY = (std::clamp)(m_scrollY - step, 0, m_maxScrollY);
+            ComputeLayout();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
 
         case WM_MOUSEMOVE: {
             int x = static_cast<short>(LOWORD(lParam));

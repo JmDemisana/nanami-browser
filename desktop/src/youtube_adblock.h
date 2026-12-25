@@ -107,11 +107,15 @@ inline constexpr wchar_t kNanamiYouTubeAdblockScript[] = LR"NANAMI_YT(
     return obj;
   };
 
-  // 1. Intercept JSON.parse for YouTube player/search/browse payloads
+  // 1. Intercept JSON.parse for YouTube player/search/browse payloads (fast-path non-YT JSON)
   const origParse = JSON.parse;
   JSON.parse = function (...args) {
     const res = origParse.apply(this, args);
-    return window.__nanamiYtAdblockEnabled ? prune(res) : res;
+    if (!window.__nanamiYtAdblockEnabled || !res || typeof res !== 'object') return res;
+    if (res.adPlacements || res.playerAds || res.adSlots || res.contents || res.onResponseReceivedCommands || res.engagementPanels) {
+      return prune(res);
+    }
+    return res;
   };
 
   // 2. Intercept Response.prototype.json for fetch(/youtubei/v1/player|search|browse)
@@ -179,9 +183,23 @@ inline constexpr wchar_t kNanamiYouTubeAdblockScript[] = LR"NANAMI_YT(
 
   // 5. Fallback mute-safe instant-skip player guard
   let adMutedVideo = false;
+  let adSpedUp = false;
+  let savedPlaybackRate = 1;
+  const restoreHiddenAds = () => {
+    try {
+      const hidden = document.querySelectorAll('[data-nanami-ad-hidden="1"]');
+      for (let i = 0; i < hidden.length; i++) {
+        hidden[i].style.removeProperty('display');
+        delete hidden[i].dataset.nanamiAdHidden;
+      }
+    } catch {}
+  };
   const tick = () => {
     syncAdCss();
-    if (!window.__nanamiYtAdblockEnabled) return;
+    if (!window.__nanamiYtAdblockEnabled) {
+      restoreHiddenAds();
+      return;
+    }
     sweepDomAds();
     try {
       const player = document.querySelector('.html5-video-player');
@@ -196,14 +214,24 @@ inline constexpr wchar_t kNanamiYouTubeAdblockScript[] = LR"NANAMI_YT(
           if (isFinite(video.duration) && video.duration > 0) {
             video.currentTime = video.duration;
           } else {
+            if (!adSpedUp) {
+              savedPlaybackRate = (video.playbackRate > 0 && video.playbackRate <= 4) ? video.playbackRate : 1;
+              adSpedUp = true;
+            }
             video.playbackRate = 16;
           }
         }
         const skip = document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button,.ytp-ad-skip-button-slot button,button[id^="skip-button"],.ytp-ad-overlay-close-button');
         if (skip) skip.click();
-      } else if (adMutedVideo && video) {
-        video.muted = false;
-        adMutedVideo = false;
+      } else if (video) {
+        if (adMutedVideo) {
+          video.muted = false;
+          adMutedVideo = false;
+        }
+        if (adSpedUp) {
+          video.playbackRate = savedPlaybackRate || 1;
+          adSpedUp = false;
+        }
       }
     } catch {}
   };

@@ -291,7 +291,7 @@ void SettingsPanel::ComputeLayout() {
 
     if (m_searchEngineMode) {
         int addCardH = Scale(216);
-        int addTop = (std::max)(Scale(200), h - addCardH - pad);
+        int addTop = (std::max)(Scale(112), h - addCardH - pad);
         m_addCardRect = { pad, addTop, w - pad, addTop + addCardH };
 
         int editPadX = pad + Scale(12);
@@ -486,7 +486,11 @@ void SettingsPanel::ComputeLayout() {
     int contentBottom = (m_group1Rect.bottom + m_scrollY) + Scale(44);
     m_maxScrollY = (std::max)(0, contentBottom - h);
     if (m_scrollY > m_maxScrollY) {
+        int dy = m_scrollY - m_maxScrollY;
         m_scrollY = m_maxScrollY;
+        OffsetRect(&m_group0Rect, 0, dy);
+        OffsetRect(&m_group1Rect, 0, dy);
+        for (auto& r : m_rows) OffsetRect(&r.rect, 0, dy);
     }
 }
 
@@ -519,7 +523,9 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_hovered = SettingsItemId::None;
     Reposition(railWidthPx);
 
+    ResetOneUiTogglesForWindow(m_hwnd);
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -654,7 +660,7 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
     RestoreDC(hdc, saved);
 
     // Sticky header bar
-    RECT hdrBg{ 0, 0, w - 1, headerH };
+    RECT hdrBg = m_rightSide ? RECT{ 1, 0, w, headerH } : RECT{ 0, 0, w - 1, headerH };
     FillRect(hdc, &hdrBg, m_bgBrush);
     SelectObject(hdc, m_headerFont);
     SetTextColor(hdc, kTextPrimary);
@@ -722,7 +728,7 @@ void SettingsPanel::PaintSearchEngines(HDC hdc, int w, int h) {
     RestoreDC(hdc, saved);
 
     // Sticky header with Back arrow
-    RECT hdrBg{ 0, 0, w - 1, listTop };
+    RECT hdrBg = m_rightSide ? RECT{ 1, 0, w, listTop } : RECT{ 0, 0, w - 1, listTop };
     FillRect(hdc, &hdrBg, m_bgBrush);
     if (m_hoveredBack) {
         FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kCardHover);
@@ -904,7 +910,7 @@ void SettingsPanel::PaintSitePermissions(HDC hdc, int w, int h) {
     RestoreDC(hdc, saved);
 
     // Sticky header with Back arrow + title + Close + Search box
-    RECT hdrBg{ 0, 0, w - 1, listTop };
+    RECT hdrBg = m_rightSide ? RECT{ 1, 0, w, listTop } : RECT{ 0, 0, w - 1, listTop };
     FillRect(hdc, &hdrBg, m_bgBrush);
     if (m_hoveredBack) {
         FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kCardHover);
@@ -993,12 +999,19 @@ LRESULT CALLBACK SettingsPanel::ChildEditProc(
         else self->HandleAddCustomEngine();
         return 0;
     }
+    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, SettingsPanel::ChildEditProc, uIdSubclass);
+    }
     if (msg == WM_PAINT && self) {
         LRESULT res = DefSubclassProc(hwnd, msg, wParam, lParam);
         if (GetWindowTextLengthW(hwnd) == 0) {
             const wchar_t* ph = (uIdSubclass == 1)
                 ? L"Engine name (e.g. DuckDuckGo)"
                 : (uIdSubclass == 3 ? L"Search sites or permissions..." : L"https://example.com/search?q=%s");
+            HideCaret(hwnd);
             HDC hdc = GetDC(hwnd);
             if (hdc) {
                 RECT rc{};
@@ -1010,6 +1023,7 @@ LRESULT CALLBACK SettingsPanel::ChildEditProc(
                 SelectObject(hdc, oldF);
                 ReleaseDC(hwnd, hdc);
             }
+            ShowCaret(hwnd);
         }
         return res;
     }

@@ -284,7 +284,10 @@ inline std::wstring BuildElementModsScript() {
                 appliedEls.add(el);
                 keepContent.add(el);
               } else if (draftMode === 'html') {
-                if (el.innerHTML !== draftContent) el.innerHTML = draftContent;
+                if (el.dataset.nanamiAppliedHtml !== draftContent) {
+                  el.innerHTML = draftContent;
+                  el.dataset.nanamiAppliedHtml = draftContent;
+                }
                 el.dataset.nanamiElmod = '1';
                 appliedEls.add(el);
                 keepContent.add(el);
@@ -326,6 +329,7 @@ inline std::wstring BuildElementModsScript() {
         st.remove();
       }
     } finally {
+      if (observer) observer.takeRecords();
       applying = false;
     }
     if (uiOpen) updateHighlight();
@@ -696,9 +700,9 @@ inline std::wstring BuildElementModsScript() {
     updateHighlight();
   };
 
-  const selectElement = (el, existingRule) => {
+  const selectElement = (el, existingRule, keepStack) => {
     targetEl = el;
-    childStack = [];
+    if (!keepStack) childStack = [];
     if (existingRule) {
       editingId = existingRule.id || '';
       draftSelector = existingRule.selector || buildSelector(el);
@@ -818,7 +822,7 @@ inline std::wstring BuildElementModsScript() {
       parentBtn.onclick = () => {
         if (targetEl && isValidTarget(targetEl.parentElement)) {
           childStack.push(targetEl);
-          selectElement(targetEl.parentElement, null);
+          selectElement(targetEl.parentElement, null, true);
           renderUI();
         }
       };
@@ -827,7 +831,7 @@ inline std::wstring BuildElementModsScript() {
       childBtn.onclick = () => {
         const nxt = childStack.length ? childStack.pop() : (targetEl ? targetEl.firstElementChild : null);
         if (isValidTarget(nxt)) {
-          selectElement(nxt, null);
+          selectElement(nxt, null, true);
           renderUI();
         }
       };

@@ -203,6 +203,7 @@ void TranslatePanel::Show(int railWidthPx, const std::wstring& host, bool transl
     Reposition(railWidthPx);
 
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
+    if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -242,8 +243,8 @@ void TranslatePanel::Paint(HDC screenDc) {
     ComputeLayout();
     FillRect(hdc, &rc, m_bgBrush);
 
-    RECT rightBorder{ w - 1, 0, w, h };
-    FillRect(hdc, &rightBorder, m_divBrush);
+    RECT edgeBorder = m_rightSide ? RECT{ 0, 0, 1, h } : RECT{ w - 1, 0, w, h };
+    FillRect(hdc, &edgeBorder, m_divBrush);
 
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -368,8 +369,11 @@ LRESULT TranslatePanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             break;
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            m_scrollOffset -= (delta / WHEEL_DELTA) * Scale(44);
+            int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
+            if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
+            m_scrollOffset -= step;
             m_scrollOffset = (std::clamp)(m_scrollOffset, 0, m_maxScroll);
+            ComputeLayout();
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

@@ -379,6 +379,7 @@ inline std::wstring BuildNanamiErrorPageHtml(
     max-width: 460px;
     width: 100%;
     padding: 32px 24px;
+    box-sizing: border-box;
     text-align: center;
   }
   .nami-img {
@@ -403,9 +404,12 @@ inline std::wstring BuildNanamiErrorPageHtml(
   .host {
     color: #dbe4ff;
     font-weight: 500;
+    overflow-wrap: anywhere;
   }
   .err-pill {
     display: inline-block;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     margin: 0 0 24px;
     padding: 6px 12px;
     border-radius: 10px;

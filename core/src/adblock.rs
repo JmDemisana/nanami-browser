@@ -203,6 +203,8 @@ impl AdblockEngine {
                     || sel_part.contains(":upward(")
                     || sel_part.contains(":style(")
                     || sel_part.contains(":remove(")
+                    || sel_part.contains(":remove-attr(")
+                    || sel_part.contains(":remove-class(")
                     || sel_part.contains(":watch-attr(")
                     || sel_part.contains(":others(")
                     || sel_part.contains(":min-text-length(")
@@ -627,7 +629,7 @@ fn rule_matches(
         if rt_bit != MASK_POPUP {
             return false;
         }
-    } else if rule.type_mask != 0 && rt_bit != 0 && (rule.type_mask & rt_bit) == 0 {
+    } else if rule.type_mask != 0 && (rule.type_mask & rt_bit) == 0 {
         return false;
     }
     if !rule.deny_allow_domains.is_empty()
@@ -682,7 +684,15 @@ fn path_matches_wildcard(haystack: &str, pattern: &str) -> bool {
 }
 
 fn normalize_host(s: &str) -> String {
-    let h = s.trim().to_ascii_lowercase();
+    let mut h = s.trim().to_ascii_lowercase();
+    if let Some(rest) = h.strip_prefix('[') {
+        if let Some((ip6, _)) = rest.split_once(']') {
+            return ip6.to_string();
+        }
+    }
+    if let Some((no_port, _)) = h.split_once(':') {
+        h = no_port.to_string();
+    }
     let h = h.strip_prefix("www.").unwrap_or(&h);
     h.trim_matches('.').to_string()
 }
@@ -696,8 +706,7 @@ pub fn extract_host_lower(url: &str) -> String {
     };
     let auth = after.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = auth.rsplit('@').next().unwrap_or(auth);
-    let host = host_port.split(':').next().unwrap_or(host_port);
-    normalize_host(host)
+    normalize_host(host_port)
 }
 
 fn check_host_hierarchy(host: &str, set: &HashSet<String>) -> bool {

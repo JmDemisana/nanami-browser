@@ -183,9 +183,12 @@ pub fn resolve_input_with_engine(
         };
     }
 
-    // 4. Localhost, IPv4, or host:port without scheme -> http://
+    // 4. Localhost, IPv4, IPv6, or explicit domain:port without scheme
     if !trimmed.contains(char::is_whitespace) && is_local_or_ip_authority(trimmed) {
-        let url = format!("http://{trimmed}");
+        let authority = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+        let is_443 = authority.ends_with(":443");
+        let scheme = if is_443 { "https" } else { "http" };
+        let url = format!("{scheme}://{trimmed}");
         let host = format_display_host(&url);
         return ResolvedNavigation {
             url,
@@ -336,6 +339,22 @@ fn has_explicit_scheme(s: &str) -> bool {
 
 fn is_local_or_ip_authority(s: &str) -> bool {
     let authority = s.split(['/', '?', '#']).next().unwrap_or("");
+    // Bracketed IPv6 literal, e.g. [::1] or [::1]:8080
+    if let Some(rest) = authority.strip_prefix('[') {
+        if let Some((ip6, tail)) = rest.split_once(']') {
+            if ip6.contains(':')
+                && ip6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
+                && (tail.is_empty()
+                    || tail
+                        .strip_prefix(':')
+                        .map(|p| !p.is_empty() && p.parse::<u16>().is_ok())
+                        .unwrap_or(false))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     let host = authority.split(':').next().unwrap_or("");
     if host.eq_ignore_ascii_case("localhost") {
         return true;
@@ -345,14 +364,12 @@ fn is_local_or_ip_authority(s: &str) -> bool {
     if octets.len() == 4 && octets.iter().all(|o| !o.is_empty() && o.parse::<u8>().is_ok()) {
         return true;
     }
-    // Check explicit host:port where port is numeric (e.g. myserver:3000)
+    // Only treat host:port as URL if host itself is a valid domain (prevents "12:30", "error:404", "john:316" from becoming URLs)
     if let Some((h, port_str)) = authority.split_once(':') {
-        if !h.is_empty()
-            && !port_str.is_empty()
+        if !port_str.is_empty()
             && port_str.bytes().all(|b| b.is_ascii_digit())
             && port_str.parse::<u16>().is_ok()
-            && h.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+            && looks_like_domain(h)
         {
             return true;
         }
@@ -382,7 +399,8 @@ fn looks_like_domain(s: &str) -> bool {
         }
     }
     let tld = labels.last().copied().unwrap_or("");
-    tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic())
+    (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+        || (tld.len() > 4 && tld.to_ascii_lowercase().starts_with("xn--"))
 }
 
 #[cfg(test)]

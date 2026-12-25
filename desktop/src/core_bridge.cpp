@@ -106,7 +106,19 @@ ResolvedNav CoreBridge::ResolveInput(std::wstring_view raw) const {
     if (trimmed.find(L' ') == std::wstring::npos && trimmed.find(L'.') != std::wstring::npos) {
         return { L"https://" + trimmed, L"Open " + trimmed, NavKind::Url };
     }
-    return { L"https://www.bing.com/search?q=" + trimmed, L"Search Bing", NavKind::Search };
+    std::string qUtf8 = WideToUtf8(trimmed);
+    std::wstring encoded;
+    static const wchar_t kHex[] = L"0123456789ABCDEF";
+    for (unsigned char b : qUtf8) {
+        if ((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~') {
+            encoded.push_back(static_cast<wchar_t>(b));
+        } else {
+            encoded.push_back(L'%');
+            encoded.push_back(kHex[b >> 4]);
+            encoded.push_back(kHex[b & 0x0F]);
+        }
+    }
+    return { L"https://www.bing.com/search?q=" + encoded, L"Search Bing", NavKind::Search };
 }
 
 void CoreBridge::SetSearchEngine(std::wstring_view name, std::wstring_view urlTemplate) const {

@@ -374,20 +374,26 @@ inline SpotlightInstantAnswer TryEvaluateInstantMath(const std::wstring& raw) {
     if (pctOf != std::wstring::npos) {
         std::wstring aStr = detail::TrimStrW(low.substr(0, pctOf));
         std::wstring bStr = detail::TrimStrW(low.substr(pctOf + 5));
-        try {
-            double a = std::stod(aStr);
-            double b = std::stod(bStr);
-            std::wstring fmt = detail::FormatNumberW((a / 100.0) * b);
-            if (!fmt.empty()) {
-                out.valid = true;
-                out.isMath = true;
-                out.badge = L"MATH";
-                out.title = fmt;
-                out.subtitle = trimmed + L" = " + fmt + L"  |  Click to copy";
-                out.copyText = fmt;
-                return out;
-            }
-        } catch (...) {}
+        if (!aStr.empty() && !bStr.empty()) {
+            try {
+                size_t consumedA = 0;
+                size_t consumedB = 0;
+                double a = std::stod(aStr, &consumedA);
+                double b = std::stod(bStr, &consumedB);
+                if (consumedA == aStr.size() && consumedB == bStr.size()) {
+                    std::wstring fmt = detail::FormatNumberW((a / 100.0) * b);
+                    if (!fmt.empty()) {
+                        out.valid = true;
+                        out.isMath = true;
+                        out.badge = L"MATH";
+                        out.title = fmt;
+                        out.subtitle = trimmed + L" = " + fmt + L"  |  Click to copy";
+                        out.copyText = fmt;
+                        return out;
+                    }
+                }
+            } catch (...) {}
+        }
     }
 
     // 3. Strip leading "=" if user typed "= 2+2"

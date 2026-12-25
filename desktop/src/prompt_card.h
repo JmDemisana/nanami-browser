@@ -28,6 +28,7 @@ public:
     );
     void DismissCancel();
     bool IsVisible() const;
+    bool WasDismissed() const { return m_wasDismissed; }
     void Reposition(int railWidthPx);
 
 private:
@@ -37,7 +38,7 @@ private:
     void RebuildResources();
     void ComputeLayout();
     void Paint(HDC hdc);
-    void Resolve(bool accepted);
+    void Resolve(bool accepted, bool dismissed = false);
     int Scale(int px) const;
 
     HWND m_owner = nullptr;
@@ -47,6 +48,8 @@ private:
     int m_railWidth = 42;
     bool m_rightSide = false;
     bool m_destructive = false;
+    bool m_wasDismissed = false;
+    bool m_isResolving = false;
     int m_hoveredBtn = 0; // 1 = primary, 2 = secondary
     bool m_trackingMouse = false;
 

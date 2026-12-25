@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <string>
 #include <unordered_map>
 
 struct NanamiCachedFormat {
@@ -115,6 +116,10 @@ public:
 
     void Reset() {
         FlushNanamiDWrite();
+        if (m_dc && m_oldBmp) {
+            SelectObject(m_dc, m_oldBmp);
+            m_oldBmp = nullptr;
+        }
         if (m_bmp) { DeleteObject(m_bmp); m_bmp = nullptr; }
         if (m_dc) { DeleteDC(m_dc); m_dc = nullptr; }
         m_w = 0;
@@ -126,6 +131,7 @@ public:
         if (!m_dc || m_w != w || m_h != h) {
             Reset();
             m_dc = CreateCompatibleDC(screenDc);
+            if (!m_dc) return screenDc;
             BITMAPINFO bmi{};
             bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bmi.bmiHeader.biWidth = w;
@@ -138,7 +144,11 @@ public:
             if (!m_bmp) {
                 m_bmp = CreateCompatibleBitmap(screenDc, w, h);
             }
-            SelectObject(m_dc, m_bmp);
+            if (!m_bmp) {
+                Reset();
+                return screenDc;
+            }
+            m_oldBmp = SelectObject(m_dc, m_bmp);
             m_w = w;
             m_h = h;
         }
@@ -155,6 +165,7 @@ public:
 private:
     HDC m_dc = nullptr;
     HBITMAP m_bmp = nullptr;
+    HGDIOBJ m_oldBmp = nullptr;
     int m_w = 0;
     int m_h = 0;
 };
@@ -278,6 +289,21 @@ inline void CALLBACK TimerProc(HWND hwnd, UINT, UINT_PTR idEvent, DWORD) {
 
 } // namespace nanami_toggle_anim
 
+inline void ResetOneUiTogglesForWindow(HWND hwnd) {
+    if (!hwnd) return;
+    auto& map = nanami_toggle_anim::Store();
+    for (auto it = map.begin(); it != map.end(); ) {
+        if (it->second.hwnd == hwnd) {
+            it = map.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (IsWindow(hwnd)) {
+        KillTimer(hwnd, nanami_toggle_anim::kTimerId);
+    }
+}
+
 inline void DrawOneUiToggleAnimated(
     HWND hwnd, HDC hdc, uint64_t key, RECT trackRc, bool isOn,
     COLORREF onTrack, COLORREF offTrack, COLORREF thumbColor, int insetPx
@@ -292,7 +318,7 @@ inline void DrawOneUiToggleAnimated(
     float target = isOn ? 1.0f : 0.0f;
 
     auto it = map.find(fullKey);
-    if (it == map.end() || (now - it->second.lastDrawTick) > 350ULL) {
+    if (it == map.end()) {
         nanami_toggle_anim::Entry e;
         e.hwnd = hwnd;
         e.startVal = target;
@@ -411,8 +437,27 @@ inline int NanamiDrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, 
     float maxW = (lprc->right > lprc->left) ? static_cast<float>(lprc->right - lprc->left) : 100000.0f;
     float maxH = calcOnly ? 100000.0f : static_cast<float>((std::max)(1L, lprc->bottom - lprc->top));
 
+    std::wstring sanitized;
+    LPCWSTR drawPtr = lpchText;
+    if (singleLine) {
+        bool hasBreak = false;
+        for (int i = 0; i < len; ++i) {
+            if (lpchText[i] == L'\r' || lpchText[i] == L'\n') {
+                hasBreak = true;
+                break;
+            }
+        }
+        if (hasBreak) {
+            sanitized.assign(lpchText, static_cast<size_t>(len));
+            for (wchar_t& ch : sanitized) {
+                if (ch == L'\r' || ch == L'\n') ch = L' ';
+            }
+            drawPtr = sanitized.c_str();
+        }
+    }
+
     IDWriteTextLayout* layout = nullptr;
-    if (FAILED(dw.dwFactory->CreateTextLayout(lpchText, static_cast<UINT32>(len), cached.fmt, maxW, maxH, &layout)) || !layout) {
+    if (FAILED(dw.dwFactory->CreateTextLayout(drawPtr, static_cast<UINT32>(len), cached.fmt, maxW, maxH, &layout)) || !layout) {
         FlushNanamiDWrite();
         return ::DrawTextW(hdc, lpchText, cchText, lprc, format);
     }
@@ -505,6 +550,21 @@ inline BOOL NanamiDrawIconEx(HDC hdc, int x, int y, HICON hIcon, int cx, int cy,
     return ::DrawIconEx(hdc, x, y, hIcon, cx, cy, step, hbr, flags);
 }
 
+inline int NanamiIntersectClipRect(HDC hdc, int left, int top, int right, int bottom) {
+    FlushNanamiDWrite();
+    return ::IntersectClipRect(hdc, left, top, right, bottom);
+}
+
+inline int NanamiSelectClipRgn(HDC hdc, HRGN hrgn) {
+    FlushNanamiDWrite();
+    return ::SelectClipRgn(hdc, hrgn);
+}
+
+inline BOOL NanamiRestoreDC(HDC hdc, int nSavedDC) {
+    FlushNanamiDWrite();
+    return ::RestoreDC(hdc, nSavedDC);
+}
+
 #ifndef DrawTextW
 #define DrawTextW NanamiDrawTextW
 #endif
@@ -522,4 +582,13 @@ inline BOOL NanamiDrawIconEx(HDC hdc, int x, int y, HICON hIcon, int cx, int cy,
 #endif
 #ifndef DrawIconEx
 #define DrawIconEx NanamiDrawIconEx
+#endif
+#ifndef IntersectClipRect
+#define IntersectClipRect NanamiIntersectClipRect
+#endif
+#ifndef SelectClipRgn
+#define SelectClipRgn NanamiSelectClipRgn
+#endif
+#ifndef RestoreDC
+#define RestoreDC NanamiRestoreDC
 #endif

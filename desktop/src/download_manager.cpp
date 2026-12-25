@@ -1140,13 +1140,17 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
 
             std::wstring hdrs;
             int64_t resumePos = seg->start + seg->downloaded.load();
-            if (multiSegment || (task->supportsRanges.load() && seg->downloaded.load() > 0)) {
+            bool sentRange = multiSegment || (task->supportsRanges.load() && seg->downloaded.load() > 0);
+            if (sentRange) {
                 hdrs += L"Range: bytes=" + std::to_wstring(resumePos) + L"-";
                 if (seg->end >= seg->start) hdrs += std::to_wstring(seg->end);
                 hdrs += L"\r\n";
             }
             if (!task->cookieHeader.empty()) {
-                hdrs += L"Cookie: " + task->cookieHeader + L"\r\n";
+                CrackedUrl origParts = CrackUrlW(task->url);
+                if (_wcsicmp(parts.host.c_str(), origParts.host.c_str()) == 0) {
+                    hdrs += L"Cookie: " + task->cookieHeader + L"\r\n";
+                }
             }
 
             bool ok = false;
@@ -1165,7 +1169,15 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
                     rangeRejected = true;
                 }
                 if (statusOk) {
-                    if (!multiSegment && task->totalBytes.load() <= 0) {
+                    bool restartedFromZero = false;
+                    if (!multiSegment && sentRange && status == 200) {
+                        // Server ignored Range header and resent from byte 0; restart cleanly from 0 to avoid corruption
+                        restartedFromZero = true;
+                        resumePos = 0;
+                        seg->downloaded = 0;
+                        task->downloadedBytes = 0;
+                    }
+                    if (!multiSegment && (task->totalBytes.load() <= 0 || restartedFromZero)) {
                         std::wstring cl = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_LENGTH);
                         if (!cl.empty()) {
                             int64_t total = _wcstoi64(cl.c_str(), nullptr, 10);
@@ -1183,6 +1195,11 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
                         nullptr
                     );
                     if (hFile != INVALID_HANDLE_VALUE) {
+                        if (restartedFromZero) {
+                            LARGE_INTEGER zero{};
+                            SetFilePointerEx(hFile, zero, nullptr, FILE_BEGIN);
+                            SetEndOfFile(hFile);
+                        }
                         std::vector<char> buf(64 * 1024);
                         int64_t writeOffset = resumePos;
                         ok = true;
@@ -1200,6 +1217,16 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
                             writeOffset += bytesRead;
                             seg->downloaded += bytesRead;
                             task->downloadedBytes += bytesRead;
+                        }
+                        if (ok && !task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load() && !rangeRejected.load()) {
+                            if (seg->end >= seg->start) {
+                                int64_t expectedSegLen = (seg->end - seg->start) + 1;
+                                if (seg->downloaded.load() < expectedSegLen) {
+                                    ok = false;
+                                }
+                            } else if (!multiSegment && task->totalBytes.load() > 0 && task->downloadedBytes.load() < task->totalBytes.load()) {
+                                ok = false;
+                            }
                         }
                         CloseHandle(hFile);
                     }
@@ -1288,6 +1315,7 @@ void DownloadManager::ResumeDownload(int id) {
             if (t->id == id) {
                 auto st = static_cast<DownloadStatus>(t->status.load());
                 if (st == DownloadStatus::Paused || st == DownloadStatus::Failed) {
+                    t->status = static_cast<int>(DownloadStatus::Connecting);
                     target = t;
                 }
                 break;
@@ -1339,6 +1367,11 @@ void DownloadManager::RetryDownload(int id) {
         std::lock_guard<std::mutex> lk(m_mutex);
         for (auto& t : m_tasks) {
             if (t->id == id) {
+                auto st = static_cast<DownloadStatus>(t->status.load());
+                if (st == DownloadStatus::Connecting || st == DownloadStatus::Downloading) {
+                    break;
+                }
+                t->status = static_cast<int>(DownloadStatus::Connecting);
                 target = t;
                 target->downloadedBytes = 0;
                 std::lock_guard<std::mutex> mlk(target->metaMutex);

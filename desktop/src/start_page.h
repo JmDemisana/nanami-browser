@@ -12,7 +12,7 @@ inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& bu
 <style>
   html, body {
     margin: 0;
-    height: 100%;
+    min-height: 100%;
     background: #000000;
     color: #ffffff;
     font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -117,9 +117,9 @@ inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& bu
         html += L"\n  <div class=\"wn-card\" id=\"wn-card\">"
             L"<div class=\"wn-head\"><span class=\"wn-badge\">What's New</span><span class=\"wn-ver\">" + safeLabel + L"</span></div>"
             L"<ul class=\"wn-list\">"
-            L"<li>Fixed DirectWrite z-order flush for favicons, borders &amp; extension icons</li>"
-            L"<li>Crisper ClearType text in Find bar, Site permissions &amp; all panel inputs</li>"
-            L"<li>Auto-clear Find bar on navigation &amp; safer minimize / multi-DPI panel layout</li>"
+            L"<li>Deep audit polish: DirectWrite clip flush, touchpad scroll &amp; smooth One UI toggles</li>"
+            L"<li>Upgraded Find in page (scrolls inside apps/Shadow DOM) &amp; Spotlight fixes</li>"
+            L"<li>Hardened downloads, extension security, YouTube adblock &amp; in-place updater</li>"
             L"</ul>"
             L"<div class=\"wn-actions\"><button type=\"button\" class=\"wn-btn\" id=\"wn-dismiss\">Don't show until next update</button></div>"
             L"</div>\n";
@@ -141,11 +141,15 @@ inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& bu
     }
     document.addEventListener('keydown', (e) => {
       if (!window.chrome || !window.chrome.webview) return;
+      if (e.isComposing) return;
       if (e.ctrlKey || e.altKey || e.metaKey) {
         if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'v' || e.key === 'V')) {
           e.preventDefault();
           window.chrome.webview.postMessage('START_PASTE:');
         }
+        return;
+      }
+      if (e.key === ' ' && document.activeElement && document.activeElement.tagName === 'BUTTON') {
         return;
       }
       if (e.key && e.key.length === 1) {
