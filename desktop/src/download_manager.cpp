@@ -407,7 +407,7 @@ int DownloadManager::RegisterExternalDownload(
         seg->end = totalBytes > 0 ? (totalBytes - 1) : -1;
         seg->downloaded = 0;
         task->segments.push_back(std::move(seg));
-        task->statusDetail = L"Direct stream";
+        task->statusDetail = L"Direct";
         m_tasks.insert(m_tasks.begin(), task);
         SaveHistoryLocked();
     }
@@ -975,16 +975,20 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
 
     if (!isResume || task->segments.empty() || forceSingleStream) {
         if (forceSingleStream) {
-            // Single-stream fallback: skip ProbeDownloadUrl to avoid burning a rotating/rate-limited token
+            // Single-stream fallback: skip ProbeDownloadUrl to avoid burning a rotating/rate-limited token,
+            // while preserving any known totalBytes as a progress hint until Content-Length arrives.
             task->finalUrl = task->url;
             task->supportsRanges = false;
-            task->totalBytes = 0;
             task->downloadedBytes = 0;
             {
                 std::lock_guard<std::mutex> mlk(task->metaMutex);
-                task->statusDetail = L"Single-stream fallback";
+                task->statusDetail = L"Single stream";
             }
         } else {
+            {
+                std::lock_guard<std::mutex> mlk(task->metaMutex);
+                task->statusDetail.clear();
+            }
             ProbeInfo probe = ProbeDownloadUrl(task->url, task->userAgent, task->cookieHeader);
             if (task->cancelRequested.load() || m_shuttingDown.load()) {
                 task->status = static_cast<int>(DownloadStatus::Canceled);
@@ -1026,13 +1030,13 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
             } else {
                 auto seg = std::make_shared<SegmentRuntime>();
                 seg->start = 0;
-                seg->end = total > 0 ? (total - 1) : -1;
+                seg->end = (!forceSingleStream && total > 0) ? (total - 1) : -1;
                 seg->downloaded = 0;
                 task->segments.push_back(std::move(seg));
             }
         }
 
-        // Create and pre-allocate file cleanly
+        // Create and pre-allocate file cleanly (skip pre-allocating on single-stream fallback)
         HANDLE hInit = CreateFileW(
             task->savePath.c_str(),
             GENERIC_WRITE,
@@ -1051,13 +1055,16 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
             NotifyChanged();
             return;
         }
-        if (total > 0) {
+        if (!forceSingleStream && total > 0) {
             LARGE_INTEGER li{};
             li.QuadPart = total;
             SetFilePointerEx(hInit, li, nullptr, FILE_BEGIN);
             SetEndOfFile(hInit);
         }
         CloseHandle(hInit);
+    } else {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        task->statusDetail.clear();
     }
 
     task->status = static_cast<int>(DownloadStatus::Downloading);
@@ -1109,136 +1116,185 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
     std::vector<std::thread> workers;
     workers.reserve(segs.size());
     for (auto& seg : segs) {
-        workers.emplace_back([this, task, seg, cu, multiSegment, &anyFailed, &rangeRejected]() {
+        workers.emplace_back([this, task, seg, cu, multiSegment, forceSingleStream, &anyFailed, &rangeRejected]() {
             int64_t segLen = (seg->end >= seg->start) ? (seg->end - seg->start + 1) : -1;
             if (segLen > 0 && seg->downloaded.load() >= segLen) {
                 return; // Segment already finished before pause
             }
 
-            std::wstring agent = task->userAgent.empty() ? L"NanamiBrowser/Rotator" : task->userAgent;
-            HINTERNET hSession = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-            if (!hSession) { anyFailed = true; return; }
-            WinHttpSetTimeouts(hSession, 12000, 12000, 20000, 30000);
-            DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-            WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
-
-            HINTERNET hConnect = WinHttpConnect(hSession, cu.host.c_str(), cu.port, 0);
-            if (!hConnect) {
-                WinHttpCloseHandle(hSession);
-                anyFailed = true;
-                return;
-            }
-
-            DWORD flags = cu.https ? WINHTTP_FLAG_SECURE : 0;
-            HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", cu.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-            if (!hReq) {
-                WinHttpCloseHandle(hConnect);
-                WinHttpCloseHandle(hSession);
-                anyFailed = true;
-                return;
-            }
-
-            std::wstring hdrs;
-            int64_t resumePos = seg->start + seg->downloaded.load();
-            bool sentRange = multiSegment || (task->supportsRanges.load() && seg->downloaded.load() > 0);
-            if (sentRange) {
-                hdrs += L"Range: bytes=" + std::to_wstring(resumePos) + L"-";
-                if (seg->end >= seg->start) hdrs += std::to_wstring(seg->end);
-                hdrs += L"\r\n";
-            }
-            if (!task->cookieHeader.empty()) {
-                CrackedUrl origParts = CrackUrlW(task->url);
-                if (cu.https == origParts.https && cu.port == origParts.port && _wcsicmp(cu.host.c_str(), origParts.host.c_str()) == 0) {
-                    hdrs += L"Cookie: " + task->cookieHeader + L"\r\n";
-                }
-            }
-
+            constexpr int kMaxConsecutiveFailures = 4;
+            constexpr int kMaxTotalAttempts = 12;
+            int consecutiveFailures = 0;
+            int totalAttempts = 0;
             bool ok = false;
-            if (WinHttpSendRequest(
-                    hReq,
-                    hdrs.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrs.c_str(),
-                    static_cast<DWORD>(hdrs.size()),
-                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-                WinHttpReceiveResponse(hReq, nullptr)) {
-                DWORD status = 0;
-                DWORD stSz = sizeof(status);
-                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSz, WINHTTP_NO_HEADER_INDEX);
 
-                bool statusOk = multiSegment ? (status == 206) : (status >= 200 && status < 300);
-                if (multiSegment && !statusOk) {
-                    rangeRejected = true;
+            while (totalAttempts < kMaxTotalAttempts && consecutiveFailures < kMaxConsecutiveFailures) {
+                if (task->cancelRequested.load() || task->pauseRequested.load() || m_shuttingDown.load() || rangeRejected.load()) {
+                    break;
                 }
-                if (statusOk) {
-                    bool restartedFromZero = false;
-                    if (!multiSegment && sentRange && status == 200) {
-                        // Server ignored Range header and resent from byte 0; restart cleanly from 0 to avoid corruption
-                        restartedFromZero = true;
-                        resumePos = 0;
-                        seg->downloaded = 0;
-                        task->downloadedBytes = 0;
-                    }
-                    if (!multiSegment && (task->totalBytes.load() <= 0 || restartedFromZero)) {
-                        std::wstring cl = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_LENGTH);
-                        if (!cl.empty()) {
-                            int64_t total = _wcstoi64(cl.c_str(), nullptr, 10);
-                            if (total > 0) task->totalBytes = total;
+                if (segLen > 0 && seg->downloaded.load() >= segLen) {
+                    ok = true;
+                    break;
+                }
+                if (totalAttempts > 0) {
+                    int delayMs = (std::min)(5000, 1000 * (std::max)(1, consecutiveFailures));
+                    for (int slept = 0; slept < delayMs; slept += 100) {
+                        if (task->cancelRequested.load() || task->pauseRequested.load() || m_shuttingDown.load() || rangeRejected.load()) {
+                            break;
                         }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     }
+                    if (task->cancelRequested.load() || task->pauseRequested.load() || m_shuttingDown.load() || rangeRejected.load()) {
+                        break;
+                    }
+                }
+                ++totalAttempts;
+                int64_t beforeAttempt = seg->downloaded.load();
+                bool attemptOk = false;
 
-                    HANDLE hFile = CreateFileW(
-                        task->savePath.c_str(),
-                        GENERIC_WRITE,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        nullptr,
-                        OPEN_EXISTING,
-                        FILE_ATTRIBUTE_NORMAL,
-                        nullptr
-                    );
-                    if (hFile != INVALID_HANDLE_VALUE) {
-                        if (restartedFromZero) {
-                            LARGE_INTEGER zero{};
-                            SetFilePointerEx(hFile, zero, nullptr, FILE_BEGIN);
-                            SetEndOfFile(hFile);
-                        }
-                        std::vector<char> buf(64 * 1024);
-                        int64_t writeOffset = resumePos;
-                        ok = true;
-                        while (!task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load() && !rangeRejected.load()) {
-                            DWORD bytesRead = 0;
-                            if (!WinHttpReadData(hReq, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead)) {
-                                ok = false;
-                                break;
+                std::wstring agent = task->userAgent.empty() ? L"NanamiBrowser/Rotator" : task->userAgent;
+                HINTERNET hSession = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+                if (hSession) {
+                    WinHttpSetTimeouts(hSession, 12000, 12000, 20000, 45000);
+                    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+                    WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+
+                    HINTERNET hConnect = WinHttpConnect(hSession, cu.host.c_str(), cu.port, 0);
+                    if (hConnect) {
+                        DWORD flags = cu.https ? WINHTTP_FLAG_SECURE : 0;
+                        HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", cu.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+                        if (hReq) {
+                            std::wstring hdrs;
+                            int64_t resumePos = seg->start + seg->downloaded.load();
+                            bool sentRange = multiSegment || (task->supportsRanges.load() && seg->downloaded.load() > 0);
+                            if (sentRange) {
+                                hdrs += L"Range: bytes=" + std::to_wstring(resumePos) + L"-";
+                                if (seg->end >= seg->start) hdrs += std::to_wstring(seg->end);
+                                hdrs += L"\r\n";
                             }
-                            if (bytesRead == 0) break;
-                            if (!WriteAtOffset(hFile, writeOffset, buf.data(), bytesRead)) {
-                                ok = false;
-                                break;
-                            }
-                            writeOffset += bytesRead;
-                            seg->downloaded += bytesRead;
-                            task->downloadedBytes += bytesRead;
-                        }
-                        if (ok && !task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load() && !rangeRejected.load()) {
-                            if (seg->end >= seg->start) {
-                                int64_t expectedSegLen = (seg->end - seg->start) + 1;
-                                if (seg->downloaded.load() < expectedSegLen) {
-                                    ok = false;
+                            if (!task->cookieHeader.empty()) {
+                                CrackedUrl origParts = CrackUrlW(task->url);
+                                if (cu.https == origParts.https && cu.port == origParts.port && _wcsicmp(cu.host.c_str(), origParts.host.c_str()) == 0) {
+                                    hdrs += L"Cookie: " + task->cookieHeader + L"\r\n";
                                 }
-                            } else if (!multiSegment && task->totalBytes.load() > 0 && task->downloadedBytes.load() < task->totalBytes.load()) {
-                                ok = false;
                             }
+
+                            if (WinHttpSendRequest(
+                                    hReq,
+                                    hdrs.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrs.c_str(),
+                                    static_cast<DWORD>(hdrs.size()),
+                                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                                WinHttpReceiveResponse(hReq, nullptr)) {
+                                DWORD status = 0;
+                                DWORD stSz = sizeof(status);
+                                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSz, WINHTTP_NO_HEADER_INDEX);
+
+                                bool statusOk = multiSegment ? (status == 206) : (status >= 200 && status < 300);
+                                if (multiSegment && !statusOk) {
+                                    bool isTransientHttp = (status == 429 || status == 500 || status == 502 || status == 503 || status == 504);
+                                    if (!isTransientHttp) {
+                                        rangeRejected = true;
+                                    }
+                                }
+                                if (statusOk) {
+                                    bool restartedFromZero = false;
+                                    if (!multiSegment && sentRange && status == 200) {
+                                        // Server ignored Range header and resent from byte 0; restart cleanly from 0 to avoid corruption
+                                        restartedFromZero = true;
+                                        resumePos = 0;
+                                        seg->downloaded = 0;
+                                        task->downloadedBytes = 0;
+                                    }
+                                    if (!multiSegment && (task->totalBytes.load() <= 0 || restartedFromZero || forceSingleStream)) {
+                                        std::wstring cl = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_LENGTH);
+                                        if (!cl.empty()) {
+                                            int64_t total = _wcstoi64(cl.c_str(), nullptr, 10);
+                                            if (total > 0) task->totalBytes = total;
+                                        }
+                                    }
+
+                                    HANDLE hFile = CreateFileW(
+                                        task->savePath.c_str(),
+                                        GENERIC_WRITE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr,
+                                        OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL,
+                                        nullptr
+                                    );
+                                    if (hFile != INVALID_HANDLE_VALUE) {
+                                        if (restartedFromZero) {
+                                            LARGE_INTEGER zero{};
+                                            SetFilePointerEx(hFile, zero, nullptr, FILE_BEGIN);
+                                            SetEndOfFile(hFile);
+                                        }
+                                        std::vector<char> buf(64 * 1024);
+                                        int64_t writeOffset = resumePos;
+                                        attemptOk = true;
+                                        while (!task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load() && !rangeRejected.load()) {
+                                            DWORD bytesRead = 0;
+                                            if (!WinHttpReadData(hReq, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead)) {
+                                                attemptOk = false;
+                                                break;
+                                            }
+                                            if (bytesRead == 0) break;
+                                            if (segLen > 0) {
+                                                int64_t rem = segLen - seg->downloaded.load();
+                                                if (rem <= 0) break;
+                                                if (static_cast<int64_t>(bytesRead) > rem) {
+                                                    bytesRead = static_cast<DWORD>(rem);
+                                                }
+                                            }
+                                            if (!WriteAtOffset(hFile, writeOffset, buf.data(), bytesRead)) {
+                                                attemptOk = false;
+                                                break;
+                                            }
+                                            writeOffset += bytesRead;
+                                            seg->downloaded += bytesRead;
+                                            task->downloadedBytes += bytesRead;
+                                        }
+                                        if (attemptOk && !task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load() && !rangeRejected.load()) {
+                                            if (seg->end >= seg->start) {
+                                                int64_t expectedSegLen = (seg->end - seg->start) + 1;
+                                                if (seg->downloaded.load() < expectedSegLen) {
+                                                    attemptOk = false;
+                                                }
+                                            } else if (!multiSegment && task->totalBytes.load() > 0 && task->downloadedBytes.load() < task->totalBytes.load()) {
+                                                attemptOk = false;
+                                            }
+                                        }
+                                        CloseHandle(hFile);
+                                    }
+                                }
+                            }
+                            WinHttpCloseHandle(hReq);
                         }
-                        CloseHandle(hFile);
+                        WinHttpCloseHandle(hConnect);
                     }
+                    WinHttpCloseHandle(hSession);
+                }
+
+                if (attemptOk) {
+                    ok = true;
+                    break;
+                }
+                if (rangeRejected.load() || task->cancelRequested.load() || task->pauseRequested.load() || m_shuttingDown.load()) {
+                    break;
+                }
+                if (!multiSegment && !task->supportsRanges.load() && seg->downloaded.load() > 0) {
+                    break;
+                }
+                int64_t gained = seg->downloaded.load() - beforeAttempt;
+                if (gained > 0) {
+                    consecutiveFailures = 1;
+                } else {
+                    ++consecutiveFailures;
                 }
             }
 
             if (!ok && !task->cancelRequested.load() && !task->pauseRequested.load()) {
                 anyFailed = true;
             }
-            WinHttpCloseHandle(hReq);
-            WinHttpCloseHandle(hConnect);
-            WinHttpCloseHandle(hSession);
         });
     }
 
@@ -1249,9 +1305,14 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
     if (speedThread.joinable()) speedThread.join();
     task->speedBytesPerSec = 0.0;
 
-    // Automatic single-stream fallback when parallel Range requests are rejected or fail on rotating/rate-limited links
-    if (multiSegment && !forceSingleStream && (rangeRejected.load() || anyFailed.load()) &&
-        !task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load()) {
+    // Automatic single-stream fallback only when parallel Range is rejected or fails early
+    // (never discard gigabytes of valid multi-segment progress on a late transient drop)
+    constexpr int64_t kMaxFallbackDiscardBytes = 16LL * 1024 * 1024;
+    bool shouldFallback = multiSegment && !forceSingleStream &&
+        !task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load() &&
+        ((rangeRejected.load() && task->downloadedBytes.load() < kMaxFallbackDiscardBytes) ||
+         (anyFailed.load() && task->downloadedBytes.load() == 0));
+    if (shouldFallback) {
         RunTask(task, false, true);
         return;
     }
@@ -1363,6 +1424,7 @@ void DownloadManager::CancelDownload(int id) {
 
 void DownloadManager::RetryDownload(int id) {
     std::shared_ptr<DownloadTask> target;
+    bool canResume = false;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         for (auto& t : m_tasks) {
@@ -1373,15 +1435,24 @@ void DownloadManager::RetryDownload(int id) {
                 }
                 t->status = static_cast<int>(DownloadStatus::Connecting);
                 target = t;
-                target->downloadedBytes = 0;
                 std::lock_guard<std::mutex> mlk(target->metaMutex);
-                target->segments.clear();
                 target->errorMessage.clear();
+                canResume = (st == DownloadStatus::Failed) &&
+                    target->ytFormat.empty() &&
+                    target->supportsRanges.load() &&
+                    !target->segments.empty() &&
+                    target->downloadedBytes.load() > 0 &&
+                    !target->savePath.empty() &&
+                    (GetFileAttributesW(target->savePath.c_str()) != INVALID_FILE_ATTRIBUTES);
+                if (!canResume) {
+                    target->downloadedBytes = 0;
+                    target->segments.clear();
+                }
                 break;
             }
         }
     }
-    if (target) LaunchTaskThread(target, false);
+    if (target) LaunchTaskThread(target, canResume);
 }
 
 void DownloadManager::RemoveDownload(int id) {

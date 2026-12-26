@@ -492,14 +492,20 @@ void DownloadsPanel::Paint(HDC screenDc) {
                 }
                 subCol = kOneUiBlue;
             } else if (item.status == DownloadStatus::Downloading) {
-                if (!item.statusDetail.empty()) {
+                bool isPhaseMsg = !item.statusDetail.empty() &&
+                    (item.downloadedBytes <= 0 || item.statusDetail.find(L"...") != std::wstring::npos);
+                if (isPhaseMsg) {
                     sub = item.statusDetail;
                 } else {
                     sub = FormatBytes(item.downloadedBytes);
                     if (item.totalBytes > 0) sub += L" / " + FormatBytes(item.totalBytes);
                     std::wstring sp = FormatSpeed(item.speedBytesPerSec);
                     if (!sp.empty()) sub += L"  \u2022  " + sp;
-                    if (item.segmentCount > 1) sub += L"  \u2022  " + std::to_wstring(item.segmentCount) + L" parts";
+                    if (item.segmentCount > 1) {
+                        sub += L"  \u2022  " + std::to_wstring(item.segmentCount) + L" parts";
+                    } else if (!item.statusDetail.empty()) {
+                        sub += L"  \u2022  " + item.statusDetail;
+                    }
                 }
                 subCol = kOneUiBlue;
             } else if (item.status == DownloadStatus::Paused) {
@@ -564,6 +570,13 @@ void DownloadsPanel::Paint(HDC screenDc) {
                             RECT fillRc{ barLeft, barTop, barLeft + fillW, barTop + barH };
                             FillSmoothRoundRect(hdc, fillRc, static_cast<float>(Scale(3)), item.status == DownloadStatus::Paused ? kTextMuted : kOneUiBlue);
                         }
+                    } else if (item.status == DownloadStatus::Downloading && item.downloadedBytes > 0) {
+                        int segW = (std::max)(Scale(36), totalBarW / 4);
+                        int travel = (std::max)(1, totalBarW - segW);
+                        int pos = static_cast<int>((GetTickCount64() / 16) % static_cast<ULONGLONG>(travel * 2));
+                        if (pos > travel) pos = travel * 2 - pos;
+                        RECT fillRc{ barLeft + pos, barTop, barLeft + pos + segW, barTop + barH };
+                        FillSmoothRoundRect(hdc, fillRc, static_cast<float>(Scale(3)), kOneUiBlue);
                     }
                 }
             }

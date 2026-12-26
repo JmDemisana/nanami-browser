@@ -3878,7 +3878,7 @@ html:not(.nanami-has-kg) #rhs {
                         L"one_time", L"onetime", L"nonce=", L"ticket=", L"dl_token=", L"download_token=",
                         L"download_key=", L"&ot=", L"?ot=",
                         L"buzzheavier.", L"gofile.io", L"1fichier.", L"rapidgator.", L"katfile.",
-                        L"uploadhaven.", L"vikingfile.", L"datanodes.", L"qiwi.gg", L"mediafire.com/file",
+                        L"uploadhaven.", L"vikingfile.", L"datanodes.", L"qiwi.gg", L"mediafire.com/",
                         L"drive.usercontent.google.com", L"pixeldrain.com/api/file/"
                     };
                     for (const wchar_t* tok : kOneShotTokens) {
