@@ -457,6 +457,7 @@ public:
         m_agentBridgeEnabled = LoadAgentBridgeEnabled();
         m_youtubeAdblockEnabled = LoadYouTubeAdblockEnabled();
         m_antiAdblockStealthEnabled = LoadAntiAdblockStealthEnabled();
+        m_skipTimersEnabled = LoadSkipTimersEnabled();
         m_alwaysFocusEnabled = LoadAlwaysFocusEnabled();
         m_globalSpotlightEnabled = LoadGlobalSpotlightEnabled();
         m_translateTargetLang = LoadTranslateTargetLang();
@@ -590,6 +591,7 @@ public:
             [this]() { ToggleShieldForCurrentSite(); },
             [this]() { ToggleYouTubeAdblock(); },
             [this]() { ToggleAntiAdblockStealth(); },
+            [this]() { ToggleSkipTimers(); },
             [this]() { StartFilterListUpdate(); },
             [this]() { FocusWebView(); }
         );
@@ -1713,6 +1715,8 @@ private:
         uint64_t gen = ++m_stealthFlagsGen;
         std::wstring js = std::wstring(L"window.__nanamiAntiAdblockStealth = ") +
             (m_antiAdblockStealthEnabled ? L"true;" : L"false;") +
+            L"window.__nanamiSkipTimers = " +
+            (m_skipTimersEnabled ? L"true;" : L"false;") +
             L"window.__nanamiAlwaysInFocus = " +
             (m_alwaysFocusEnabled ? L"true;" : L"false;");
         auto* cb = MakeCallback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, HRESULT, LPCWSTR>(
@@ -1734,6 +1738,8 @@ private:
         if (!m_webview || m_isStartPage) return;
         std::wstring js = std::wstring(L"window.__nanamiAntiAdblockStealth = ") +
             (m_antiAdblockStealthEnabled ? L"true;" : L"false;") +
+            L"window.__nanamiSkipTimers = " +
+            (m_skipTimersEnabled ? L"true;" : L"false;") +
             L"window.__nanamiAlwaysInFocus = " +
             (m_alwaysFocusEnabled ? L"true;" : L"false;");
         m_webview->ExecuteScript(js.c_str(), nullptr);
@@ -1746,7 +1752,21 @@ private:
         SyncStealthAndFocusFlagsToPage();
         std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
         if (m_shield) {
-            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+        }
+        if (m_webview && !m_isStartPage && !m_isShowingErrorPage) {
+            m_webview->Reload();
+        }
+    }
+
+    void ToggleSkipTimers() {
+        m_skipTimersEnabled = !m_skipTimersEnabled;
+        SaveSkipTimersEnabled(m_skipTimersEnabled);
+        RegisterStealthFlagsInitScript();
+        SyncStealthAndFocusFlagsToPage();
+        std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+        if (m_shield) {
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
         }
         if (m_webview && !m_isStartPage && !m_isShowingErrorPage) {
             m_webview->Reload();
@@ -1758,7 +1778,7 @@ private:
         SaveYouTubeAdblockEnabled(m_youtubeAdblockEnabled);
         std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
         if (m_shield) {
-            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
         }
         SyncYouTubeAdblockFlagToPage();
         if (m_webview && !m_isStartPage && IsYouTubeUrl(m_currentUrl)) {
@@ -1774,7 +1794,7 @@ private:
         m_core.AdblockSetSitePaused(host, nowPaused);
         SavePausedDomainToggle(host, nowPaused);
         if (m_shield) {
-            m_shield->UpdateState(host, nowPaused, m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+            m_shield->UpdateState(host, nowPaused, m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
         }
         InvalidateRailOnly();
         if (m_webview) m_webview->Reload();
@@ -1785,7 +1805,7 @@ private:
         m_updatingFilters = true;
         std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
         if (m_shield) {
-            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), true);
+            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), true);
         }
 
         HWND targetHwnd = m_hwnd;
@@ -2677,7 +2697,7 @@ private:
                     ++m_blockedOnPage;
                     if (m_shield && m_shield->IsVisible()) {
                         std::wstring host = m_core.FormatHost(m_currentUrl);
-                        m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                        m_shield->UpdateState(host, m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
                     }
                 } else {
                     std::wstring params = L"{\"requestId\":\"" + reqId + L"\"}";
@@ -3147,6 +3167,7 @@ private:
         RegisterAutofillInitScript();
         RegisterStealthFlagsInitScript();
         m_webview->AddScriptToExecuteOnDocumentCreated(nanami::kNanamiAntiAdblockStealthScript, nullptr);
+        m_webview->AddScriptToExecuteOnDocumentCreated(nanami::kNanamiSkipTimersScript, nullptr);
         m_webview->AddScriptToExecuteOnDocumentCreated(nanami::kNanamiAlwaysFocusScript, nullptr);
         {
             const wchar_t* rewardsRefScript = LR"JS((() => {
@@ -4606,7 +4627,7 @@ html:not(.nanami-has-kg) #rhs {
                         ++m_blockedOnPage;
                         if (m_shield && m_shield->IsVisible()) {
                             std::wstring host = m_core.FormatHost(m_currentUrl);
-                            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
+                            m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters);
                         }
                         return S_OK;
                     }
@@ -5845,7 +5866,7 @@ html:not(.nanami-has-kg) #rhs {
                 if (!toggleOff && m_shield) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
                     bool paused = !host.empty() && m_core.AdblockIsSitePaused(host);
-                    m_shield->Show(RailWidth(), host, paused, m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters, m_isStartPage ? L"" : m_currentUrl);
+                    m_shield->Show(RailWidth(), host, paused, m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), m_updatingFilters, m_isStartPage ? L"" : m_currentUrl);
                 }
                 break;
             }
@@ -6273,7 +6294,7 @@ html:not(.nanami-has-kg) #rhs {
                 m_updatingFilters = false;
                 if (m_shield && m_shield->IsVisible()) {
                     std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
-                    m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), false);
+                    m_shield->UpdateState(host, !host.empty() && m_core.AdblockIsSitePaused(host), m_youtubeAdblockEnabled, m_antiAdblockStealthEnabled, m_skipTimersEnabled, m_blockedOnPage, m_core.AdblockRuleCount(), false);
                 }
                 return 0;
             }
@@ -6602,6 +6623,7 @@ html:not(.nanami-has-kg) #rhs {
     uint64_t m_translateGen = 0;
     bool m_youtubeAdblockEnabled = true;
     bool m_antiAdblockStealthEnabled = true;
+    bool m_skipTimersEnabled = false;
     bool m_alwaysFocusEnabled = false;
     bool m_globalSpotlightEnabled = false;
     std::wstring m_stealthFlagsInitScriptId;

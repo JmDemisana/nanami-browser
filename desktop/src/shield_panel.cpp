@@ -168,8 +168,8 @@ HFONT CreateShieldFluentFont(int px) {
 
 } // namespace
 
-ShieldPanel::ShieldPanel(ToggleSiteCallback onToggle, ToggleYouTubeCallback onToggleYouTube, ToggleStealthCallback onToggleStealth, UpdateListsCallback onUpdate, DismissCallback onDismiss)
-    : m_onToggle(std::move(onToggle)), m_onToggleYouTube(std::move(onToggleYouTube)), m_onToggleStealth(std::move(onToggleStealth)), m_onUpdate(std::move(onUpdate)), m_onDismiss(std::move(onDismiss)) {}
+ShieldPanel::ShieldPanel(ToggleSiteCallback onToggle, ToggleYouTubeCallback onToggleYouTube, ToggleStealthCallback onToggleStealth, ToggleSkipTimersCallback onToggleSkipTimers, UpdateListsCallback onUpdate, DismissCallback onDismiss)
+    : m_onToggle(std::move(onToggle)), m_onToggleYouTube(std::move(onToggleYouTube)), m_onToggleStealth(std::move(onToggleStealth)), m_onToggleSkipTimers(std::move(onToggleSkipTimers)), m_onUpdate(std::move(onUpdate)), m_onDismiss(std::move(onDismiss)) {}
 
 ShieldPanel::~ShieldPanel() {
     if (m_headerFont) DeleteObject(m_headerFont);
@@ -287,7 +287,7 @@ void ShieldPanel::ComputeLayout() {
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
 
-    int contentTotalH = Scale(60) + Scale(54) + Scale(18) + Scale(56) * 4 + Scale(16) + Scale(196) + Scale(14);
+    int contentTotalH = Scale(60) + Scale(54) + Scale(18) + Scale(56) * 5 + Scale(16) + Scale(196) + Scale(14);
     m_maxScrollY = (std::max)(0, contentTotalH - h);
     m_scrollY = (std::clamp)(m_scrollY, 0, m_maxScrollY);
 
@@ -295,14 +295,15 @@ void ShieldPanel::ComputeLayout() {
     // Top Samsung One UI Master Toggle Pill
     m_masterRect = { pad, Scale(60) + yOff, w - pad, Scale(114) + yOff };
 
-    // Grouped One UI Rounded Card (4 rows: Blocked stats + Block YouTube ads + Anti-Adblock Stealth + Update filters)
+    // Grouped One UI Rounded Card (5 rows: Blocked stats + Block YouTube ads + Anti-Adblock Stealth + Skip page timers + Update filters)
     int groupTop = Scale(132) + yOff;
     int rowH = Scale(56);
     m_statsRowRect = { pad, groupTop, w - pad, groupTop + rowH };
     m_youtubeRowRect = { pad, groupTop + rowH, w - pad, groupTop + rowH * 2 };
     m_stealthRowRect = { pad, groupTop + rowH * 2, w - pad, groupTop + rowH * 3 };
-    m_updateRowRect = { pad, groupTop + rowH * 3, w - pad, groupTop + rowH * 4 };
-    m_groupRect = { pad, groupTop, w - pad, groupTop + rowH * 4 };
+    m_skipTimersRowRect = { pad, groupTop + rowH * 3, w - pad, groupTop + rowH * 4 };
+    m_updateRowRect = { pad, groupTop + rowH * 4, w - pad, groupTop + rowH * 5 };
+    m_groupRect = { pad, groupTop, w - pad, groupTop + rowH * 5 };
 
     int auditTop = m_groupRect.bottom + Scale(16);
     int auditH = Scale(196);
@@ -341,7 +342,7 @@ void ShieldPanel::StartAuditForUrl(const std::wstring& url) {
     }).detach();
 }
 
-void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating, const std::wstring& currentUrl) {
+void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, bool skipTimersOn, int blockedOnPage, int totalRules, bool updating, const std::wstring& currentUrl) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -351,6 +352,7 @@ void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, b
     m_paused = paused;
     m_youtubeBlockOn = youtubeBlockOn;
     m_stealthOn = stealthOn;
+    m_skipTimersOn = skipTimersOn;
     m_blockedOnPage = blockedOnPage;
     m_totalRules = totalRules;
     m_updating = updating;
@@ -368,11 +370,12 @@ void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, b
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void ShieldPanel::UpdateState(const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating) {
+void ShieldPanel::UpdateState(const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, bool skipTimersOn, int blockedOnPage, int totalRules, bool updating) {
     m_host = host;
     m_paused = paused;
     m_youtubeBlockOn = youtubeBlockOn;
     m_stealthOn = stealthOn;
+    m_skipTimersOn = skipTimersOn;
     m_blockedOnPage = blockedOnPage;
     m_totalRules = totalRules;
     m_updating = updating;
@@ -402,6 +405,7 @@ ShieldPanel::HitZone ShieldPanel::HitTest(int x, int y) const {
     if (inRect(m_masterRect)) return HitZone::MasterToggle;
     if (inRect(m_youtubeRowRect)) return HitZone::YouTubeToggle;
     if (inRect(m_stealthRowRect)) return HitZone::StealthToggle;
+    if (inRect(m_skipTimersRowRect)) return HitZone::SkipTimersToggle;
     if (inRect(m_updateRowRect)) return HitZone::UpdateRow;
     return HitZone::None;
 }
@@ -464,6 +468,8 @@ void ShieldPanel::Paint(HDC screenDc) {
         FillRect(hdc, &m_youtubeRowRect, m_cardHoverBrush);
     } else if (m_hovered == HitZone::StealthToggle) {
         FillRect(hdc, &m_stealthRowRect, m_cardHoverBrush);
+    } else if (m_hovered == HitZone::SkipTimersToggle) {
+        FillRect(hdc, &m_skipTimersRowRect, m_cardHoverBrush);
     } else if (m_hovered == HitZone::UpdateRow) {
         FillSmoothRoundRect(hdc, m_updateRowRect, static_cast<float>(Scale(16)), kCardHover);
         RECT topFill{ m_updateRowRect.left, m_updateRowRect.top, m_updateRowRect.right, m_updateRowRect.top + Scale(10) };
@@ -523,6 +529,23 @@ void ShieldPanel::Paint(HDC screenDc) {
 
     int stSwY = m_stealthRowRect.top + ((m_stealthRowRect.bottom - m_stealthRowRect.top) - ytSwH) / 2;
     DrawOneUiSwitch(hdc, { ytSwX, stSwY, ytSwX + ytSwW, stSwY + ytSwH }, m_stealthOn);
+
+    RECT insetDivTm{ m_groupRect.left + Scale(16), m_skipTimersRowRect.top, m_groupRect.right - Scale(16), m_skipTimersRowRect.top + 1 };
+    FillRect(hdc, &insetDivTm, m_divBrush);
+
+    // Row 4: Skip page timers (fast-forwards artificial wait countdowns)
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT tmTitle{ m_skipTimersRowRect.left + Scale(16), m_skipTimersRowRect.top + Scale(10), m_skipTimersRowRect.right - Scale(64), m_skipTimersRowRect.top + Scale(30) };
+    DrawTextW(hdc, L"Skip page timers", -1, &tmTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, m_skipTimersOn ? kOneUiBlue : kTextMuted);
+    RECT tmSub{ m_skipTimersRowRect.left + Scale(16), m_skipTimersRowRect.top + Scale(30), m_skipTimersRowRect.right - Scale(64), m_skipTimersRowRect.bottom - Scale(8) };
+    DrawTextW(hdc, m_skipTimersOn ? L"Fast-forward wait countdowns" : L"Off (normal wait timers)", -1, &tmSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    int tmSwY = m_skipTimersRowRect.top + ((m_skipTimersRowRect.bottom - m_skipTimersRowRect.top) - ytSwH) / 2;
+    DrawOneUiSwitch(hdc, { ytSwX, tmSwY, ytSwX + ytSwW, tmSwY + ytSwH }, m_skipTimersOn);
 
     RECT insetDiv2{ m_groupRect.left + Scale(16), m_updateRowRect.top, m_groupRect.right - Scale(16), m_updateRowRect.top + 1 };
     FillRect(hdc, &insetDiv2, m_divBrush);
@@ -738,6 +761,8 @@ LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 if (m_onToggleYouTube) m_onToggleYouTube();
             } else if (hit == HitZone::StealthToggle) {
                 if (m_onToggleStealth) m_onToggleStealth();
+            } else if (hit == HitZone::SkipTimersToggle) {
+                if (m_onToggleSkipTimers) m_onToggleSkipTimers();
             } else if (hit == HitZone::UpdateRow && !m_updating) {
                 if (m_onUpdate) m_onUpdate();
             }

@@ -28,16 +28,17 @@ public:
     using ToggleSiteCallback = std::function<void()>;
     using ToggleYouTubeCallback = std::function<void()>;
     using ToggleStealthCallback = std::function<void()>;
+    using ToggleSkipTimersCallback = std::function<void()>;
     using UpdateListsCallback = std::function<void()>;
     using DismissCallback = std::function<void()>;
 
-    ShieldPanel(ToggleSiteCallback onToggle, ToggleYouTubeCallback onToggleYouTube, ToggleStealthCallback onToggleStealth, UpdateListsCallback onUpdate, DismissCallback onDismiss);
+    ShieldPanel(ToggleSiteCallback onToggle, ToggleYouTubeCallback onToggleYouTube, ToggleStealthCallback onToggleStealth, ToggleSkipTimersCallback onToggleSkipTimers, UpdateListsCallback onUpdate, DismissCallback onDismiss);
     ~ShieldPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
-    void Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating, const std::wstring& currentUrl = L"");
-    void UpdateState(const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, int blockedOnPage, int totalRules, bool updating);
+    void Show(int railWidthPx, const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, bool skipTimersOn, int blockedOnPage, int totalRules, bool updating, const std::wstring& currentUrl = L"");
+    void UpdateState(const std::wstring& host, bool paused, bool youtubeBlockOn, bool stealthOn, bool skipTimersOn, int blockedOnPage, int totalRules, bool updating);
     void StartAuditForUrl(const std::wstring& url);
     void Hide();
     bool IsVisible() const;
@@ -45,7 +46,7 @@ public:
     void Reposition(int railWidthPx);
 
 private:
-    enum class HitZone { None, Close, MasterToggle, YouTubeToggle, StealthToggle, UpdateRow };
+    enum class HitZone { None, Close, MasterToggle, YouTubeToggle, StealthToggle, SkipTimersToggle, UpdateRow };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -60,6 +61,7 @@ private:
     ToggleSiteCallback m_onToggle;
     ToggleYouTubeCallback m_onToggleYouTube;
     ToggleStealthCallback m_onToggleStealth;
+    ToggleSkipTimersCallback m_onToggleSkipTimers;
     UpdateListsCallback m_onUpdate;
     DismissCallback m_onDismiss;
 
@@ -80,6 +82,7 @@ private:
     bool m_paused = false;
     bool m_youtubeBlockOn = true;
     bool m_stealthOn = true;
+    bool m_skipTimersOn = false;
     int m_blockedOnPage = 0;
     int m_totalRules = 0;
     bool m_updating = false;
@@ -107,6 +110,7 @@ private:
     RECT m_statsRowRect{};
     RECT m_youtubeRowRect{};
     RECT m_stealthRowRect{};
+    RECT m_skipTimersRowRect{};
     RECT m_updateRowRect{};
     RECT m_auditCardRect{};
 

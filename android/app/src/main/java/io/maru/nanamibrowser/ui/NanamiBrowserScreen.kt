@@ -562,6 +562,122 @@ private const val ANDROID_ALWAYS_FOCUS_JS = """(() => {
   }
 })();"""
 
+private const val ANDROID_SKIP_TIMERS_JS = """(() => {
+  if (window.__nanamiSkipTimersBooted) return;
+  window.__nanamiSkipTimersBooted = true;
+  const host = (location.hostname || '').toLowerCase();
+  if (!host || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(host)) return;
+  if (/(^|\.)(google\.|youtube\.com|youtu\.be|gmail\.com|microsoft\.com|microsoftonline\.com|live\.com|outlook\.com|office\.com|bing\.com|github\.com|gitlab\.com|discord\.com|facebook\.com|messenger\.com|instagram\.com|twitter\.com|x\.com|reddit\.com|twitch\.tv|netflix\.com|spotify\.com|apple\.com|icloud\.com|paypal\.com|stripe\.com|amazon\.|cloudflare\.com|hcaptcha\.com|recaptcha\.net|steampowered\.com|epicgames\.com|ubisoft\.com)$/.test(host)) return;
+  const isActive = () => window.__nanamiSkipTimers === true && window.__nanamiShieldPaused !== true;
+  const CHALLENGE_TITLE_RE = /just a moment|attention required|verify you are human|checking your browser/i;
+  const CHALLENGE_SEL = 'iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha/api2/bframe"],iframe[src*="recaptcha/enterprise/bframe"],iframe[src*="hcaptcha.com"],.cf-turnstile,#turnstile-wrapper,.h-captcha,altcha-widget';
+  const hasVisibleChallenge = () => {
+    try {
+      if (CHALLENGE_TITLE_RE.test(document.title || '')) return true;
+      const els = document.querySelectorAll(CHALLENGE_SEL);
+      for (let i = 0; i < els.length; i++) {
+        const r = els[i].getBoundingClientRect ? els[i].getBoundingClientRect() : null;
+        if (r && r.width > 0 && r.height > 0) return true;
+      }
+    } catch {}
+    return false;
+  };
+  const TIMER_CLUE_RE = /countdown|count_down|timeleft|time_left|seconds?|remaining|wait|unlock|get\s*link|please\s*wait|disabled|removeAttribute|clearInterval|proceed|continue|counter|redirect|download|btn|button|innerText|textContent|innerHTML|--|-=\s*1|\bsec\b|\bcd\b/i;
+  const SAFE_EXCLUDE_RE = /captcha|turnstile|recaptcha|hcaptcha|altcha|heartbeat|keepalive|reconnect|websocket|session|logout|autosave|telemetry|analytics|gtag|clarity|sentry|trackjs|snackbar|tooltip/i;
+  const WAIT_UI_RE = /please\s+wait|wait\s+\d+|\d+\s*(sec|second|seconds|s\b)|countdown|generating\s+link|preparing\s+(your\s+)?(link|download)|unlock(ing)?\s+in/i;
+  const pageHasWaitUi = () => {
+    try {
+      const disabledBtns = document.querySelectorAll('button[disabled], input[disabled], a.disabled, [aria-disabled="true"]');
+      for (let i = 0; i < disabledBtns.length && i < 12; i++) {
+        const t = (disabledBtns[i].innerText || disabledBtns[i].value || '').trim();
+        if (t && t.length <= 80 && WAIT_UI_RE.test(t)) return true;
+      }
+      const txt = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 2500);
+      return WAIT_UI_RE.test(txt);
+    } catch { return false; }
+  };
+  const origSetTimeout = window.setTimeout;
+  const origSetInterval = window.setInterval;
+  const origClearInterval = window.clearInterval;
+  const intervalRemap = new Map();
+  const timeoutBudget = new Map();
+  const fnSource = (fn) => {
+    if (typeof fn === 'string') return fn;
+    if (typeof fn === 'function') { try { return Function.prototype.toString.call(fn); } catch { return ''; } }
+    return '';
+  };
+  const shouldAccelerate = (src, delay, isInterval) => {
+    if (!Number.isFinite(delay)) return false;
+    if (SAFE_EXCLUDE_RE.test(src)) return false;
+    if (isInterval) {
+      if (delay < 400 || delay > 2500) return false;
+      if (TIMER_CLUE_RE.test(src)) return true;
+      return delay >= 800 && delay <= 1200 && pageHasWaitUi();
+    }
+    if (delay < 500 || delay > 120000) return false;
+    if (TIMER_CLUE_RE.test(src)) return true;
+    return delay >= 2000 && delay <= 60000 && pageHasWaitUi();
+  };
+  try {
+    window.setInterval = function(fn, delay) {
+      const args = Array.prototype.slice.call(arguments, 2);
+      const ms = Number(delay) || 0;
+      if (!isActive() || hasVisibleChallenge()) return origSetInterval.apply(this, arguments);
+      const src = fnSource(fn);
+      if (!shouldAccelerate(src, ms, true)) return origSetInterval.apply(this, arguments);
+      let ticks = 0;
+      let publicId = 0;
+      const invoke = () => {
+        if (typeof fn === 'function') fn.apply(window, args);
+        else if (typeof fn === 'string') { try { (0, eval)(fn); } catch {} }
+      };
+      const wrapped = () => {
+        ticks++;
+        invoke();
+        if (ticks >= 90 || !isActive() || hasVisibleChallenge()) {
+          const curReal = intervalRemap.get(publicId);
+          if (curReal !== undefined) {
+            origClearInterval.call(window, curReal);
+            const slowId = origSetInterval.call(window, invoke, ms);
+            intervalRemap.set(publicId, slowId);
+          }
+        }
+      };
+      publicId = origSetInterval.call(this, wrapped, 25);
+      intervalRemap.set(publicId, publicId);
+      return publicId;
+    };
+    window.clearInterval = function(id) {
+      const realId = intervalRemap.get(id);
+      if (realId !== undefined) {
+        intervalRemap.delete(id);
+        return origClearInterval.call(this, realId);
+      }
+      return origClearInterval.apply(this, arguments);
+    };
+    window.setTimeout = function(fn, delay) {
+      const ms = Number(delay) || 0;
+      if (!isActive() || hasVisibleChallenge()) return origSetTimeout.apply(this, arguments);
+      const src = fnSource(fn);
+      if (!shouldAccelerate(src, ms, false)) return origSetTimeout.apply(this, arguments);
+      const sig = src.slice(0, 120) + '|' + ms;
+      const now = Date.now();
+      let entry = timeoutBudget.get(sig);
+      if (!entry || (now - entry.last) > 15000) {
+        entry = { count: 0, last: now };
+        if (timeoutBudget.size > 120) timeoutBudget.clear();
+        timeoutBudget.set(sig, entry);
+      }
+      if (entry.count >= 90) return origSetTimeout.apply(this, arguments);
+      entry.count++;
+      entry.last = now;
+      const nextArgs = Array.prototype.slice.call(arguments);
+      nextArgs[1] = (ms <= 1500) ? 25 : 50;
+      return origSetTimeout.apply(this, nextArgs);
+    };
+  } catch {}
+})();"""
+
 private const val ANDROID_REWARDS_REF_JS = """(() => {
   if (window.__nanamiRewardsRefBooted) return;
   const host = (location.hostname || '').toLowerCase();
@@ -2616,6 +2732,7 @@ fun NanamiBrowserScreen(
     var lanSyncEnabled by remember { mutableStateOf(prefs.getBoolean("lan_sync_enabled", true)) }
     var youtubeAdblockEnabled by remember { mutableStateOf(prefs.getBoolean("youtube_adblock_enabled", true)) }
     var antiAdblockStealthEnabled by remember { mutableStateOf(prefs.getBoolean("anti_adblock_stealth", true)) }
+    var skipTimersEnabled by remember { mutableStateOf(prefs.getBoolean("skip_timers", false)) }
     var alwaysFocusEnabled by remember { mutableStateOf(prefs.getBoolean("always_in_focus", false)) }
     var sidebarOnRight by remember { mutableStateOf(prefs.getBoolean("sidebar_on_right", false)) }
     var searchEngines by remember { mutableStateOf(loadSearchEnginesMobile(prefs)) }
@@ -3409,9 +3526,10 @@ fun NanamiBrowserScreen(
                                         view?.setBackgroundColor(android.graphics.Color.WHITE)
                                         val pageHost = NanamiCore.formatHost(url)
                                         val shieldPaused = pageHost.isNotBlank() && NanamiCore.adblockIsSitePaused(pageHost)
-                                        view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused; window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled; window.__nanamiAlwaysInFocus = $alwaysFocusEnabled;", null)
+                                        view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused; window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled; window.__nanamiSkipTimers = $skipTimersEnabled; window.__nanamiAlwaysInFocus = $alwaysFocusEnabled;", null)
                                         view?.evaluateJavascript(ANDROID_POPUNDER_SHIELD_JS, null)
                                         view?.evaluateJavascript(ANDROID_ANTI_ADBLOCK_STEALTH_JS, null)
+                                        view?.evaluateJavascript(ANDROID_SKIP_TIMERS_JS, null)
                                         view?.evaluateJavascript(ANDROID_ALWAYS_FOCUS_JS, null)
                                         view?.evaluateJavascript(ANDROID_REWARDS_REF_JS, null)
                                         if (isBetterBingUrl(url)) {
@@ -3555,9 +3673,10 @@ fun NanamiBrowserScreen(
                                             view?.setBackgroundColor(android.graphics.Color.WHITE)
                                             val pageHost = NanamiCore.formatHost(url)
                                             val shieldPaused = pageHost.isNotBlank() && NanamiCore.adblockIsSitePaused(pageHost)
-                                            view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused; window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled; window.__nanamiAlwaysInFocus = $alwaysFocusEnabled;", null)
+                                            view?.evaluateJavascript("window.__nanamiShieldPaused = $shieldPaused; window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled; window.__nanamiSkipTimers = $skipTimersEnabled; window.__nanamiAlwaysInFocus = $alwaysFocusEnabled;", null)
                                             view?.evaluateJavascript(ANDROID_POPUNDER_SHIELD_JS, null)
                                             view?.evaluateJavascript(ANDROID_ANTI_ADBLOCK_STEALTH_JS, null)
+                                            view?.evaluateJavascript(ANDROID_SKIP_TIMERS_JS, null)
                                             view?.evaluateJavascript(ANDROID_ALWAYS_FOCUS_JS, null)
                                             view?.evaluateJavascript(ANDROID_REWARDS_REF_JS, null)
                                             view?.evaluateJavascript("window.__nanamiUseOsAutofill = $useOsAutofill;", null)
@@ -5302,6 +5421,34 @@ fun NanamiBrowserScreen(
                                 antiAdblockStealthEnabled = it
                                 prefs.edit().putBoolean("anti_adblock_stealth", it).apply()
                                 webViewRef?.evaluateJavascript("window.__nanamiAntiAdblockStealth = $it;", null)
+                                if (!isStartPage) webViewRef?.reload()
+                            })
+                        }
+                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    skipTimersEnabled = !skipTimersEnabled
+                                    prefs.edit().putBoolean("skip_timers", skipTimersEnabled).apply()
+                                    webViewRef?.evaluateJavascript("window.__nanamiSkipTimers = $skipTimersEnabled;", null)
+                                    if (!isStartPage) webViewRef?.reload()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Skip page timers", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (skipTimersEnabled) "Fast-forward wait countdowns" else "Off (normal wait timers)",
+                                    color = if (skipTimersEnabled) OneUiBlue else TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            OneUiSwitch(checked = skipTimersEnabled, onCheckedChange = {
+                                skipTimersEnabled = it
+                                prefs.edit().putBoolean("skip_timers", it).apply()
+                                webViewRef?.evaluateJavascript("window.__nanamiSkipTimers = $it;", null)
                                 if (!isStartPage) webViewRef?.reload()
                             })
                         }

@@ -93,6 +93,8 @@ bool LoadYouTubeAdblockEnabled();
 void SaveYouTubeAdblockEnabled(bool enabled);
 bool LoadAntiAdblockStealthEnabled();
 void SaveAntiAdblockStealthEnabled(bool enabled);
+bool LoadSkipTimersEnabled();
+void SaveSkipTimersEnabled(bool enabled);
 
 // History & Bookmarks persistence
 void RecordHistoryVisit(const std::wstring& title, const std::wstring& url);

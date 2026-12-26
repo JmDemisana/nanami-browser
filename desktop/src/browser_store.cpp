@@ -265,6 +265,14 @@ void SaveAntiAdblockStealthEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Adblock", L"AntiAdblockStealth", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool LoadSkipTimersEnabled() {
+    return GetPrivateProfileIntW(L"Adblock", L"SkipTimers", 0, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveSkipTimersEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Adblock", L"SkipTimers", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
 bool LoadAlwaysFocusEnabled() {
     return GetPrivateProfileIntW(L"Browser", L"AlwaysInFocus", 0, SettingsIniPath().c_str()) != 0;
 }

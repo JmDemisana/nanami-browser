@@ -193,4 +193,143 @@ inline const wchar_t* kNanamiAlwaysFocusScript = LR"JS((() => {
   }
 })();)JS";
 
+inline const wchar_t* kNanamiSkipTimersScript = LR"JS((() => {
+  if (window.__nanamiSkipTimersBooted) return;
+  window.__nanamiSkipTimersBooted = true;
+  const host = (location.hostname || '').toLowerCase();
+  if (!host || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(host)) return;
+  if (/(^|\.)(google\.|youtube\.com|youtu\.be|gmail\.com|microsoft\.com|microsoftonline\.com|live\.com|outlook\.com|office\.com|bing\.com|github\.com|gitlab\.com|discord\.com|facebook\.com|messenger\.com|instagram\.com|twitter\.com|x\.com|reddit\.com|twitch\.tv|netflix\.com|spotify\.com|apple\.com|icloud\.com|paypal\.com|stripe\.com|amazon\.|cloudflare\.com|hcaptcha\.com|recaptcha\.net|steampowered\.com|epicgames\.com|ubisoft\.com)$/.test(host)) return;
+
+  const isActive = () => window.__nanamiSkipTimers === true && window.__nanamiShieldPaused !== true;
+
+  const CHALLENGE_TITLE_RE = /just a moment|attention required|verify you are human|checking your browser/i;
+  const CHALLENGE_SEL = 'iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha/api2/bframe"],iframe[src*="recaptcha/enterprise/bframe"],iframe[src*="hcaptcha.com"],.cf-turnstile,#turnstile-wrapper,.h-captcha,altcha-widget';
+  const hasVisibleChallenge = () => {
+    try {
+      if (CHALLENGE_TITLE_RE.test(document.title || '')) return true;
+      const els = document.querySelectorAll(CHALLENGE_SEL);
+      for (let i = 0; i < els.length; i++) {
+        const r = els[i].getBoundingClientRect ? els[i].getBoundingClientRect() : null;
+        if (r && r.width > 0 && r.height > 0) return true;
+      }
+    } catch {}
+    return false;
+  };
+
+  const TIMER_CLUE_RE = /countdown|count_down|timeleft|time_left|seconds?|remaining|wait|unlock|get\s*link|please\s*wait|disabled|removeAttribute|clearInterval|proceed|continue|counter|redirect|download|btn|button|innerText|textContent|innerHTML|--|-=\s*1|\bsec\b|\bcd\b/i;
+  const SAFE_EXCLUDE_RE = /captcha|turnstile|recaptcha|hcaptcha|altcha|heartbeat|keepalive|reconnect|websocket|session|logout|autosave|telemetry|analytics|gtag|clarity|sentry|trackjs|snackbar|tooltip/i;
+  const WAIT_UI_RE = /please\s+wait|wait\s+\d+|\d+\s*(sec|second|seconds|s\b)|countdown|generating\s+link|preparing\s+(your\s+)?(link|download)|unlock(ing)?\s+in/i;
+
+  const pageHasWaitUi = () => {
+    try {
+      const disabledBtns = document.querySelectorAll('button[disabled], input[disabled], a.disabled, [aria-disabled="true"]');
+      for (let i = 0; i < disabledBtns.length && i < 12; i++) {
+        const t = (disabledBtns[i].innerText || disabledBtns[i].value || '').trim();
+        if (t && t.length <= 80 && WAIT_UI_RE.test(t)) return true;
+      }
+      const txt = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 2500);
+      return WAIT_UI_RE.test(txt);
+    } catch { return false; }
+  };
+
+  const origSetTimeout = window.setTimeout;
+  const origSetInterval = window.setInterval;
+  const origClearInterval = window.clearInterval;
+
+  const intervalRemap = new Map();
+  const timeoutBudget = new Map();
+
+  const fnSource = (fn) => {
+    if (typeof fn === 'string') return fn;
+    if (typeof fn === 'function') {
+      try { return Function.prototype.toString.call(fn); } catch { return ''; }
+    }
+    return '';
+  };
+
+  const shouldAccelerate = (src, delay, isInterval) => {
+    if (!Number.isFinite(delay)) return false;
+    if (SAFE_EXCLUDE_RE.test(src)) return false;
+    if (isInterval) {
+      if (delay < 400 || delay > 2500) return false;
+      if (TIMER_CLUE_RE.test(src)) return true;
+      return delay >= 800 && delay <= 1200 && pageHasWaitUi();
+    }
+    if (delay < 500 || delay > 120000) return false;
+    if (TIMER_CLUE_RE.test(src)) return true;
+    return delay >= 2000 && delay <= 60000 && pageHasWaitUi();
+  };
+
+  try {
+    window.setInterval = function(fn, delay) {
+      const args = Array.prototype.slice.call(arguments, 2);
+      const ms = Number(delay) || 0;
+      if (!isActive() || hasVisibleChallenge()) {
+        return origSetInterval.apply(this, arguments);
+      }
+      const src = fnSource(fn);
+      if (!shouldAccelerate(src, ms, true)) {
+        return origSetInterval.apply(this, arguments);
+      }
+      let ticks = 0;
+      let publicId = 0;
+      const invoke = () => {
+        if (typeof fn === 'function') fn.apply(window, args);
+        else if (typeof fn === 'string') { try { (0, eval)(fn); } catch {} }
+      };
+      const wrapped = () => {
+        ticks++;
+        invoke();
+        if (ticks >= 90 || !isActive() || hasVisibleChallenge()) {
+          const curReal = intervalRemap.get(publicId);
+          if (curReal !== undefined) {
+            origClearInterval.call(window, curReal);
+            const slowId = origSetInterval.call(window, invoke, ms);
+            intervalRemap.set(publicId, slowId);
+          }
+        }
+      };
+      publicId = origSetInterval.call(this, wrapped, 25);
+      intervalRemap.set(publicId, publicId);
+      return publicId;
+    };
+
+    window.clearInterval = function(id) {
+      const realId = intervalRemap.get(id);
+      if (realId !== undefined) {
+        intervalRemap.delete(id);
+        return origClearInterval.call(this, realId);
+      }
+      return origClearInterval.apply(this, arguments);
+    };
+
+    window.setTimeout = function(fn, delay) {
+      const ms = Number(delay) || 0;
+      if (!isActive() || hasVisibleChallenge()) {
+        return origSetTimeout.apply(this, arguments);
+      }
+      const src = fnSource(fn);
+      if (!shouldAccelerate(src, ms, false)) {
+        return origSetTimeout.apply(this, arguments);
+      }
+      const sig = src.slice(0, 120) + '|' + ms;
+      const now = Date.now();
+      let entry = timeoutBudget.get(sig);
+      if (!entry || (now - entry.last) > 15000) {
+        entry = { count: 0, last: now };
+        if (timeoutBudget.size > 120) timeoutBudget.clear();
+        timeoutBudget.set(sig, entry);
+      }
+      if (entry.count >= 90) {
+        return origSetTimeout.apply(this, arguments);
+      }
+      entry.count++;
+      entry.last = now;
+      const nextArgs = Array.prototype.slice.call(arguments);
+      nextArgs[1] = (ms <= 1500) ? 25 : 50;
+      return origSetTimeout.apply(this, nextArgs);
+    };
+  } catch {}
+})();)JS";
+
 } // namespace nanami
