@@ -2404,23 +2404,57 @@ private:
 
     void InitWebView2() {
         std::wstring userData = GetProfileDataFolder();
-        // Suppress Edge's built-in proofing / Microsoft Editor mini popup card; proofing lives in our dark menu.
-        const wchar_t* kDisableEdgeProofing =
+        // Suppress Edge's built-in proofing / Microsoft Editor mini popup card (proofing lives in our dark menu)
+        // and disable DirectComposition video overlay features that cause black/white MPO artifacts beside videos.
+        const wchar_t* kDisabledFeatures =
             L"msUseSpellCheckCorrectionsCard,msEdgeEditor,msEdgeWritingAssistance,"
             L"msEdgeCompose,msEdgeProofing,msSpellingAndGrammarCard,"
-            L"msEdgeSpellingCorrectionsCard,msEdgeGrammarCheck";
+            L"msEdgeSpellingCorrectionsCard,msEdgeGrammarCheck,"
+            L"DirectCompositionSoftwareOverlays,DirectCompositionLetterboxVideoOptimization,"
+            L"DirectCompositionUnlimitedOverlays,DCompTripleBufferVideoSwapChain";
         wchar_t existingArgs[4096]{};
         DWORD existingLen = GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", existingArgs, 4096);
         std::wstring argsStr = (existingLen > 0 && existingLen < 4096) ? std::wstring(existingArgs) : L"";
-        if (argsStr.find(L"msUseSpellCheckCorrectionsCard") == std::wstring::npos) {
-            if (!argsStr.empty()) argsStr += L" ";
-            argsStr += std::wstring(L"--disable-features=") + kDisableEdgeProofing;
+        // Strip legacy typo'd hyphenated flag if inherited from an older NanamiBrowser parent process
+        const std::wstring kLegacyOverlayFlag = L"--disable-direct-composition-video-overlays";
+        for (size_t pos = argsStr.find(kLegacyOverlayFlag); pos != std::wstring::npos; pos = argsStr.find(kLegacyOverlayFlag)) {
+            size_t endPos = pos + kLegacyOverlayFlag.size();
+            if (endPos < argsStr.size() && argsStr[endPos] == L' ') ++endPos;
+            argsStr.erase(pos, endPos - pos);
         }
-        // Prevent Windows MPO / DirectComposition hardware video overlay edge artifacts (white/black flickering bars
-        // invisible to Snipping Tool) while keeping full GPU hardware video decoding enabled.
-        if (argsStr.find(L"--disable-direct-composition-video-overlays") == std::wstring::npos) {
-            if (!argsStr.empty()) argsStr += L" ";
-            argsStr += L"--disable-direct-composition-video-overlays";
+        // Merge kDisabledFeatures into a single --disable-features= switch (Chromium ignores duplicate switches)
+        const std::wstring kDisFeatPrefix = L"--disable-features=";
+        size_t dfPos = argsStr.find(kDisFeatPrefix);
+        if (dfPos == std::wstring::npos) {
+            if (!argsStr.empty() && argsStr.back() != L' ') argsStr += L" ";
+            argsStr += kDisFeatPrefix + kDisabledFeatures;
+        } else if (argsStr.find(L"DirectCompositionSoftwareOverlays") == std::wstring::npos) {
+            size_t dfEnd = argsStr.find(L' ', dfPos);
+            if (dfEnd == std::wstring::npos) dfEnd = argsStr.size();
+            std::wstring curVal = argsStr.substr(dfPos + kDisFeatPrefix.size(), dfEnd - (dfPos + kDisFeatPrefix.size()));
+            std::wstring extra = L"DirectCompositionSoftwareOverlays,DirectCompositionLetterboxVideoOptimization,"
+                                 L"DirectCompositionUnlimitedOverlays,DCompTripleBufferVideoSwapChain";
+            if (curVal.find(L"msUseSpellCheckCorrectionsCard") == std::wstring::npos) {
+                extra = std::wstring(kDisabledFeatures);
+            }
+            if (!curVal.empty() && curVal.back() != L',') extra = L"," + extra;
+            argsStr.insert(dfEnd, extra);
+        }
+        // Real Chromium GPU driver bug workaround switches (snake_case in gpu_driver_bug_list kFeatureList)
+        // to prevent Windows MPO / DirectComposition video overlay black-and-white artifacts below 16:9 videos
+        // and beside 9:16 Shorts while keeping full GPU D3D11 rendering and hardware video decoding enabled.
+        const wchar_t* kGpuWorkarounds[] = {
+            L"--disable_direct_composition_video_overlays=1",
+            L"--disable_direct_composition_sw_video_overlays=1",
+            L"--disable_direct_composition_letterbox_video_optimization=1",
+            L"--disable_decode_swap_chain=1",
+            L"--disable_dcomp_texture=1"
+        };
+        for (const wchar_t* flag : kGpuWorkarounds) {
+            if (argsStr.find(flag) == std::wstring::npos) {
+                if (!argsStr.empty() && argsStr.back() != L' ') argsStr += L" ";
+                argsStr += flag;
+            }
         }
         SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", argsStr.c_str());
         auto* envHandler = MakeCallback<
