@@ -69,6 +69,14 @@ CoreBridge::CoreBridge() {
         m_vaultReceiveActive = reinterpret_cast<FnVaultReceiveActive>(GetProcAddress(mod, "nanami_vault_receive_is_active"));
         m_vaultTakeReceived = reinterpret_cast<FnVaultTakeReceived>(GetProcAddress(mod, "nanami_vault_take_received"));
         m_vaultPush = reinterpret_cast<FnVaultPush>(GetProcAddress(mod, "nanami_vault_push"));
+
+        m_torrentAdd = reinterpret_cast<FnTorrentAdd>(GetProcAddress(mod, "nanami_torrent_add"));
+        m_torrentPause = reinterpret_cast<FnTorrentPause>(GetProcAddress(mod, "nanami_torrent_pause"));
+        m_torrentResume = reinterpret_cast<FnTorrentResume>(GetProcAddress(mod, "nanami_torrent_resume"));
+        m_torrentCancel = reinterpret_cast<FnTorrentCancel>(GetProcAddress(mod, "nanami_torrent_cancel"));
+        m_torrentDelete = reinterpret_cast<FnTorrentDelete>(GetProcAddress(mod, "nanami_torrent_delete"));
+        m_torrentSetSeeding = reinterpret_cast<FnTorrentSetSeeding>(GetProcAddress(mod, "nanami_torrent_set_seeding_allowed"));
+        m_torrentList = reinterpret_cast<FnTorrentList>(GetProcAddress(mod, "nanami_torrent_list_tsv"));
     }
 }
 
@@ -351,4 +359,81 @@ int CoreBridge::VaultPush(const std::wstring& ip, int port, const std::wstring& 
     std::string codeUtf8 = WideToUtf8(code);
     std::string tsvUtf8 = WideToUtf8(credsTsv);
     return m_vaultPush(ipUtf8.c_str(), port, codeUtf8.c_str(), tsvUtf8.c_str());
+}
+
+int CoreBridge::TorrentAdd(std::wstring_view source, std::wstring_view outputDir, std::wstring* outError) const {
+    if (outError) outError->clear();
+    if (!m_torrentAdd) {
+        if (outError) *outError = L"Torrent engine unavailable";
+        return -1;
+    }
+    std::string srcUtf8 = WideToUtf8(source);
+    std::string outUtf8 = WideToUtf8(outputDir);
+    char errBuf[512]{};
+    int id = m_torrentAdd(srcUtf8.c_str(), outUtf8.c_str(), errBuf, sizeof(errBuf));
+    if (id < 0 && outError && errBuf[0]) {
+        *outError = Utf8ToWide(errBuf);
+    }
+    return id;
+}
+
+bool CoreBridge::TorrentPause(int id) const {
+    return m_torrentPause && m_torrentPause(id) != 0;
+}
+
+bool CoreBridge::TorrentResume(int id) const {
+    return m_torrentResume && m_torrentResume(id) != 0;
+}
+
+bool CoreBridge::TorrentCancel(int id) const {
+    return m_torrentCancel && m_torrentCancel(id) != 0;
+}
+
+bool CoreBridge::TorrentDelete(int id, bool deleteFiles) const {
+    return m_torrentDelete && m_torrentDelete(id, deleteFiles ? 1 : 0) != 0;
+}
+
+void CoreBridge::TorrentSetSeedingAllowed(bool allowed) const {
+    if (m_torrentSetSeeding) m_torrentSetSeeding(allowed ? 1 : 0);
+}
+
+std::vector<TorrentSnapshotInfo> CoreBridge::TorrentList() const {
+    std::vector<TorrentSnapshotInfo> out;
+    if (!m_torrentList) return out;
+    std::vector<char> buf(65536, '\0');
+    if (m_torrentList(buf.data(), buf.size()) != 0) return out;
+
+    std::string raw(buf.data());
+    std::istringstream iss(raw);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        std::vector<std::string> cols;
+        size_t start = 0;
+        while (true) {
+            size_t tab = line.find('\t', start);
+            if (tab == std::string::npos) {
+                cols.push_back(line.substr(start));
+                break;
+            }
+            cols.push_back(line.substr(start, tab - start));
+            start = tab + 1;
+        }
+        if (cols.size() < 11) continue;
+        TorrentSnapshotInfo info;
+        info.id = std::atoi(cols[0].c_str());
+        info.status = std::atoi(cols[1].c_str());
+        info.downloadedBytes = _strtoi64(cols[2].c_str(), nullptr, 10);
+        info.totalBytes = _strtoi64(cols[3].c_str(), nullptr, 10);
+        info.downloadSpeedBps = static_cast<double>(_strtoi64(cols[4].c_str(), nullptr, 10));
+        info.uploadSpeedBps = static_cast<double>(_strtoi64(cols[5].c_str(), nullptr, 10));
+        info.peers = std::atoi(cols[6].c_str());
+        info.seeding = (std::atoi(cols[7].c_str()) != 0);
+        info.name = Utf8ToWide(cols[8]);
+        info.savePath = Utf8ToWide(cols[9]);
+        info.error = Utf8ToWide(cols[10]);
+        if (info.id > 0) out.push_back(std::move(info));
+    }
+    return out;
 }

@@ -273,6 +273,14 @@ void SaveSkipTimersEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Adblock", L"SkipTimers", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool LoadSeedTorrentsOnWifiEnabled() {
+    return GetPrivateProfileIntW(L"Downloads", L"SeedTorrentsOnWifi", 0, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveSeedTorrentsOnWifiEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Downloads", L"SeedTorrentsOnWifi", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
 bool LoadAlwaysFocusEnabled() {
     return GetPrivateProfileIntW(L"Browser", L"AlwaysInFocus", 0, SettingsIniPath().c_str()) != 0;
 }

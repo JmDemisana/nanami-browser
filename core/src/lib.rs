@@ -5,6 +5,7 @@ pub mod ffi;
 #[cfg(target_os = "android")]
 pub mod jni_bridge;
 pub mod sync;
+pub mod torrent;
 
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -230,6 +231,9 @@ pub fn format_display_host(url: &str) -> String {
     if trimmed.starts_with("nanami://") {
         return "Nanami".to_string();
     }
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("magnet:") {
+        return "Torrent".to_string();
+    }
 
     let after_scheme = if let Some(idx) = trimmed.find("://") {
         &trimmed[idx + 3..]
@@ -320,7 +324,7 @@ fn has_explicit_scheme(s: &str) -> bool {
     if lower.starts_with("edge://") || lower.starts_with("chrome://") {
         return false;
     }
-    if lower.starts_with("about:") || lower.starts_with("mailto:") {
+    if lower.starts_with("about:") || lower.starts_with("mailto:") || lower.starts_with("magnet:") {
         return true;
     }
     if let Some(pos) = s.find("://") {
@@ -493,5 +497,15 @@ mod tests {
         assert_eq!(format_display_host("https://www.github.com/JmDemisana"), "github.com");
         assert_eq!(format_display_host("http://localhost:5173/test"), "localhost:5173");
         assert_eq!(format_display_host("about:blank"), "New Window");
+        assert_eq!(format_display_host("magnet:?xt=urn:btih:abc123"), "Torrent");
+    }
+
+    #[test]
+    fn resolves_magnet_links() {
+        let m = "magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel";
+        let r = resolve_input(m);
+        assert_eq!(r.url, m);
+        assert_eq!(r.kind, NavigationKind::Url);
+        assert_eq!(r.label, "Open Torrent");
     }
 }

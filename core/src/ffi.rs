@@ -425,3 +425,65 @@ pub unsafe extern "C" fn nanami_vault_push(
         Err(e) => e as c_int,
     }
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_torrent_add(
+    source: *const c_char,
+    output_dir: *const c_char,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if source.is_null() || output_dir.is_null() {
+        return -1;
+    }
+    let Ok(src) = CStr::from_ptr(source).to_str() else {
+        return -1;
+    };
+    let Ok(out) = CStr::from_ptr(output_dir).to_str() else {
+        return -1;
+    };
+    match crate::torrent::add_torrent_source(src, out) {
+        Ok(id) => id as c_int,
+        Err(e) => {
+            if !err_buf.is_null() && err_cap > 0 {
+                let _ = write_c_string(&e, err_buf, err_cap);
+            }
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_torrent_pause(id: c_int) -> c_int {
+    if crate::torrent::pause_torrent(id) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_torrent_resume(id: c_int) -> c_int {
+    if crate::torrent::resume_torrent(id) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_torrent_cancel(id: c_int) -> c_int {
+    if crate::torrent::cancel_torrent(id) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_torrent_delete(id: c_int, delete_files: c_int) -> c_int {
+    if crate::torrent::delete_torrent(id, delete_files != 0) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn nanami_torrent_set_seeding_allowed(allowed: c_int) -> c_int {
+    crate::torrent::set_seeding_allowed(allowed != 0);
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nanami_torrent_list_tsv(out_buf: *mut c_char, cap: usize) -> c_int {
+    if out_buf.is_null() || cap == 0 {
+        return -1;
+    }
+    let tsv = crate::torrent::list_torrents_tsv();
+    write_c_string(&tsv, out_buf, cap)
+}

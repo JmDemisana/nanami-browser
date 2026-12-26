@@ -95,6 +95,8 @@ bool LoadAntiAdblockStealthEnabled();
 void SaveAntiAdblockStealthEnabled(bool enabled);
 bool LoadSkipTimersEnabled();
 void SaveSkipTimersEnabled(bool enabled);
+bool LoadSeedTorrentsOnWifiEnabled();
+void SaveSeedTorrentsOnWifiEnabled(bool enabled);
 
 // History & Bookmarks persistence
 void RecordHistoryVisit(const std::wstring& title, const std::wstring& url);

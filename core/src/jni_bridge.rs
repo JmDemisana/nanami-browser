@@ -360,3 +360,75 @@ pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_vaultPushNativ
         Err(e) => e as jint,
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_torrentAddNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    source: JString,
+    output_dir: JString,
+) -> jint {
+    let src: String = env.get_string(&source).map(|s| s.into()).unwrap_or_default();
+    let out: String = env.get_string(&output_dir).map(|s| s.into()).unwrap_or_default();
+    match crate::torrent::add_torrent_source(&src, &out) {
+        Ok(id) => id as jint,
+        Err(_) => -1,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_torrentPauseNative(
+    _env: JNIEnv,
+    _class: JClass,
+    id: jint,
+) -> jboolean {
+    if crate::torrent::pause_torrent(id) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_torrentResumeNative(
+    _env: JNIEnv,
+    _class: JClass,
+    id: jint,
+) -> jboolean {
+    if crate::torrent::resume_torrent(id) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_torrentCancelNative(
+    _env: JNIEnv,
+    _class: JClass,
+    id: jint,
+) -> jboolean {
+    if crate::torrent::cancel_torrent(id) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_torrentDeleteNative(
+    _env: JNIEnv,
+    _class: JClass,
+    id: jint,
+    delete_files: jboolean,
+) -> jboolean {
+    if crate::torrent::delete_torrent(id, delete_files != 0) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_torrentSetSeedingAllowedNative(
+    _env: JNIEnv,
+    _class: JClass,
+    allowed: jboolean,
+) {
+    crate::torrent::set_seeding_allowed(allowed != 0);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_maru_nanamibrowser_core_NanamiCore_torrentListTsvNative(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let tsv = crate::torrent::list_torrents_tsv();
+    env.new_string(tsv)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}

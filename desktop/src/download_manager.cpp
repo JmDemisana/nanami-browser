@@ -2,6 +2,7 @@
 #include "browser_store.h"
 #include "core_bridge.h"
 
+#include <netlistmgr.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <winhttp.h>
@@ -266,6 +267,105 @@ DownloadManager::~DownloadManager() {
     for (int i = 0; i < 80 && m_activeThreads.load() > 0; ++i) {
         Sleep(25);
     }
+}
+
+void DownloadManager::SetCoreBridge(const CoreBridge* core) {
+    m_core = core;
+    SyncTorrentSeedingPolicy();
+}
+
+bool DownloadManager::IsWifiUnmeteredForSeeding() const {
+    HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool shouldUninit = SUCCEEDED(hrInit);
+    bool unmetered = true;
+    INetworkCostManager* mgr = nullptr;
+    HRESULT hr = CoCreateInstance(
+        CLSID_NetworkListManager,
+        nullptr,
+        CLSCTX_ALL,
+        IID_INetworkCostManager,
+        reinterpret_cast<void**>(&mgr)
+    );
+    if (SUCCEEDED(hr) && mgr) {
+        DWORD cost = 0;
+        if (SUCCEEDED(mgr->GetCost(&cost, nullptr))) {
+            const DWORD kMeteredMask =
+                NLM_CONNECTION_COST_FIXED |
+                NLM_CONNECTION_COST_VARIABLE |
+                NLM_CONNECTION_COST_ROAMING |
+                NLM_CONNECTION_COST_OVERDATALIMIT;
+            if ((cost & kMeteredMask) != 0) {
+                unmetered = false;
+            }
+        }
+        mgr->Release();
+    }
+    if (shouldUninit) {
+        CoUninitialize();
+    }
+    return unmetered;
+}
+
+void DownloadManager::SetSeedTorrentsOnWifi(bool enabled) {
+    m_seedTorrentsOnWifi.store(enabled);
+    SyncTorrentSeedingPolicy();
+    NotifyChanged();
+}
+
+void DownloadManager::SyncTorrentSeedingPolicy() {
+    if (!m_core) return;
+    bool allowed = m_seedTorrentsOnWifi.load() && IsWifiUnmeteredForSeeding();
+    m_core->TorrentSetSeedingAllowed(allowed);
+}
+
+void DownloadManager::EnsureTorrentPollThread() {
+    bool expected = false;
+    if (!m_torrentPollRunning.compare_exchange_strong(expected, true)) return;
+    ++m_activeThreads;
+    std::thread([this]() {
+        struct PollGuard {
+            std::atomic<bool>& running;
+            std::atomic<int>& threads;
+            ~PollGuard() {
+                running.store(false);
+                --threads;
+            }
+        } guard{ m_torrentPollRunning, m_activeThreads };
+
+        int policyTick = 0;
+        while (!m_shuttingDown.load()) {
+            Sleep(500);
+            if (m_shuttingDown.load() || !m_core) break;
+            if (++policyTick >= 6) {
+                policyTick = 0;
+                SyncTorrentSeedingPolicy();
+            }
+            auto list = m_core->TorrentList();
+            if (list.empty()) break;
+            bool anyActive = false;
+            for (const auto& t : list) {
+                if (t.status == 0 || t.status == 1 || t.seeding) {
+                    anyActive = true;
+                    break;
+                }
+            }
+            NotifyChanged();
+            if (!anyActive) break;
+        }
+    }).detach();
+}
+
+int DownloadManager::StartTorrentDownload(const std::wstring& source) {
+    if (!m_core || source.empty()) return -1;
+    SyncTorrentSeedingPolicy();
+    std::wstring err;
+    int tid = m_core->TorrentAdd(source, GetDownloadsFolder(), &err);
+    if (tid > 0) {
+        EnsureTorrentPollThread();
+        NotifyChanged();
+        return kTorrentIdBase + tid;
+    }
+    return -1;
 }
 
 void DownloadManager::TerminateTaskChildTree(const std::shared_ptr<DownloadTask>& task) {
@@ -1630,6 +1730,13 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
 }
 
 void DownloadManager::PauseDownload(int id) {
+    if (id >= kTorrentIdBase) {
+        if (m_core) {
+            m_core->TorrentPause(id - kTorrentIdBase);
+            NotifyChanged();
+        }
+        return;
+    }
     std::shared_ptr<DownloadTask> toKill;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -1652,6 +1759,15 @@ void DownloadManager::PauseDownload(int id) {
 }
 
 void DownloadManager::ResumeDownload(int id) {
+    if (id >= kTorrentIdBase) {
+        if (m_core) {
+            SyncTorrentSeedingPolicy();
+            m_core->TorrentResume(id - kTorrentIdBase);
+            EnsureTorrentPollThread();
+            NotifyChanged();
+        }
+        return;
+    }
     std::shared_ptr<DownloadTask> target;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -1698,6 +1814,13 @@ void DownloadManager::ResumeDownload(int id) {
 }
 
 void DownloadManager::CancelDownload(int id) {
+    if (id >= kTorrentIdBase) {
+        if (m_core) {
+            m_core->TorrentCancel(id - kTorrentIdBase);
+            NotifyChanged();
+        }
+        return;
+    }
     std::shared_ptr<DownloadTask> toKill;
     std::function<void()> extCancel;
     {
@@ -1729,6 +1852,15 @@ void DownloadManager::CancelDownload(int id) {
 }
 
 void DownloadManager::RetryDownload(int id) {
+    if (id >= kTorrentIdBase) {
+        if (m_core) {
+            SyncTorrentSeedingPolicy();
+            m_core->TorrentResume(id - kTorrentIdBase);
+            EnsureTorrentPollThread();
+            NotifyChanged();
+        }
+        return;
+    }
     std::shared_ptr<DownloadTask> target;
     bool allowResume = false;
     {
@@ -1780,6 +1912,13 @@ void DownloadManager::RetryDownload(int id) {
 }
 
 void DownloadManager::RemoveDownload(int id) {
+    if (id >= kTorrentIdBase) {
+        if (m_core) {
+            m_core->TorrentDelete(id - kTorrentIdBase, false);
+            NotifyChanged();
+        }
+        return;
+    }
     std::shared_ptr<DownloadTask> toKill;
     std::wstring partToDelete;
     std::wstring stateToDelete;
@@ -1807,6 +1946,13 @@ void DownloadManager::RemoveDownload(int id) {
 }
 
 void DownloadManager::DeleteFileAndRemove(int id, bool permanent) {
+    if (id >= kTorrentIdBase) {
+        if (m_core) {
+            m_core->TorrentDelete(id - kTorrentIdBase, true);
+            NotifyChanged();
+        }
+        return;
+    }
     std::wstring pathToDelete;
     std::wstring partToDelete;
     std::wstring stateToDelete;
@@ -1849,6 +1995,15 @@ void DownloadManager::DeleteFileAndRemove(int id, bool permanent) {
 }
 
 void DownloadManager::ClearFinished() {
+    if (m_core) {
+        auto torrents = m_core->TorrentList();
+        for (const auto& t : torrents) {
+            bool finishedNonSeeding = (t.status == 3 && !t.seeding) || t.status == 4 || t.status == 5;
+            if (finishedNonSeeding) {
+                m_core->TorrentDelete(t.id, false);
+            }
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         m_tasks.erase(
@@ -1864,9 +2019,42 @@ void DownloadManager::ClearFinished() {
 }
 
 std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
-    std::lock_guard<std::mutex> lk(m_mutex);
     std::vector<DownloadItemSnapshot> out;
-    out.reserve(m_tasks.size());
+    if (m_core) {
+        auto torrents = m_core->TorrentList();
+        out.reserve(torrents.size() + 8);
+        for (const auto& t : torrents) {
+            DownloadItemSnapshot s;
+            s.id = kTorrentIdBase + t.id;
+            s.filename = t.name.empty() ? L"Torrent Download" : t.name;
+            s.savePath = t.savePath;
+            s.status = static_cast<DownloadStatus>(t.status);
+            s.totalBytes = t.totalBytes;
+            s.downloadedBytes = t.downloadedBytes;
+            s.speedBytesPerSec = t.downloadSpeedBps;
+            s.uploadSpeedBytesPerSec = t.uploadSpeedBps;
+            s.peerCount = t.peers;
+            s.isTorrent = true;
+            s.isSeeding = t.seeding;
+            s.segmentCount = 1;
+            s.activeConnections = (t.status == 1) ? 1 : 0;
+            s.errorMessage = t.error;
+            if (s.status == DownloadStatus::Connecting) {
+                s.statusDetail = (t.totalBytes > 0) ? L"Checking torrent files..." : L"Fetching torrent metadata...";
+            } else if (s.status == DownloadStatus::Downloading) {
+                if (t.downloadedBytes == 0 && t.peers == 0) {
+                    s.statusDetail = L"Finding peers...";
+                } else {
+                    s.statusDetail = std::to_wstring(t.peers) + (t.peers == 1 ? L" peer  \u2022  Torrent" : L" peers  \u2022  Torrent");
+                }
+            } else if (s.status == DownloadStatus::Completed && !s.savePath.empty()) {
+                s.fileMissing = (GetFileAttributesW(s.savePath.c_str()) == INVALID_FILE_ATTRIBUTES);
+            }
+            out.push_back(std::move(s));
+        }
+    }
+    std::lock_guard<std::mutex> lk(m_mutex);
+    out.reserve(out.size() + m_tasks.size());
     for (const auto& t : m_tasks) {
         DownloadItemSnapshot s;
         s.id = t->id;
@@ -1896,6 +2084,12 @@ std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
 }
 
 bool DownloadManager::HasActiveDownloads() const {
+    if (m_core) {
+        auto torrents = m_core->TorrentList();
+        for (const auto& t : torrents) {
+            if (t.status == 0 || t.status == 1 || t.seeding) return true;
+        }
+    }
     std::lock_guard<std::mutex> lk(m_mutex);
     for (const auto& t : m_tasks) {
         auto st = static_cast<DownloadStatus>(t->status.load());

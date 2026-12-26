@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -16,6 +19,8 @@ import androidx.core.content.FileProvider
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import io.maru.nanamibrowser.core.NanamiCore
+import io.maru.nanamibrowser.core.TorrentSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,10 +70,15 @@ data class AndroidDownloadSnapshot(
     val statusDetail: String = "",
     val errorMessage: String = "",
     val fileMissing: Boolean = false,
-    val isYouTube: Boolean = false
+    val isYouTube: Boolean = false,
+    val isTorrent: Boolean = false,
+    val isSeeding: Boolean = false,
+    val uploadSpeedBytesPerSec: Double = 0.0,
+    val peerCount: Int = 0
 )
 
 object NanamiDownloadManager {
+    const val TORRENT_ID_BASE = 1_000_000
     private const val DEFAULT_SEGMENTS = 8
     private const val MIN_SPLIT_SIZE = 1024L * 1024L
     private const val MIN_TAIL_SPLIT_REMAINING = 2L * 1024L * 1024L
@@ -121,14 +131,165 @@ object NanamiDownloadManager {
 
     private val tasksLock = Any()
     private val tasks = mutableListOf<TaskRuntime>()
+    @Volatile private var torrentSnapshots: List<TorrentSnapshot> = emptyList()
+    private val torrentPollerRunning = AtomicBoolean(false)
+    private val networkCallbackRegistered = AtomicBoolean(false)
     @Volatile private var appContextRef: Context? = null
     private val _downloads = MutableStateFlow<List<AndroidDownloadSnapshot>>(emptyList())
     val downloads: StateFlow<List<AndroidDownloadSnapshot>> = _downloads.asStateFlow()
+    private val _seedTorrentsOnWifi = MutableStateFlow(false)
+    val seedTorrentsOnWifi: StateFlow<Boolean> = _seedTorrentsOnWifi.asStateFlow()
+    private val _onWifiNetwork = MutableStateFlow(true)
+    val onWifiNetwork: StateFlow<Boolean> = _onWifiNetwork.asStateFlow()
+
+    fun isOnWifi(context: Context): Boolean {
+        return runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+    }
+
+    fun syncTorrentSeedingPolicy(context: Context) {
+        val wifi = isOnWifi(context)
+        _onWifiNetwork.value = wifi
+        NanamiCore.torrentSetSeedingAllowed(_seedTorrentsOnWifi.value && wifi)
+    }
+
+    fun setSeedTorrentsOnWifi(context: Context, enabled: Boolean) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        _seedTorrentsOnWifi.value = enabled
+        appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("seed_torrents_on_wifi", enabled)
+            .apply()
+        syncTorrentSeedingPolicy(appCtx)
+        scope.launch {
+            torrentSnapshots = NanamiCore.torrentList()
+            if (torrentSnapshots.isNotEmpty()) {
+                ensureTorrentPollerRunning(appCtx)
+            }
+            publishSnapshots()
+        }
+    }
+
+    private fun registerWifiMonitor(appCtx: Context) {
+        if (!networkCallbackRegistered.compareAndSet(false, true)) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        runCatching {
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    syncTorrentSeedingPolicy(appCtx)
+                }
+
+                override fun onLost(network: Network) {
+                    syncTorrentSeedingPolicy(appCtx)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val wifi = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    _onWifiNetwork.value = wifi
+                    NanamiCore.torrentSetSeedingAllowed(_seedTorrentsOnWifi.value && wifi)
+                }
+            })
+        }
+    }
+
+    private fun ensureTorrentPollerRunning(appCtx: Context) {
+        if (!torrentPollerRunning.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                var tick = 0
+                while (true) {
+                    delay(500)
+                    if (++tick >= 6) {
+                        tick = 0
+                        syncTorrentSeedingPolicy(appCtx)
+                    }
+                    val list = NanamiCore.torrentList()
+                    torrentSnapshots = list
+                    publishSnapshots()
+                    val anyActive = list.any { it.status == 0 || it.status == 1 || it.seeding }
+                    if (list.isEmpty() || !anyActive) break
+                }
+            } finally {
+                torrentPollerRunning.set(false)
+            }
+        }
+    }
+
+    fun startTorrentDownload(context: Context, source: String) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        syncTorrentSeedingPolicy(appCtx)
+        scope.launch {
+            val baseDl = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appCtx.cacheDir
+            val torrentDir = File(baseDl, "Torrents").apply { mkdirs() }
+            val tid = NanamiCore.torrentAdd(source, torrentDir.absolutePath)
+            if (tid > 0) {
+                torrentSnapshots = NanamiCore.torrentList()
+                publishSnapshots()
+                ensureTorrentPollerRunning(appCtx)
+            } else {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(appCtx, "Could not start torrent download", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun startTorrentFromUrl(context: Context, url: String, userAgent: String, cookieHeader: String) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        scope.launch {
+            var conn: HttpURLConnection? = null
+            val tmpFile = File(appCtx.cacheDir, "nanami_dl_${System.currentTimeMillis()}.torrent")
+            val ok = try {
+                conn = openFollowingRedirects(
+                    urlStr = url,
+                    userAgent = userAgent.ifBlank { "NanamiBrowser/Rotator" },
+                    cookieHeader = cookieHeader,
+                    rangeHeader = null
+                )
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    conn.inputStream.use { inp ->
+                        tmpFile.outputStream().use { out -> inp.copyTo(out) }
+                    }
+                    tmpFile.exists() && tmpFile.length() > 0L
+                } else {
+                    false
+                }
+            } catch (_: Throwable) {
+                false
+            } finally {
+                conn?.disconnect()
+            }
+            if (ok) {
+                startTorrentDownload(appCtx, tmpFile.absolutePath)
+            } else {
+                runCatching { tmpFile.delete() }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(appCtx, "Could not fetch .torrent file", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     fun ensureLoaded(context: Context) {
-        appContextRef = context.applicationContext
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
         if (!initialized.compareAndSet(false, true)) return
-        val prefs = context.applicationContext.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+        val prefs = appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+        _seedTorrentsOnWifi.value = prefs.getBoolean("seed_torrents_on_wifi", false)
+        registerWifiMonitor(appCtx)
+        syncTorrentSeedingPolicy(appCtx)
         val raw = prefs.getString("downloads_v1", null) ?: return
         runCatching {
             val arr = JSONArray(raw)
@@ -290,6 +451,53 @@ object NanamiDownloadManager {
     }
 
     private fun publishSnapshots() {
+        val torrentItems = torrentSnapshots.map { t ->
+            val st = when (t.status) {
+                0 -> AndroidDownloadStatus.Connecting
+                1 -> AndroidDownloadStatus.Downloading
+                2 -> AndroidDownloadStatus.Paused
+                3 -> AndroidDownloadStatus.Completed
+                4 -> AndroidDownloadStatus.Failed
+                else -> AndroidDownloadStatus.Canceled
+            }
+            val detail = when (st) {
+                AndroidDownloadStatus.Connecting ->
+                    if (t.totalBytes > 0L) "Checking torrent files..." else "Fetching torrent metadata..."
+                AndroidDownloadStatus.Downloading ->
+                    if (t.downloadedBytes == 0L && t.peers == 0) {
+                        "Finding peers..."
+                    } else {
+                        "${t.peers} ${if (t.peers == 1) "peer" else "peers"}  •  Torrent"
+                    }
+                else -> ""
+            }
+            val missing = st == AndroidDownloadStatus.Completed &&
+                t.savePath.isNotBlank() &&
+                !File(t.savePath).exists()
+            AndroidDownloadSnapshot(
+                id = TORRENT_ID_BASE + t.id,
+                url = "",
+                filename = t.name.ifBlank { "Torrent Download" },
+                filePath = t.savePath,
+                displayPath = t.savePath,
+                mediaUri = "",
+                mimeType = guessMime(t.name),
+                status = st,
+                totalBytes = t.totalBytes,
+                downloadedBytes = t.downloadedBytes,
+                speedBytesPerSec = t.downloadSpeedBps,
+                activeConnections = if (st == AndroidDownloadStatus.Downloading) 1 else 0,
+                segments = emptyList(),
+                statusDetail = detail,
+                errorMessage = t.error,
+                fileMissing = missing,
+                isYouTube = false,
+                isTorrent = true,
+                isSeeding = t.seeding,
+                uploadSpeedBytesPerSec = t.uploadSpeedBps,
+                peerCount = t.peers
+            )
+        }
         val list = synchronized(tasksLock) {
             tasks.map { t ->
                 val dispPath = if (t.mediaUri.isNotBlank()) {
@@ -321,11 +529,13 @@ object NanamiDownloadManager {
                 )
             }
         }
-        _downloads.value = list
+        _downloads.value = torrentItems + list
     }
 
     fun hasActiveDownloads(): Boolean = _downloads.value.any {
-        it.status == AndroidDownloadStatus.Connecting || it.status == AndroidDownloadStatus.Downloading
+        it.status == AndroidDownloadStatus.Connecting ||
+            it.status == AndroidDownloadStatus.Downloading ||
+            it.isSeeding
     }
 
     fun startDownload(
@@ -564,6 +774,14 @@ object NanamiDownloadManager {
     }
 
     fun pause(id: Int) {
+        if (id >= TORRENT_ID_BASE) {
+            scope.launch {
+                NanamiCore.torrentPause(id - TORRENT_ID_BASE)
+                torrentSnapshots = NanamiCore.torrentList()
+                publishSnapshots()
+            }
+            return
+        }
         synchronized(tasksLock) {
             tasks.firstOrNull { it.id == id }?.pauseRequested?.set(true)
         }
@@ -571,6 +789,16 @@ object NanamiDownloadManager {
 
     fun resume(context: Context, id: Int) {
         val appCtx = context.applicationContext
+        if (id >= TORRENT_ID_BASE) {
+            syncTorrentSeedingPolicy(appCtx)
+            scope.launch {
+                NanamiCore.torrentResume(id - TORRENT_ID_BASE)
+                torrentSnapshots = NanamiCore.torrentList()
+                publishSnapshots()
+                ensureTorrentPollerRunning(appCtx)
+            }
+            return
+        }
         val task = synchronized(tasksLock) {
             tasks.firstOrNull { it.id == id && (it.status == AndroidDownloadStatus.Paused || it.status == AndroidDownloadStatus.Failed) }
         } ?: return
@@ -591,6 +819,14 @@ object NanamiDownloadManager {
 
     fun cancel(context: Context, id: Int) {
         val appCtx = context.applicationContext
+        if (id >= TORRENT_ID_BASE) {
+            scope.launch {
+                NanamiCore.torrentCancel(id - TORRENT_ID_BASE)
+                torrentSnapshots = NanamiCore.torrentList()
+                publishSnapshots()
+            }
+            return
+        }
         synchronized(tasksLock) {
             val t = tasks.firstOrNull { it.id == id } ?: return@synchronized
             t.cancelRequested.set(true)
@@ -609,6 +845,16 @@ object NanamiDownloadManager {
 
     fun retry(context: Context, id: Int) {
         val appCtx = context.applicationContext
+        if (id >= TORRENT_ID_BASE) {
+            syncTorrentSeedingPolicy(appCtx)
+            scope.launch {
+                NanamiCore.torrentResume(id - TORRENT_ID_BASE)
+                torrentSnapshots = NanamiCore.torrentList()
+                publishSnapshots()
+                ensureTorrentPollerRunning(appCtx)
+            }
+            return
+        }
         val task = synchronized(tasksLock) { tasks.firstOrNull { it.id == id } } ?: return
         if (task.status == AndroidDownloadStatus.Connecting || task.status == AndroidDownloadStatus.Downloading) return
         val wasFailed = (task.status == AndroidDownloadStatus.Failed)
@@ -637,6 +883,14 @@ object NanamiDownloadManager {
 
     fun remove(context: Context, id: Int) {
         val appCtx = context.applicationContext
+        if (id >= TORRENT_ID_BASE) {
+            scope.launch {
+                NanamiCore.torrentDelete(id - TORRENT_ID_BASE, false)
+                torrentSnapshots = NanamiCore.torrentList()
+                publishSnapshots()
+            }
+            return
+        }
         var partToDelete = ""
         synchronized(tasksLock) {
             val idx = tasks.indexOfFirst { it.id == id }
@@ -659,6 +913,17 @@ object NanamiDownloadManager {
 
     fun deleteFileAndRemove(context: Context, id: Int, permanent: Boolean) {
         val appCtx = context.applicationContext
+        if (id >= TORRENT_ID_BASE) {
+            scope.launch {
+                NanamiCore.torrentDelete(id - TORRENT_ID_BASE, true)
+                torrentSnapshots = NanamiCore.torrentList()
+                publishSnapshots()
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Deleted torrent files", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
         var filePath = ""
         var partPath = ""
         var mediaUri = ""
@@ -723,6 +988,16 @@ object NanamiDownloadManager {
 
     fun clearFinished(context: Context) {
         val appCtx = context.applicationContext
+        scope.launch {
+            val current = NanamiCore.torrentList()
+            current.forEach { t ->
+                if ((t.status == 3 && !t.seeding) || t.status == 4 || t.status == 5) {
+                    NanamiCore.torrentDelete(t.id, false)
+                }
+            }
+            torrentSnapshots = NanamiCore.torrentList()
+            publishSnapshots()
+        }
         synchronized(tasksLock) {
             tasks.removeAll {
                 it.status == AndroidDownloadStatus.Completed ||
@@ -735,13 +1010,24 @@ object NanamiDownloadManager {
     }
 
     fun openDownloadedFile(context: Context, item: AndroidDownloadSnapshot) {
-        val file = if (item.filePath.isNotBlank()) File(item.filePath) else null
+        var file = if (item.filePath.isNotBlank()) File(item.filePath) else null
         if (item.fileMissing || ((file == null || !file.exists()) && item.mediaUri.isBlank())) {
             refreshPresence(context)
             Toast.makeText(context, "File was deleted from device", Toast.LENGTH_SHORT).show()
             return
         }
-        val isApk = item.filename.endsWith(".apk", ignoreCase = true) || (file?.name?.endsWith(".apk", ignoreCase = true) == true)
+        if (file != null && file.isDirectory) {
+            val largestFile = file.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.maxByOrNull { it.length() }
+            if (largestFile != null) {
+                file = largestFile
+            } else {
+                copyFilePath(context, item)
+                Toast.makeText(context, "Saved folder path copied", Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+        val effectiveName = file?.name ?: item.filename
+        val isApk = effectiveName.endsWith(".apk", ignoreCase = true)
         if (isApk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             Toast.makeText(context, "Allow installing unknown apps for Nanami Browser, then tap Install again.", Toast.LENGTH_LONG).show()
             runCatching {
@@ -760,8 +1046,10 @@ object NanamiDownloadManager {
             }
             val mime = if (isApk) {
                 "application/vnd.android.package-archive"
+            } else if (item.isTorrent) {
+                guessMime(effectiveName)
             } else {
-                item.mimeType.ifBlank { guessMime(item.filename) }
+                item.mimeType.ifBlank { guessMime(effectiveName) }
             }
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)

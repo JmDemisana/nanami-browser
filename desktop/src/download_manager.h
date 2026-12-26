@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+class CoreBridge;
+
 enum class DownloadStatus {
     Connecting = 0,
     Downloading = 1,
@@ -39,14 +41,26 @@ struct DownloadItemSnapshot {
     std::wstring statusDetail;
     std::wstring errorMessage;
     bool fileMissing = false;
+    bool isTorrent = false;
+    bool isSeeding = false;
+    double uploadSpeedBytesPerSec = 0.0;
+    int peerCount = 0;
 };
 
 class DownloadManager {
 public:
+    static constexpr int kTorrentIdBase = 1000000;
     using NotifyCallback = std::function<void()>;
 
     explicit DownloadManager(NotifyCallback onChanged);
     ~DownloadManager();
+
+    void SetCoreBridge(const CoreBridge* core);
+    int StartTorrentDownload(const std::wstring& source);
+    void SetSeedTorrentsOnWifi(bool enabled);
+    bool IsSeedTorrentsOnWifiEnabled() const { return m_seedTorrentsOnWifi.load(); }
+    bool IsWifiUnmeteredForSeeding() const;
+    void SyncTorrentSeedingPolicy();
 
     int StartDownload(
         const std::wstring& url,
@@ -139,14 +153,18 @@ private:
     std::shared_ptr<SegmentRuntime> ClaimOrSplitSegment(const std::shared_ptr<DownloadTask>& task, bool allowSplit);
     void TerminateTaskChildTree(const std::shared_ptr<DownloadTask>& task);
     void LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume);
+    void EnsureTorrentPollThread();
     void RunTask(std::shared_ptr<DownloadTask> task, bool isResume, bool forceSingleStream = false);
     void RunYouTubeTask(std::shared_ptr<DownloadTask> task);
     void NotifyChanged();
 
     NotifyCallback m_onChanged;
+    const CoreBridge* m_core = nullptr;
     mutable std::mutex m_mutex;
     std::vector<std::shared_ptr<DownloadTask>> m_tasks;
     int m_nextId = 1;
+    std::atomic<bool> m_seedTorrentsOnWifi{ false };
+    std::atomic<bool> m_torrentPollRunning{ false };
     std::atomic<bool> m_shuttingDown{ false };
     std::atomic<int> m_activeThreads{ 0 };
 };

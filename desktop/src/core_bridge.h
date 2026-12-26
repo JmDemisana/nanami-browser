@@ -32,6 +32,20 @@ struct VaultPeerEntry {
     int count = 0;
 };
 
+struct TorrentSnapshotInfo {
+    int id = 0;
+    int status = 0;
+    int64_t downloadedBytes = 0;
+    int64_t totalBytes = 0;
+    double downloadSpeedBps = 0.0;
+    double uploadSpeedBps = 0.0;
+    int peers = 0;
+    bool seeding = false;
+    std::wstring name;
+    std::wstring savePath;
+    std::wstring error;
+};
+
 class CoreBridge {
 public:
     CoreBridge();
@@ -75,6 +89,15 @@ public:
     bool VaultTakeReceived(std::wstring& outTsv) const;
     int VaultPush(const std::wstring& ip, int port, const std::wstring& code, const std::wstring& credsTsv) const;
 
+    // Built-in BitTorrent engine (librqbit in nanami-core)
+    int TorrentAdd(std::wstring_view source, std::wstring_view outputDir, std::wstring* outError = nullptr) const;
+    bool TorrentPause(int id) const;
+    bool TorrentResume(int id) const;
+    bool TorrentCancel(int id) const;
+    bool TorrentDelete(int id, bool deleteFiles) const;
+    void TorrentSetSeedingAllowed(bool allowed) const;
+    std::vector<TorrentSnapshotInfo> TorrentList() const;
+
 private:
     using FnResolve = int (*)(const char*, char*, size_t, char*, size_t, int*);
     using FnSetSearchEngine = int (*)(const char*, const char*);
@@ -106,6 +129,14 @@ private:
     using FnVaultTakeReceived = int (*)(char*, size_t);
     using FnVaultPush = int (*)(const char*, int, const char*, const char*);
 
+    using FnTorrentAdd = int (*)(const char*, const char*, char*, size_t);
+    using FnTorrentPause = int (*)(int);
+    using FnTorrentResume = int (*)(int);
+    using FnTorrentCancel = int (*)(int);
+    using FnTorrentDelete = int (*)(int, int);
+    using FnTorrentSetSeeding = int (*)(int);
+    using FnTorrentList = int (*)(char*, size_t);
+
     void* m_module = nullptr;
     FnResolve m_resolve = nullptr;
     FnSetSearchEngine m_setSearchEngine = nullptr;
@@ -136,6 +167,14 @@ private:
     FnVaultReceiveActive m_vaultReceiveActive = nullptr;
     FnVaultTakeReceived m_vaultTakeReceived = nullptr;
     FnVaultPush m_vaultPush = nullptr;
+
+    FnTorrentAdd m_torrentAdd = nullptr;
+    FnTorrentPause m_torrentPause = nullptr;
+    FnTorrentResume m_torrentResume = nullptr;
+    FnTorrentCancel m_torrentCancel = nullptr;
+    FnTorrentDelete m_torrentDelete = nullptr;
+    FnTorrentSetSeeding m_torrentSetSeeding = nullptr;
+    FnTorrentList m_torrentList = nullptr;
 };
 
 std::string WideToUtf8(std::wstring_view w);

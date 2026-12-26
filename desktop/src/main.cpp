@@ -777,6 +777,9 @@ public:
                 PostMessageW(m_hwnd, WM_APP_DOWNLOADS_CHANGED, 0, 0);
             }
         });
+        m_downloadManager->SetCoreBridge(&m_core);
+        bool savedSeedWifi = LoadSeedTorrentsOnWifiEnabled();
+        m_downloadManager->SetSeedTorrentsOnWifi(savedSeedWifi);
         m_downloads = std::make_unique<DownloadsPanel>(
             *m_downloadManager,
             [this](int id, int act) { HandleDownloadAction(id, act); },
@@ -788,7 +791,7 @@ public:
                     if (!m_downloadManager) return;
                     bool hasFinished = false;
                     for (const auto& s : m_downloadManager->GetSnapshots()) {
-                        if (s.status == DownloadStatus::Completed ||
+                        if ((s.status == DownloadStatus::Completed && !s.isSeeding) ||
                             s.status == DownloadStatus::Failed ||
                             s.status == DownloadStatus::Canceled) {
                             hasFinished = true;
@@ -822,9 +825,16 @@ public:
                     m_downloadManager->StartYouTubeDownload(m_currentUrl, m_currentTitle, format);
                 }
             },
+            [this](bool seedOnWifi) {
+                SaveSeedTorrentsOnWifiEnabled(seedOnWifi);
+                if (m_downloadManager) {
+                    m_downloadManager->SetSeedTorrentsOnWifi(seedOnWifi);
+                }
+            },
             [this]() { FocusWebView(); }
         );
         m_downloads->Create(m_hInstance, m_hwnd);
+        m_downloads->SetSeedTorrentsOnWifi(savedSeedWifi);
 
         m_prompt = std::make_unique<PromptCard>();
         m_prompt->Create(m_hInstance, m_hwnd);
@@ -1155,11 +1165,30 @@ private:
             if (act == 5) {
                 ShellExecuteW(m_hwnd, L"open", s.savePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             } else if (act == 6) {
-                std::wstring arg = L"/select,\"" + s.savePath + L"\"";
-                ShellExecuteW(m_hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+                DWORD attrs = GetFileAttributesW(s.savePath.c_str());
+                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                    ShellExecuteW(m_hwnd, L"open", s.savePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                } else {
+                    std::wstring arg = L"/select,\"" + s.savePath + L"\"";
+                    ShellExecuteW(m_hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+                }
             }
             break;
         }
+    }
+
+    void StartTorrentFromSource(const std::wstring& source) {
+        if (!m_downloadManager || source.empty()) return;
+        m_lastDownloadCancelTick = GetTickCount64();
+        m_lastExternalUriTick = m_lastDownloadCancelTick;
+        m_downloadManager->StartTorrentDownload(source);
+        if (m_downloads && !m_downloads->IsVisible()) {
+            HideAllOverlays();
+            m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+        } else if (m_downloads) {
+            m_downloads->RefreshLive();
+        }
+        InvalidateRailOnly();
     }
 
     void StartSplitDownloadWithCookies(const std::wstring& url, const std::wstring& suggestedFilename) {
@@ -4096,6 +4125,45 @@ html:not(.nanami-has-kg) #rhs {
                     return false;
                 };
 
+                auto endsWithTorrent = [](const std::wstring& text) {
+                    if (text.size() < 8) return false;
+                    std::wstring tail = text.substr(text.size() - 8);
+                    for (auto& ch : tail) ch = static_cast<wchar_t>(towlower(ch));
+                    return tail == L".torrent";
+                };
+                std::wstring uriPath = uri.substr(0, uri.find_first_of(L"?#"));
+                bool isTorrentFile = endsWithTorrent(suggestedName) || endsWithTorrent(uriPath);
+                if (isTorrentFile && op && m_downloadManager) {
+                    std::wstring cacheDir = GetAppDataRoot() + L"\\torrents";
+                    CreateDirectoryW(GetAppDataRoot().c_str(), nullptr);
+                    CreateDirectoryW(cacheDir.c_str(), nullptr);
+                    std::wstring tmpPath = cacheDir + L"\\dl_" + std::to_wstring(GetTickCount64()) + L".torrent";
+                    args->put_Handled(TRUE);
+                    args->put_ResultFilePath(tmpPath.c_str());
+                    op->AddRef();
+                    auto tOp = std::shared_ptr<ICoreWebView2DownloadOperation>(op, [](ICoreWebView2DownloadOperation* p) {
+                        if (p) p->Release();
+                    });
+                    EventRegistrationToken stTok{};
+                    auto* stCb = MakeCallback<
+                        ICoreWebView2StateChangedEventHandler,
+                        ICoreWebView2DownloadOperation*,
+                        IUnknown*
+                    >([this, tOp, tmpPath](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
+                        if (!sender) return S_OK;
+                        COREWEBVIEW2_DOWNLOAD_STATE st{};
+                        sender->get_State(&st);
+                        if (st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
+                            StartTorrentFromSource(tmpPath);
+                        }
+                        return S_OK;
+                    });
+                    op->add_StateChanged(stCb, &stTok);
+                    stCb->Release();
+                    op->Release();
+                    return S_OK;
+                }
+
                 bool isHttp = (uri.rfind(L"http://", 0) == 0 || uri.rfind(L"https://", 0) == 0);
                 if (isHttp && !isLikelySingleUseLink(uri)) {
                     m_lastDownloadCancelTick = GetTickCount64();
@@ -4225,6 +4293,10 @@ html:not(.nanami-has-kg) #rhs {
                         bool isExtScheme = (scheme == L"chrome-extension" || scheme == L"extension");
                         if (isExtScheme) {
                             NavigateTo(extTarget);
+                            return S_OK;
+                        }
+                        if (scheme == L"magnet") {
+                            StartTorrentFromSource(extTarget);
                             return S_OK;
                         }
                         if (!isUserInitiated || IsUnsafeExternalScheme(scheme)) {
@@ -4433,6 +4505,11 @@ html:not(.nanami-has-kg) #rhs {
                     args->put_Cancel(TRUE);
                     return S_OK;
                 }
+                if (uLow.rfind(L"magnet:", 0) == 0) {
+                    args->put_Cancel(TRUE);
+                    StartTorrentFromSource(u);
+                    return S_OK;
+                }
             }
             m_isLoading = true;
             m_loadingPhase = 0.0f;
@@ -4637,6 +4714,10 @@ html:not(.nanami-has-kg) #rhs {
                         for (auto& ch : scheme) ch = static_cast<wchar_t>(towlower(ch));
                         if (scheme == L"chrome-extension" || scheme == L"extension") {
                             SpawnNewBrowserWindow(target);
+                            return S_OK;
+                        }
+                        if (scheme == L"magnet") {
+                            StartTorrentFromSource(target);
                             return S_OK;
                         }
                         if (!IsUnsafeExternalScheme(scheme)) {
@@ -5130,6 +5211,13 @@ html:not(.nanami-has-kg) #rhs {
                 ReloadOrStop();
                 return;
             }
+        }
+
+        std::wstring lowUrl = nav.url;
+        for (auto& ch : lowUrl) ch = static_cast<wchar_t>(towlower(ch));
+        if (lowUrl.rfind(L"magnet:", 0) == 0) {
+            StartTorrentFromSource(nav.url);
+            return;
         }
 
         if (openInNewWindow) {

@@ -2451,6 +2451,10 @@ private fun handleExternalAppUri(context: Context, view: WebView?, rawUrl: Strin
     if (rawUrl.isBlank()) return false
     val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme == "magnet") {
+        NanamiDownloadManager.startTorrentDownload(context, rawUrl)
+        return true
+    }
     if (scheme == "intent") {
         val parsed = runCatching { Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return false
         val originalPkg = parsed.`package`
@@ -2950,6 +2954,8 @@ fun NanamiBrowserScreen(
     }
 
     val downloadsList by NanamiDownloadManager.downloads.collectAsState()
+    val seedTorrentsOnWifi by NanamiDownloadManager.seedTorrentsOnWifi.collectAsState()
+    val onWifiNetwork by NanamiDownloadManager.onWifiNetwork.collectAsState()
     val hasActiveDownloads = remember(downloadsList) {
         downloadsList.any { it.status == AndroidDownloadStatus.Connecting || it.status == AndroidDownloadStatus.Downloading }
     }
@@ -3039,6 +3045,11 @@ fun NanamiBrowserScreen(
                 "nanami://command/home" -> { loadStartPage(webViewRef); return }
                 "nanami://command/reload" -> { webViewRef?.reload(); return }
             }
+        }
+        if (resolved.url.startsWith("magnet:", ignoreCase = true)) {
+            NanamiDownloadManager.startTorrentDownload(context, resolved.url)
+            activeDrawer = ActiveDrawer.Downloads
+            return
         }
         if (openInNewWindow) onOpenNewWindow(resolved.url) else navigate(resolved.url)
     }
@@ -3493,6 +3504,11 @@ fun NanamiBrowserScreen(
                                     if (scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") {
                                         return false
                                     }
+                                    if (scheme == "magnet") {
+                                        NanamiDownloadManager.startTorrentDownload(ctx, rawUrl)
+                                        activeDrawer = ActiveDrawer.Downloads
+                                        return true
+                                    }
                                     if (!request.isForMainFrame && !request.hasGesture()) {
                                         return true
                                     }
@@ -3754,15 +3770,27 @@ fun NanamiBrowserScreen(
                                 if (!dlUrl.isNullOrBlank() && (dlUrl.startsWith("http://") || dlUrl.startsWith("https://"))) {
                                     val guessedName = android.webkit.URLUtil.guessFileName(dlUrl, contentDisposition, mime)
                                     val cookies = CookieManager.getInstance().getCookie(dlUrl).orEmpty()
-                                    NanamiDownloadManager.startDownload(
-                                        context = ctx,
-                                        url = dlUrl,
-                                        suggestedFilename = guessedName,
-                                        mimeType = mime.orEmpty(),
-                                        userAgent = ua.orEmpty(),
-                                        cookieHeader = cookies,
-                                        autoOpenWhenDone = guessedName.endsWith(".apk", ignoreCase = true)
-                                    )
+                                    val isTorrent = mime.equals("application/x-bittorrent", ignoreCase = true) ||
+                                        guessedName.endsWith(".torrent", ignoreCase = true) ||
+                                        dlUrl.substringBefore('?').substringBefore('#').endsWith(".torrent", ignoreCase = true)
+                                    if (isTorrent) {
+                                        NanamiDownloadManager.startTorrentFromUrl(
+                                            context = ctx,
+                                            url = dlUrl,
+                                            userAgent = ua.orEmpty(),
+                                            cookieHeader = cookies
+                                        )
+                                    } else {
+                                        NanamiDownloadManager.startDownload(
+                                            context = ctx,
+                                            url = dlUrl,
+                                            suggestedFilename = guessedName,
+                                            mimeType = mime.orEmpty(),
+                                            userAgent = ua.orEmpty(),
+                                            cookieHeader = cookies,
+                                            autoOpenWhenDone = guessedName.endsWith(".apk", ignoreCase = true)
+                                        )
+                                    }
                                     activeDrawer = ActiveDrawer.Downloads
                                 }
                             }
@@ -3794,7 +3822,10 @@ fun NanamiBrowserScreen(
                                             blockedOnPage += 1
                                             return false
                                         }
-                                        if (href.startsWith("http://") || href.startsWith("https://")) {
+                                        if (href.startsWith("magnet:", ignoreCase = true)) {
+                                            NanamiDownloadManager.startTorrentDownload(ctx, href)
+                                            activeDrawer = ActiveDrawer.Downloads
+                                        } else if (href.startsWith("http://") || href.startsWith("https://")) {
                                             pendingNewWindowUrl = href
                                         } else {
                                             handleExternalAppUri(ctx, view, href)
@@ -3828,7 +3859,12 @@ fun NanamiBrowserScreen(
                                                 val authPopup = isGoogleAuthUrl(target) || isGoogleAuthUrl(pageNow) ||
                                                     isMicrosoftAuthUrl(target) || isMicrosoftAuthUrl(pageNow)
                                                 if (!isPopupAdBlockedAndroid(target, pageNow) || authPopup) {
-                                                    if (target.startsWith("http://") || target.startsWith("https://")) {
+                                                    if (target.startsWith("magnet:", ignoreCase = true)) {
+                                                        mainHandler.post {
+                                                            NanamiDownloadManager.startTorrentDownload(ctx, target)
+                                                            activeDrawer = ActiveDrawer.Downloads
+                                                        }
+                                                    } else if (target.startsWith("http://") || target.startsWith("https://")) {
                                                         mainHandler.post { pendingNewWindowUrl = target }
                                                     } else {
                                                         handleExternalAppUri(ctx, view, target)
@@ -3984,12 +4020,18 @@ fun NanamiBrowserScreen(
                             }
                             if (!initialUrl.isNullOrBlank()) {
                                 val resolved = NanamiCore.resolveInput(initialUrl)
-                                isStartPage = false
-                                currentUrl = resolved.url
-                                if (resolved.url.startsWith("http://") || resolved.url.startsWith("https://")) {
-                                    setBackgroundColor(android.graphics.Color.WHITE)
+                                if (resolved.url.startsWith("magnet:", ignoreCase = true)) {
+                                    loadStartPage(this)
+                                    NanamiDownloadManager.startTorrentDownload(ctx, resolved.url)
+                                    activeDrawer = ActiveDrawer.Downloads
+                                } else {
+                                    isStartPage = false
+                                    currentUrl = resolved.url
+                                    if (resolved.url.startsWith("http://") || resolved.url.startsWith("https://")) {
+                                        setBackgroundColor(android.graphics.Color.WHITE)
+                                    }
+                                    loadUrl(resolved.url)
                                 }
-                                loadUrl(resolved.url)
                             } else {
                                 loadStartPage(this)
                             }
@@ -4542,6 +4584,39 @@ fun NanamiBrowserScreen(
                                 )
                             }
                         }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (seedTorrentsOnWifi) MasterOnBg else CardBg)
+                            .clickable { NanamiDownloadManager.setSeedTorrentsOnWifi(context, !seedTorrentsOnWifi) }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Seed torrents on Wi-Fi",
+                                color = if (seedTorrentsOnWifi) OneUiBlue else TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                when {
+                                    !seedTorrentsOnWifi -> "Auto-stops seeding when finished"
+                                    onWifiNetwork -> "Seeds finished torrents on Wi-Fi"
+                                    else -> "Paused until connected to Wi-Fi"
+                                },
+                                color = if (seedTorrentsOnWifi && !onWifiNetwork) Color(0xFFF5B841) else TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OneUiSwitch(
+                            checked = seedTorrentsOnWifi,
+                            onCheckedChange = { NanamiDownloadManager.setSeedTorrentsOnWifi(context, it) }
+                        )
                     }
                     if (downloadsList.isNotEmpty()) {
                         DrawerTabChip("Clear finished", false, Modifier.fillMaxWidth()) {
@@ -7378,8 +7453,15 @@ private fun AndroidDownloadCard(
             if (item.totalBytes > 0) " / ${formatBytesMobile(item.totalBytes)}" else ""
         item.status == AndroidDownloadStatus.Completed && item.fileMissing ->
             "File deleted  •  ${formatBytesMobile(if (item.totalBytes > 0) item.totalBytes else item.downloadedBytes)}"
+        item.status == AndroidDownloadStatus.Completed && item.isSeeding -> buildString {
+            append("Seeding  •  ${formatBytesMobile(if (item.totalBytes > 0) item.totalBytes else item.downloadedBytes)}")
+            val upSp = formatSpeedMobile(item.uploadSpeedBytesPerSec)
+            if (upSp.isNotEmpty()) append("  •  ↑$upSp")
+            if (item.peerCount > 0) append("  •  ${item.peerCount}p")
+        }
         item.status == AndroidDownloadStatus.Completed ->
-            "Completed  •  ${formatBytesMobile(if (item.totalBytes > 0) item.totalBytes else item.downloadedBytes)}"
+            "Completed  •  ${formatBytesMobile(if (item.totalBytes > 0) item.totalBytes else item.downloadedBytes)}" +
+                if (item.isTorrent) "  •  Torrent" else ""
         item.status == AndroidDownloadStatus.Failed -> item.errorMessage.ifBlank { "Download failed" }
         else -> "Canceled"
     }
@@ -7474,7 +7556,11 @@ private fun AndroidDownloadCard(
                         DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
                     } else {
                         DrawerTabChip(if (isApk) "Install" else "Open", true, Modifier.weight(1f), onClick = onOpen)
-                        DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                        if (item.isSeeding) {
+                            DrawerTabChip("Stop seed", false, Modifier.weight(1f), onClick = onPause)
+                        } else {
+                            DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                        }
                     }
                 }
                 AndroidDownloadStatus.Failed, AndroidDownloadStatus.Canceled -> {

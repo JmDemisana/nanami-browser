@@ -8,12 +8,16 @@ description = "Shared Rust core for Nanami Browser (Windows Win32 + Android)"
 name = "nanami_core"
 crate-type = ["cdylib", "rlib"]
 
+[dependencies]
+librqbit = { version = "8.1.1", default-features = false, features = ["rust-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
 [profile.release]
 opt-level = "z"
-lto = true
+lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"

@@ -40,6 +40,20 @@ data class VaultPullOutcome(
     val tsv: String = ""
 )
 
+data class TorrentSnapshot(
+    val id: Int,
+    val status: Int,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val downloadSpeedBps: Double,
+    val uploadSpeedBps: Double,
+    val peers: Int,
+    val seeding: Boolean,
+    val name: String,
+    val savePath: String,
+    val error: String
+)
+
 object NanamiCore {
     private val nativeLoaded: Boolean = runCatching {
         System.loadLibrary("nanami_core")
@@ -75,6 +89,14 @@ object NanamiCore {
     @JvmStatic private external fun vaultReceiveIsActiveNative(): Boolean
     @JvmStatic private external fun vaultTakeReceivedNative(): String?
     @JvmStatic private external fun vaultPushNative(ip: String, port: Int, code: String, credsTsv: String): Int
+
+    @JvmStatic private external fun torrentAddNative(source: String, outputDir: String): Int
+    @JvmStatic private external fun torrentPauseNative(id: Int): Boolean
+    @JvmStatic private external fun torrentResumeNative(id: Int): Boolean
+    @JvmStatic private external fun torrentCancelNative(id: Int): Boolean
+    @JvmStatic private external fun torrentDeleteNative(id: Int, deleteFiles: Boolean): Boolean
+    @JvmStatic private external fun torrentSetSeedingAllowedNative(allowed: Boolean)
+    @JvmStatic private external fun torrentListTsvNative(): String?
 
     @Volatile private var fallbackEngineName: String = "Bing"
     @Volatile private var fallbackEngineTemplate: String = "https://www.bing.com/search?q=%s"
@@ -224,11 +246,56 @@ object NanamiCore {
     fun vaultPush(ip: String, port: Int, code: String, credsTsv: String): Int =
         if (nativeLoaded) runCatching { vaultPushNative(ip, port, code, credsTsv) }.getOrDefault(-3) else -3
 
+    fun torrentAdd(source: String, outputDir: String): Int =
+        if (nativeLoaded) runCatching { torrentAddNative(source, outputDir) }.getOrDefault(-1) else -1
+
+    fun torrentPause(id: Int): Boolean =
+        nativeLoaded && runCatching { torrentPauseNative(id) }.getOrDefault(false)
+
+    fun torrentResume(id: Int): Boolean =
+        nativeLoaded && runCatching { torrentResumeNative(id) }.getOrDefault(false)
+
+    fun torrentCancel(id: Int): Boolean =
+        nativeLoaded && runCatching { torrentCancelNative(id) }.getOrDefault(false)
+
+    fun torrentDelete(id: Int, deleteFiles: Boolean): Boolean =
+        nativeLoaded && runCatching { torrentDeleteNative(id, deleteFiles) }.getOrDefault(false)
+
+    fun torrentSetSeedingAllowed(allowed: Boolean) {
+        if (nativeLoaded) runCatching { torrentSetSeedingAllowedNative(allowed) }
+    }
+
+    fun torrentList(): List<TorrentSnapshot> {
+        if (!nativeLoaded) return emptyList()
+        val raw = runCatching { torrentListTsvNative() }.getOrNull().orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.lineSequence().mapNotNull { line ->
+            if (line.isBlank()) return@mapNotNull null
+            val parts = line.split('\t')
+            if (parts.size < 11) return@mapNotNull null
+            val id = parts[0].toIntOrNull() ?: return@mapNotNull null
+            TorrentSnapshot(
+                id = id,
+                status = parts[1].toIntOrNull() ?: 0,
+                downloadedBytes = parts[2].toLongOrNull() ?: 0L,
+                totalBytes = parts[3].toLongOrNull() ?: 0L,
+                downloadSpeedBps = parts[4].toDoubleOrNull() ?: 0.0,
+                uploadSpeedBps = parts[5].toDoubleOrNull() ?: 0.0,
+                peers = parts[6].toIntOrNull() ?: 0,
+                seeding = (parts[7].toIntOrNull() ?: 0) != 0,
+                name = parts[8],
+                savePath = parts[9],
+                error = parts[10]
+            )
+        }.toList()
+    }
+
     private fun fallbackResolve(raw: String): ResolvedNavigation {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ResolvedNavigation("nanami://command/home", "Open Start Page", "command")
         if (trimmed.equals(":default", ignoreCase = true)) return ResolvedNavigation("nanami://command/default", "Open Default Browser Settings", "command")
         if (trimmed.equals(":new", ignoreCase = true)) return ResolvedNavigation("nanami://command/new", "Open New Window", "command")
+        if (trimmed.startsWith("magnet:", ignoreCase = true)) return ResolvedNavigation(trimmed, "Open Torrent", "url")
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return ResolvedNavigation(trimmed, "Open ${formatHost(trimmed)}", "url")
         if (!trimmed.contains(' ') && trimmed.contains('.')) return ResolvedNavigation("https://$trimmed", "Open $trimmed", "url")
         val encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")

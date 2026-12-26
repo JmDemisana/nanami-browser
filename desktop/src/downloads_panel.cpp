@@ -105,12 +105,14 @@ DownloadsPanel::DownloadsPanel(
     ActionCallback onAction,
     FooterCallback onFooter,
     YouTubeCallback onYouTube,
+    SeedToggleCallback onSeedToggle,
     DismissCallback onDismiss
 )
     : m_manager(manager),
       m_onAction(std::move(onAction)),
       m_onFooter(std::move(onFooter)),
       m_onYouTube(std::move(onYouTube)),
+      m_onSeedToggle(std::move(onSeedToggle)),
       m_onDismiss(std::move(onDismiss)) {}
 
 DownloadsPanel::~DownloadsPanel() {
@@ -211,6 +213,14 @@ void DownloadsPanel::SetPageContext(const std::wstring& url, const std::wstring&
     }
 }
 
+void DownloadsPanel::SetSeedTorrentsOnWifi(bool enabled) {
+    m_seedOnWifi = enabled;
+    m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
+    if (IsVisible()) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
 void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const std::wstring& currentTitle) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
@@ -218,6 +228,8 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
         return;
     }
     SetPageContext(currentUrl, currentTitle);
+    m_seedOnWifi = m_manager.IsSeedTorrentsOnWifiEnabled();
+    m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
     m_items = m_manager.GetSnapshots();
     m_scrollOffset = 0;
     m_hoveredSpecial = 0;
@@ -281,7 +293,7 @@ void DownloadsPanel::ComputeLayout() {
     m_ytM4aRect = { ytInnerL, row2Top, ytInnerL + halfW, row2Top + ytBtnH };
     m_ytMp3Rect = { m_ytM4aRect.right + ytGap, row2Top, ytInnerR, row2Top + ytBtnH };
 
-    int footerH = Scale(54);
+    int footerH = Scale(108);
     m_listViewport = { 0, m_ytCardRect.bottom + Scale(8), w, h - footerH };
 
     m_cards.clear();
@@ -299,6 +311,7 @@ void DownloadsPanel::ComputeLayout() {
         c.id = item.id;
         c.cardRect = { pad, y, w - pad, y + cardH };
         c.fileMissing = item.fileMissing;
+        c.isSeeding = item.isSeeding;
 
         // Top-right quick icon buttons: [Copy path] [Delete file] [Clear entry]
         int icoSz = Scale(22);
@@ -341,7 +354,7 @@ void DownloadsPanel::ComputeLayout() {
             c.secondaryAction = 3; // Cancel
         } else if (item.status == DownloadStatus::Completed && !item.fileMissing) {
             c.primaryAction = 5;   // Open
-            c.secondaryAction = 6; // Show in folder
+            c.secondaryAction = item.isSeeding ? 1 : 6; // Stop seed (Pause) if actively seeding, else Show in folder
         } else if (item.status == DownloadStatus::Completed && item.fileMissing) {
             c.primaryAction = 4;   // Re-download
             c.secondaryAction = 7; // Clear entry
@@ -369,9 +382,13 @@ void DownloadsPanel::ComputeLayout() {
         }
     }
 
+    int seedTop = h - footerH + Scale(8);
+    int seedH = Scale(46);
+    m_seedCardRect = { pad, seedTop, w - pad, seedTop + seedH };
+
     int fGap = Scale(8);
     int fBtnW = (w - pad * 2 - fGap) / 2;
-    int fTop = h - footerH + Scale(10);
+    int fTop = m_seedCardRect.bottom + Scale(8);
     int fBot = h - Scale(10);
     m_folderBtnRect = { pad, fTop, pad + fBtnW, fBot };
     m_clearBtnRect = { pad + fBtnW + fGap, fTop, w - pad, fBot };
@@ -515,8 +532,15 @@ void DownloadsPanel::Paint(HDC screenDc) {
             } else if (item.status == DownloadStatus::Completed && item.fileMissing) {
                 sub = L"File deleted  \u2022  " + FormatBytes(item.totalBytes > 0 ? item.totalBytes : item.downloadedBytes);
                 subCol = kAmberFg;
+            } else if (item.status == DownloadStatus::Completed && item.isSeeding) {
+                sub = L"Seeding  \u2022  " + FormatBytes(item.totalBytes > 0 ? item.totalBytes : item.downloadedBytes);
+                std::wstring upSp = FormatSpeed(item.uploadSpeedBytesPerSec);
+                if (!upSp.empty()) sub += L"  \u2022  \u2191" + upSp;
+                if (item.peerCount > 0) sub += L"  \u2022  " + std::to_wstring(item.peerCount) + L"p";
+                subCol = kGreenFg;
             } else if (item.status == DownloadStatus::Completed) {
                 sub = L"Completed  \u2022  " + FormatBytes(item.totalBytes > 0 ? item.totalBytes : item.downloadedBytes);
+                if (item.isTorrent) sub += L"  \u2022  Torrent";
                 subCol = kGreenFg;
             } else if (item.status == DownloadStatus::Failed) {
                 sub = item.errorMessage.empty() ? L"Download failed" : item.errorMessage;
@@ -580,7 +604,7 @@ void DownloadsPanel::Paint(HDC screenDc) {
             // Action pills
             auto btnLabel = [&](int act) -> const wchar_t* {
                 switch (act) {
-                    case 1: return L"Pause";
+                    case 1: return lay.isSeeding ? L"Stop seed" : L"Pause";
                     case 2: return L"Resume";
                     case 3: return L"Cancel";
                     case 4: return lay.fileMissing ? L"Re-download" : L"Retry";
@@ -609,9 +633,37 @@ void DownloadsPanel::Paint(HDC screenDc) {
 
     RestoreDC(hdc, saved);
 
-    // Footer divider & buttons
+    // Footer divider, Seed torrents on Wi-Fi toggle & action buttons
     RECT footDiv{ 0, m_listViewport.bottom, w, m_listViewport.bottom + 1 };
     FillRect(hdc, &footDiv, m_divBrush);
+
+    COLORREF seedCardBg = m_seedOnWifi ? (m_hoveredSpecial == 7 ? RGB(0x1C, 0x2B, 0x45) : kActiveBg)
+                                       : (m_hoveredSpecial == 7 ? kCardHover : kCardBg);
+    FillSmoothRoundRect(hdc, m_seedCardRect, static_cast<float>(Scale(12)), seedCardBg);
+    int swW = Scale(36);
+    int swH = Scale(20);
+    int swRight = m_seedCardRect.right - Scale(10);
+    int swTop = m_seedCardRect.top + ((m_seedCardRect.bottom - m_seedCardRect.top) - swH) / 2;
+    RECT swTrack{ swRight - swW, swTop, swRight, swTop + swH };
+    FillSmoothRoundRect(hdc, swTrack, static_cast<float>(swH / 2), m_seedOnWifi ? kOneUiBlue : kTrackBg);
+    int thumbPad = Scale(3);
+    int thumbD = swH - thumbPad * 2;
+    int thumbX = m_seedOnWifi ? (swTrack.right - thumbPad - thumbD) : (swTrack.left + thumbPad);
+    RECT swThumb{ thumbX, swTrack.top + thumbPad, thumbX + thumbD, swTrack.top + thumbPad + thumbD };
+    FillSmoothRoundRect(hdc, swThumb, static_cast<float>(thumbD / 2), RGB(0xFF, 0xFF, 0xFF));
+
+    SelectObject(hdc, m_btnFont);
+    SetTextColor(hdc, m_seedOnWifi ? kOneUiBlue : kTextPrimary);
+    RECT seedTitleRc{ m_seedCardRect.left + Scale(10), m_seedCardRect.top + Scale(6), swTrack.left - Scale(8), m_seedCardRect.top + Scale(23) };
+    DrawTextW(hdc, L"Seed on non-metered networks", -1, &seedTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    SelectObject(hdc, m_subFont);
+    const wchar_t* seedSub = !m_seedOnWifi
+        ? L"Auto-stops seeding when finished"
+        : (m_seedNetOk ? L"Seeding downloads on non-metered networks" : L"Paused on metered network");
+    SetTextColor(hdc, (m_seedOnWifi && !m_seedNetOk) ? kAmberFg : kTextMuted);
+    RECT seedSubRc{ m_seedCardRect.left + Scale(10), m_seedCardRect.top + Scale(24), swTrack.left - Scale(8), m_seedCardRect.bottom - Scale(5) };
+    DrawTextW(hdc, seedSub, -1, &seedSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     FillSmoothRoundRect(hdc, m_folderBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 2 ? kCardHover : kCardBg);
     SelectObject(hdc, m_btnFont);
@@ -688,6 +740,7 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (inRect(m_closeRect)) newSpec = 1;
             else if (inRect(m_folderBtnRect)) newSpec = 2;
             else if (inRect(m_clearBtnRect)) newSpec = 3;
+            else if (inRect(m_seedCardRect)) newSpec = 7;
             else if (m_isYtVideo && inRect(m_ytMp4Rect)) newSpec = 4;
             else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) newSpec = 5;
             else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) newSpec = 6;
@@ -738,6 +791,13 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             if (inRect(m_clearBtnRect)) {
                 if (m_onFooter) m_onFooter(false);
+                return 0;
+            }
+            if (inRect(m_seedCardRect)) {
+                m_seedOnWifi = !m_seedOnWifi;
+                m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
+                if (m_onSeedToggle) m_onSeedToggle(m_seedOnWifi);
+                RefreshLive();
                 return 0;
             }
             if (m_isYtVideo && inRect(m_ytMp4Rect)) {

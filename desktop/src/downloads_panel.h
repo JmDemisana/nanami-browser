@@ -14,14 +14,16 @@ public:
     using ActionCallback = std::function<void(int id, int actionKind)>;
     using FooterCallback = std::function<void(bool openFolder)>;       // true=open folder, false=clear finished
     using YouTubeCallback = std::function<void(const std::wstring& format)>; // "mp4" | "m4a" | "mp3"
+    using SeedToggleCallback = std::function<void(bool enabled)>;
     using DismissCallback = std::function<void()>;
 
-    DownloadsPanel(DownloadManager& manager, ActionCallback onAction, FooterCallback onFooter, YouTubeCallback onYouTube, DismissCallback onDismiss);
+    DownloadsPanel(DownloadManager& manager, ActionCallback onAction, FooterCallback onFooter, YouTubeCallback onYouTube, SeedToggleCallback onSeedToggle, DismissCallback onDismiss);
     ~DownloadsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
     void SetPageContext(const std::wstring& url, const std::wstring& title);
+    void SetSeedTorrentsOnWifi(bool enabled);
     void Show(int railWidthPx, const std::wstring& currentUrl = L"", const std::wstring& currentTitle = L"");
     void RefreshLive();
     void Reposition(int railWidthPx);
@@ -42,6 +44,7 @@ private:
         bool hasDeleteFile = false;
         bool hasClearEntry = false;
         bool fileMissing = false;
+        bool isSeeding = false;
         int primaryAction = 0;
         int secondaryAction = 0;
     };
@@ -58,7 +61,12 @@ private:
     ActionCallback m_onAction;
     FooterCallback m_onFooter;
     YouTubeCallback m_onYouTube;
+    SeedToggleCallback m_onSeedToggle;
     DismissCallback m_onDismiss;
+
+    bool m_seedOnWifi = false;
+    bool m_seedNetOk = true;
+    RECT m_seedCardRect{};
 
     bool m_isYtVideo = false;
     bool m_isYtMusic = false;
@@ -87,7 +95,7 @@ private:
     RECT m_folderBtnRect{};
     RECT m_clearBtnRect{};
 
-    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear, 4=ytMp4, 5=ytM4a, 6=ytMp3
+    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear, 4=ytMp4, 5=ytM4a, 6=ytMp3, 7=seedWifi
     int m_hoveredCard = -1;
     int m_hoveredCardBtn = 0; // 1=primary, 2=secondary, 3=copyPath, 4=deleteFile, 5=clearEntry
     int m_copiedCardId = 0;
