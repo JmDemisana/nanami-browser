@@ -4093,9 +4093,9 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 WebRTC camera, microphone, DRM & location permission prompts now supported\n" +
-                                "\u2022 Safer downloads with truncated-file checks, cross-origin cookie isolation & 1x storage\n" +
-                                "\u2022 Fixed landscape phone layout, tablet sidebar scrolling & custom font in text fields",
+                            "\u2022 Built-in BitTorrent downloads (magnet & .torrent) with Wi-Fi seeding toggle\n" +
+                                "\u2022 Smooth 8-worker IDM dynamic tail-splitting downloads with .part pause/resume\n" +
+                                "\u2022 New Skip page timers toggle in Shield plus smoother Adshrink & MediaFire support",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp

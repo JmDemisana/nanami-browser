@@ -117,9 +117,10 @@ inline std::wstring BuildStartPageHtml(bool showWhatsNew, const std::wstring& bu
         html += L"\n  <div class=\"wn-card\" id=\"wn-card\">"
             L"<div class=\"wn-head\"><span class=\"wn-badge\">What's New</span><span class=\"wn-ver\">" + safeLabel + L"</span></div>"
             L"<ul class=\"wn-list\">"
-            L"<li>Deep audit polish: DirectWrite clip flush, touchpad scroll &amp; smooth One UI toggles</li>"
-            L"<li>Upgraded Find in page (scrolls inside apps/Shadow DOM) &amp; Spotlight fixes</li>"
-            L"<li>Hardened downloads, extension security, YouTube adblock &amp; in-place updater</li>"
+            L"<li>Built-in BitTorrent downloads (magnet &amp; .torrent) with non-metered seeding toggle</li>"
+            L"<li>Upgraded 8-worker IDM dynamic tail-splitting downloads with persistent pause/resume</li>"
+            L"<li>New Skip page timers toggle in Shield plus smoother Adshrink &amp; MediaFire support</li>"
+            L"<li>Fixed YouTube/Shorts black-and-white GPU artifacts &amp; in-place update recovery</li>"
             L"</ul>"
             L"<div class=\"wn-actions\"><button type=\"button\" class=\"wn-btn\" id=\"wn-dismiss\">Don't show until next update</button></div>"
             L"</div>\n";
