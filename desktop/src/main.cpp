@@ -2482,13 +2482,56 @@ private:
                 argsStr += flag;
             }
         }
-        SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", argsStr.c_str());
+        std::vector<std::wstring> argCandidates;
+        auto pushCandidate = [&](const std::wstring& c) {
+            if (std::find(argCandidates.begin(), argCandidates.end(), c) == argCandidates.end()) {
+                argCandidates.push_back(c);
+            }
+        };
+        pushCandidate(argsStr);
+        std::wstring savedArgs = LoadLastWebViewArgs();
+        if (!savedArgs.empty()) pushCandidate(savedArgs);
+        pushCandidate(
+            L"--disable-features=msUseSpellCheckCorrectionsCard,msEdgeEditor,msEdgeWritingAssistance,"
+            L"msEdgeCompose,msEdgeProofing,msSpellingAndGrammarCard,"
+            L"msEdgeSpellingCorrectionsCard,msEdgeGrammarCheck --disable-direct-composition-video-overlays"
+        );
+        pushCandidate(L"");
+
+        TryCreateWebView2Environment(userData, std::move(argCandidates), 0);
+    }
+
+    void TryCreateWebView2Environment(
+        std::wstring userData,
+        std::vector<std::wstring> argCandidates,
+        size_t attemptIdx
+    ) {
+        if (attemptIdx >= argCandidates.size()) {
+            MessageBoxW(
+                m_hwnd,
+                L"Failed to initialize Microsoft Edge WebView2.",
+                L"Nanami Browser",
+                MB_OK | MB_ICONERROR
+            );
+            return;
+        }
+
+        const std::wstring currentArgs = argCandidates[attemptIdx];
+        SetEnvironmentVariableW(
+            L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            currentArgs.empty() ? nullptr : currentArgs.c_str()
+        );
+
         auto* envHandler = MakeCallback<
             ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
             HRESULT,
             ICoreWebView2Environment*
-        >([this](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+        >([this, userData, argCandidates, attemptIdx, currentArgs](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
             if (FAILED(result) || !env) {
+                if (result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) && attemptIdx + 1 < argCandidates.size()) {
+                    TryCreateWebView2Environment(userData, argCandidates, attemptIdx + 1);
+                    return S_OK;
+                }
                 MessageBoxW(
                     m_hwnd,
                     L"Microsoft Edge WebView2 Runtime is required to run Nanami Browser.",
@@ -2497,6 +2540,7 @@ private:
                 );
                 return result;
             }
+            SaveLastWebViewArgs(currentArgs);
             m_env = env;
             m_env->AddRef();
 
@@ -2536,12 +2580,18 @@ private:
 
         auto envOptions = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
         if (envOptions) {
-            envOptions->put_AdditionalBrowserArguments(argsStr.c_str());
+            if (!currentArgs.empty()) {
+                envOptions->put_AdditionalBrowserArguments(currentArgs.c_str());
+            }
             envOptions->put_AreBrowserExtensionsEnabled(TRUE);
         }
         HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, userData.c_str(), envOptions.Get(), envHandler);
         envHandler->Release();
         if (FAILED(hr)) {
+            if (hr == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) && attemptIdx + 1 < argCandidates.size()) {
+                TryCreateWebView2Environment(userData, std::move(argCandidates), attemptIdx + 1);
+                return;
+            }
             MessageBoxW(
                 m_hwnd,
                 L"Failed to initialize Microsoft Edge WebView2.",

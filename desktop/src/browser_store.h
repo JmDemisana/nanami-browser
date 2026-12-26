@@ -147,6 +147,8 @@ void SaveDismissedWhatsNewBuildCode(int buildCode);
 UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel);
 UpdateCheckResult CheckForRotatorUpdate();
 void CleanupStagedUpdateBackups();
+std::wstring LoadLastWebViewArgs();
+void SaveLastWebViewArgs(const std::wstring& args);
 bool StageWindowsUpdateInPlace(const std::wstring& zipUrl);
 bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl);
 bool DownloadUrlBytes(const std::wstring& url, std::string& outBody);

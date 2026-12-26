@@ -1772,6 +1772,25 @@ void CleanupStagedUpdateBackups() {
     }
 }
 
+std::wstring LoadLastWebViewArgs() {
+    std::wstring path = GetAppDataRoot() + L"\\webview_args.txt";
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return {};
+    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
+    return Utf8ToWide(raw);
+}
+
+void SaveLastWebViewArgs(const std::wstring& args) {
+    std::wstring root = GetAppDataRoot();
+    CreateDirectoryW(root.c_str(), nullptr);
+    std::wstring path = root + L"\\webview_args.txt";
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs) return;
+    std::string utf8 = WideToUtf8(args);
+    ofs.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
+}
+
 bool StageWindowsUpdateInPlace(const std::wstring& zipUrl) {
     std::wstring freshZipUrl = zipUrl;
     if (!freshZipUrl.empty()) {
@@ -1919,6 +1938,11 @@ bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {
             "  }\n"
             "}\n"
             "Unblock-File -Path '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe', '" + WideToUtf8(installDir) + "\\nanami_core.dll' -ErrorAction SilentlyContinue\n"
+            "for ($w = 0; $w -lt 10; $w++) {\n"
+            "  $wv = Get-CimInstance Win32_Process -Filter \"Name = 'msedgewebview2.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*NanamiBrowser*EBWebView*' }\n"
+            "  if (-not $wv) { break }\n"
+            "  Start-Sleep -Milliseconds 250\n"
+            "}\n"
             "Start-Process '" + WideToUtf8(exeFull) + "'\n";
         ps.write(script.data(), static_cast<std::streamsize>(script.size()));
     }
