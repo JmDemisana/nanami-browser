@@ -586,7 +586,10 @@ private const val ANDROID_REWARDS_REF_JS = """(() => {
 })();"""
 
 private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
-  if (window.__nanamiPopunderShield) return;
+  if (window.__nanamiPopunderShield) {
+    try { if (typeof window.__nanamiSweepPopunders === 'function') window.__nanamiSweepPopunders(); } catch {}
+    return;
+  }
   window.__nanamiPopunderShield = true;
   const host = (location.hostname || '').toLowerCase();
   if (/(^|\.)(accounts\.google\.|login\.microsoftonline\.com|login\.live\.com|account\.live\.com|account\.microsoft\.com|paypal\.com|stripe\.com|apple\.com)/.test(host)) return;
@@ -629,8 +632,13 @@ private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
     }
     return false;
   };
-  const wrapOpen = (fn, frameEl) => function(url) {
+  const wrapOpen = (fn, frameEl) => function(url, name) {
     try {
+      const wName = String(name || '');
+      if (window.__nanamiShieldPaused !== true && /^inftabwindow_/i.test(wName)) {
+        blockedOpenCount++;
+        return null;
+      }
       if (shouldBlockOpen(url, frameEl)) {
         blockedOpenCount++;
         return null;
@@ -722,8 +730,77 @@ private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
   } catch {}
   try {
     if (typeof document !== 'undefined') {
+      const isMediaFire = /(^|\.)mediafire\.com$/.test(host);
+      const neutralizeInlinePopunders = () => {
+        if (window.__nanamiShieldPaused === true) return;
+        try {
+          const gInf = window.g367CB268B1094004A3689751E7AC568F;
+          if (gInf && typeof gInf === 'object') {
+            try { gInf.PopLoaded = true; } catch {}
+            try { gInf.PopRunning = true; } catch {}
+            try { gInf.AbortFastPop = true; } catch {}
+            try { gInf.IsFastPop = false; } catch {}
+            if (gInf.PopSettings && typeof gInf.PopSettings === 'object') {
+              try { gInf.PopSettings.PopUnderTriggerOnSelector = ''; } catch {}
+              try { gInf.PopSettings.PopUnderDontTriggerSelector = '*'; } catch {}
+            }
+          }
+          for (const fnName of ['InfCustomFPSTAFunc', 'InfCustomFPSTAMobileFunc', 'InfCustomSTAMobileFunc', 'InfMediafireMobileFunc']) {
+            if (typeof window[fnName] === 'function' && !window[fnName].__nanamiNoop) {
+              const noop = () => true;
+              noop.__nanamiNoop = true;
+              try { window[fnName] = noop; } catch {}
+            }
+          }
+          if (isMediaFire) {
+            document.querySelectorAll('#downloadButton, #download_link a.input, a.popsok').forEach((el) => {
+              try {
+                el.classList.remove('popsok');
+                el.classList.add('nopop');
+                const scr = el.getAttribute('data-scrambled-url');
+                let curHref = el.getAttribute('href') || '';
+                if (scr && (!curHref || curHref === '#' || /^javascript:/i.test(curHref))) {
+                  try {
+                    const dec = atob(scr);
+                    if (/^https?:\/\//i.test(dec)) {
+                      el.setAttribute('href', dec);
+                      curHref = dec;
+                    }
+                  } catch {}
+                }
+                if (/^https?:\/\/download\d*\.mediafire\.com\//i.test(curHref)) {
+                  el.dataset.nanamiRealHref = curHref;
+                } else if (el.dataset.nanamiRealHref) {
+                  el.setAttribute('href', el.dataset.nanamiRealHref);
+                }
+              } catch {}
+            });
+            const dlWrap = document.getElementById('download_link');
+            if (dlWrap) dlWrap.classList.add('nopop');
+          }
+        } catch {}
+      };
+      if (isMediaFire) {
+        const mfClickGuard = (e) => {
+          if (window.__nanamiShieldPaused === true || !e || !e.target || !e.target.closest) return;
+          const btn = e.target.closest('#downloadButton, #download_link a.input');
+          if (!btn) return;
+          neutralizeInlinePopunders();
+          const href = btn.dataset.nanamiRealHref || btn.getAttribute('href') || '';
+          if (!/^https?:\/\/download\d*\.mediafire\.com\//i.test(href)) return;
+          if (btn.getAttribute('href') !== href) btn.setAttribute('href', href);
+          try { e.preventDefault = () => {}; } catch {}
+          const stopHost = btn.closest('#download_link') || btn;
+          stopHost.addEventListener('click', (ev) => {
+            try { ev.stopPropagation(); } catch {}
+          }, { once: true });
+        };
+        mfClickGuard.__nanamiShieldSelf = true;
+        window.addEventListener('click', mfClickGuard, true);
+      }
       const sweepClickjackers = () => {
         if (window.__nanamiShieldPaused === true) return;
+        neutralizeInlinePopunders();
         document.querySelectorAll('[data-shb]').forEach((el) => { el.remove(); });
         document.querySelectorAll('iframe[srcdoc][sandbox*="allow-popups"]').forEach((ifr) => {
           const wrap = ifr.closest('[data-shb]') || ifr.parentElement;
@@ -737,11 +814,13 @@ private const val ANDROID_POPUNDER_SHIELD_JS = """(() => {
           ifr.remove();
         });
       };
+      window.__nanamiSweepPopunders = sweepClickjackers;
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', sweepClickjackers, { once: true });
       } else {
         sweepClickjackers();
       }
+      window.addEventListener('load', sweepClickjackers, { once: true });
       if (typeof MutationObserver !== 'undefined') {
         let t = 0;
         const mo = new MutationObserver(() => {
