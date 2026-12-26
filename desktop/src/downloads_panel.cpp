@@ -501,8 +501,9 @@ void DownloadsPanel::Paint(HDC screenDc) {
                     if (item.totalBytes > 0) sub += L" / " + FormatBytes(item.totalBytes);
                     std::wstring sp = FormatSpeed(item.speedBytesPerSec);
                     if (!sp.empty()) sub += L"  \u2022  " + sp;
-                    if (item.segmentCount > 1) {
-                        sub += L"  \u2022  " + std::to_wstring(item.segmentCount) + L" parts";
+                    int parts = item.activeConnections > 0 ? item.activeConnections : item.segmentCount;
+                    if (parts > 1) {
+                        sub += L"  \u2022  " + std::to_wstring(parts) + L" parts";
                     } else if (!item.statusDetail.empty()) {
                         sub += L"  \u2022  " + item.statusDetail;
                     }
@@ -539,26 +540,21 @@ void DownloadsPanel::Paint(HDC screenDc) {
                 int barH = Scale(7);
                 int totalBarW = barRight - barLeft;
 
-                if (item.segments.size() > 1) {
-                    int n = static_cast<int>(item.segments.size());
-                    int segGap = Scale(3);
-                    int segW = (std::max)(Scale(6), (totalBarW - segGap * (n - 1)) / n);
-                    for (int s = 0; s < n; ++s) {
-                        int sx = barLeft + s * (segW + segGap);
-                        int sx2 = (s == n - 1) ? barRight : (sx + segW);
-                        RECT track{ sx, barTop, sx2, barTop + barH };
-                        FillSmoothRoundRect(hdc, track, static_cast<float>(Scale(3)), kTrackBg);
-
-                        const auto& seg = item.segments[static_cast<size_t>(s)];
-                        int64_t len = (seg.end >= seg.start) ? (seg.end - seg.start + 1) : 0;
-                        if (len > 0 && seg.downloaded > 0) {
-                            double frac = (std::min)(1.0, static_cast<double>(seg.downloaded) / static_cast<double>(len));
-                            int fillW = static_cast<int>((sx2 - sx) * frac);
-                            if (fillW > 1) {
-                                RECT fillRc{ sx, barTop, sx + fillW, barTop + barH };
-                                FillSmoothRoundRect(hdc, fillRc, static_cast<float>(Scale(3)), item.status == DownloadStatus::Paused ? kTextMuted : kOneUiBlue);
-                            }
-                        }
+                if (item.segments.size() > 1 && item.totalBytes > 0) {
+                    RECT track{ barLeft, barTop, barRight, barTop + barH };
+                    FillSmoothRoundRect(hdc, track, static_cast<float>(Scale(3)), kTrackBg);
+                    COLORREF fillCol = (item.status == DownloadStatus::Paused) ? kTextMuted : kOneUiBlue;
+                    double tot = static_cast<double>(item.totalBytes);
+                    for (const auto& seg : item.segments) {
+                        if (seg.downloaded <= 0) continue;
+                        int64_t endByte = seg.start + seg.downloaded;
+                        if (seg.end >= seg.start && endByte > seg.end + 1) endByte = seg.end + 1;
+                        int x1 = barLeft + static_cast<int>((static_cast<double>(seg.start) / tot) * totalBarW);
+                        int x2 = barLeft + static_cast<int>((static_cast<double>(endByte) / tot) * totalBarW);
+                        x1 = std::clamp(x1, barLeft, barRight - 1);
+                        x2 = std::clamp(x2, x1 + 1, barRight);
+                        RECT fillRc{ x1, barTop, x2, barTop + barH };
+                        FillSmoothRoundRect(hdc, fillRc, static_cast<float>(Scale(2)), fillCol);
                     }
                 } else {
                     RECT track{ barLeft, barTop, barRight, barTop + barH };

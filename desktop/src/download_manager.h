@@ -34,6 +34,7 @@ struct DownloadItemSnapshot {
     int64_t downloadedBytes = 0;
     double speedBytesPerSec = 0.0;
     int segmentCount = 1;
+    int activeConnections = 0;
     std::vector<SegmentSnapshot> segments;
     std::wstring statusDetail;
     std::wstring errorMessage;
@@ -88,8 +89,10 @@ public:
 private:
     struct SegmentRuntime {
         int64_t start = 0;
-        int64_t end = 0;
+        std::atomic<int64_t> end{ 0 };
         std::atomic<int64_t> downloaded{ 0 };
+        std::atomic<bool> active{ false };
+        std::atomic<bool> done{ false };
     };
 
     struct DownloadTask {
@@ -98,6 +101,7 @@ private:
         std::wstring finalUrl;
         std::wstring filename;
         std::wstring savePath;
+        std::wstring partPath;
         std::wstring userAgent;
         std::wstring cookieHeader;
         std::wstring ytFormat; // empty for regular HTTP, else "mp4" / "m4a" / "mp3"
@@ -109,6 +113,7 @@ private:
         std::atomic<int64_t> totalBytes{ 0 };
         std::atomic<int64_t> downloadedBytes{ 0 };
         std::atomic<double> speedBytesPerSec{ 0.0 };
+        std::atomic<int> activeConnections{ 0 };
         std::atomic<DWORD> childPid{ 0 };
         HANDLE hJob = nullptr;
 
@@ -129,6 +134,9 @@ private:
 
     void LoadHistory();
     void SaveHistoryLocked() const;
+    void SaveSegmentState(const std::shared_ptr<DownloadTask>& task) const;
+    bool LoadSegmentState(const std::shared_ptr<DownloadTask>& task) const;
+    std::shared_ptr<SegmentRuntime> ClaimOrSplitSegment(const std::shared_ptr<DownloadTask>& task, bool allowSplit);
     void TerminateTaskChildTree(const std::shared_ptr<DownloadTask>& task);
     void LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume);
     void RunTask(std::shared_ptr<DownloadTask> task, bool isResume, bool forceSingleStream = false);
