@@ -80,6 +80,8 @@ pub struct AdblockEngine {
     blocked_hosts: HashSet<String>,
     /// O(1) exception domains (`@@||example.com^`)
     exception_hosts: HashSet<String>,
+    /// Domains exempted from generic cosmetic rules (`@@||example.com^$generichide`)
+    generichide_hosts: HashSet<String>,
     /// Domain-anchored rules with path or option constraints, keyed by anchor domain
     domain_rules: HashMap<String, Vec<FilterRule>>,
     /// Page-scoped wildcard rules (e.g. `*$script,3p,denyallow=...,domain=ryuugames.com`), keyed by page domain
@@ -107,6 +109,7 @@ impl AdblockEngine {
         Self {
             blocked_hosts: HashSet::new(),
             exception_hosts: HashSet::new(),
+            generichide_hosts: HashSet::new(),
             domain_rules: HashMap::new(),
             page_domain_rules: HashMap::new(),
             url_substr_rules: Vec::new(),
@@ -120,6 +123,7 @@ impl AdblockEngine {
     pub fn merge_from(&mut self, other: AdblockEngine) {
         self.blocked_hosts.extend(other.blocked_hosts);
         self.exception_hosts.extend(other.exception_hosts);
+        self.generichide_hosts.extend(other.generichide_hosts);
         for (k, v) in other.domain_rules {
             self.domain_rules.entry(k).or_default().extend(v);
         }
@@ -147,6 +151,7 @@ impl AdblockEngine {
     pub fn clear_rules(&mut self) {
         self.blocked_hosts.clear();
         self.exception_hosts.clear();
+        self.generichide_hosts.clear();
         self.domain_rules.clear();
         self.page_domain_rules.clear();
         self.url_substr_rules.clear();
@@ -252,7 +257,7 @@ impl AdblockEngine {
                 continue;
             }
 
-            // Exception rules (`@@||domain^`)
+            // Exception rules (`@@||domain^` and `@@||domain^$generichide`)
             // Only treat completely unconditional exceptions (no `$domain=`, `$script`, etc.)
             // as global host exemptions so scoped exceptions never disable major ad networks.
             if let Some(rest) = line.strip_prefix("@@") {
@@ -261,6 +266,17 @@ impl AdblockEngine {
                     if let Some(dom) = extract_pure_domain_anchor(pattern) {
                         if self.exception_hosts.insert(dom) {
                             self.total_rules += 1;
+                        }
+                    }
+                } else {
+                    let is_generichide = opts
+                        .split(',')
+                        .any(|tok| matches!(tok.trim().to_ascii_lowercase().as_str(), "generichide" | "ghide"));
+                    if is_generichide {
+                        if let Some(dom) = extract_pure_domain_anchor(pattern) {
+                            if self.generichide_hosts.insert(dom) {
+                                self.total_rules += 1;
+                            }
                         }
                     }
                 }
@@ -464,9 +480,13 @@ impl AdblockEngine {
             }
         }
 
-        for s in &self.cosmetic_generic {
-            if seen.insert(s.as_str()) {
-                selectors.push(s.as_str());
+        let skip_generic = !page_host.is_empty()
+            && check_host_hierarchy(&page_host, &self.generichide_hosts);
+        if !skip_generic {
+            for s in &self.cosmetic_generic {
+                if seen.insert(s.as_str()) {
+                    selectors.push(s.as_str());
+                }
             }
         }
 
@@ -935,6 +955,24 @@ ryuugames.com##li:has(> a[href*="ag_custom_domain="])
 ryuugames.com##li:has(> a[href*="pinkyplayground.org"])
 ryuugames.com##li:has(> a[href*="joyfun.ai"])
 ryuugames.com##li:has(> a[href*="dreemy.ai"])
+@@||adshnk.com^$generichide
+@@||adshrink.it^$generichide
+||free-content.pro^
+||best-links.org^
+||adtogametrk.com^
+||litl.cc^$popup
+||veepn.g2afse.com^
+adshnk.com##.custom-desktop-banner
+adshnk.com###banner-container-adguardx
+adshnk.com###t_modal
+adshnk.com##.fc-ab-root
+adshnk.com##.fc-dialog-overlay
+adshrink.it##.custom-desktop-banner
+adshrink.it###banner-container-adguardx
+adshrink.it###t_modal
+adshrink.it##.fc-ab-root
+adshrink.it##.fc-dialog-overlay
+anchoreth.com###banner-container-adguardx
 "#;
 
 #[cfg(test)]
@@ -1034,5 +1072,16 @@ mod tests {
         let idx_ytm = yt_css.find("ytm-promoted-sparkles-text-search-renderer").expect("ytm search ad missing");
         let idx_gen = yt_css.find(".adsbygoogle").expect(".adsbygoogle missing");
         assert!(idx_yt_slot < idx_gen && idx_ad_slot < idx_gen && idx_pyv < idx_gen && idx_ytm < idx_gen);
+    }
+
+    #[test]
+    fn respects_generichide_on_adshrink_while_blocking_site_ads() {
+        let engine = AdblockEngine::new();
+        let adshnk_css = engine.cosmetic_css_for_page("https://adshnk.com/AXiJLa");
+        assert!(adshnk_css.contains(".custom-desktop-banner"));
+        assert!(adshnk_css.contains("#t_modal"));
+        assert!(!adshnk_css.contains(".adsbox"));
+        assert!(engine.should_block("https://free-content.pro/s?EDQsU0O5", "https://adshnk.com/AXiJLa", ResourceType::SubDocument));
+        assert!(engine.should_block("https://litl.cc/nkimj", "https://anchoreth.com/r-adsh", ResourceType::Popup));
     }
 }

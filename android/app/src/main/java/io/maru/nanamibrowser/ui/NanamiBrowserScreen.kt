@@ -408,6 +408,32 @@ private fun isStealthBaitScriptUrlAndroid(url: String): Boolean {
 private const val ANDROID_STEALTH_JS_STUB =
     "window.canRunAds=true;window.isAdBlockActive=false;window.google_ad_status=1;window.adsbygoogle=window.adsbygoogle||{loaded:true,push:function(){}};"
 
+private const val ANDROID_GOOGLEFC_JS_STUB =
+    "(function(){var w=window,g=w.googlefc=w.googlefc||{};g.ccpa=g.ccpa||{};g.AdBlockerStatusEnum={UNKNOWN:0,EXTENSION_LEVEL_AD_BLOCKER:1,NETWORK_LEVEL_AD_BLOCKER:2,NO_AD_BLOCKER:3};g.getAdBlockerStatus=function(){return 3;};g.showRevocationMessage=function(){};var run=function(x){try{if(typeof x===\"function\")setTimeout(x,0);else if(x&&typeof x.AD_BLOCK_DATA_READY===\"function\")setTimeout(x.AD_BLOCK_DATA_READY,0);}catch(e){}};var q=Array.isArray(g.callbackQueue)?g.callbackQueue.slice():[];g.callbackQueue={push:function(){for(var i=0;i<arguments.length;i++)run(arguments[i]);return 0;}};for(var i=0;i<q.length;i++)run(q[i]);})();"
+
+private const val ANDROID_TRACKJS_STUB =
+    "window.TrackJS=window.TrackJS||{install:function(){},configure:function(){},track:function(){},attempt:function(f){return typeof f===\"function\"?f():undefined;},console:{log:function(){},warn:function(){},error:function(){}}};"
+
+private const val ANDROID_FINGERPRINT2_STUB =
+    "(function(){var F=window.Fingerprint2=window.Fingerprint2||function(){};F.get=function(o,c){var f=typeof o===\"function\"?o:c;if(typeof f===\"function\")setTimeout(function(){f([]);},0);};F.getV18=function(o,c){var f=typeof o===\"function\"?o:c;if(typeof f===\"function\")setTimeout(function(){f(\"00000000000000000000000000000000\",[]);},0);};F.x64hash128=function(){return\"00000000000000000000000000000000\";};F.prototype.get=function(f){if(typeof f===\"function\")setTimeout(function(){f(\"00000000000000000000000000000000\",[]);},0);};})();"
+
+private const val ANDROID_ADSCORE_STUB =
+    "window.AdscoreInit=window.AdscoreInit||function(k,o){if(o&&typeof o.callback===\"function\")try{o.callback({error:0,signature:\"\"});}catch(e){}};"
+
+private fun getCompatStubJsAndroid(url: String, rt: Int, stealthEnabled: Boolean): String? {
+    if (rt != 2 && rt != 5) return null
+    val low = url.lowercase()
+    return when {
+        low.contains("fundingchoicesmessages") -> ANDROID_GOOGLEFC_JS_STUB
+        rt == 2 && low.contains("trackjs.com") -> ANDROID_TRACKJS_STUB
+        rt == 2 && (low.contains("fingerprint2") || low.contains("fingerprintjs2")) -> ANDROID_FINGERPRINT2_STUB
+        low.contains("c.adsco.re") -> ANDROID_ADSCORE_STUB
+        low.contains("adsbygoogle") -> ANDROID_STEALTH_JS_STUB
+        stealthEnabled && isStealthBaitScriptUrlAndroid(url) -> ANDROID_STEALTH_JS_STUB
+        else -> null
+    }
+}
+
 private const val ANDROID_ANTI_ADBLOCK_STEALTH_JS = """(() => {
   if (window.__nanamiStealthBooted) return;
   window.__nanamiStealthBooted = true;
@@ -3310,14 +3336,17 @@ fun NanamiBrowserScreen(
                                     val rt = androidInferResourceType(request, reqUrl)
                                     if (NanamiCore.adblockShouldBlock(reqUrl, pageUrl, rt)) {
                                         mainHandler.post { blockedOnPage += 1 }
-                                        if (antiAdblockStealthRef.get() && !isYouTubeUrlMobile(pageUrl) && (rt == 2 || rt == 5) && isStealthBaitScriptUrlAndroid(reqUrl)) {
+                                        val stubJs = if (!isYouTubeUrlMobile(pageUrl)) {
+                                            getCompatStubJsAndroid(reqUrl, rt, antiAdblockStealthRef.get())
+                                        } else null
+                                        if (stubJs != null) {
                                             return WebResourceResponse(
                                                 "application/javascript",
                                                 "utf-8",
                                                 200,
                                                 "OK",
                                                 mapOf("Access-Control-Allow-Origin" to "*"),
-                                                ANDROID_STEALTH_JS_STUB.byteInputStream()
+                                                stubJs.byteInputStream()
                                             )
                                         }
                                         return WebResourceResponse("text/plain", "utf-8", BlockedAbortStream())

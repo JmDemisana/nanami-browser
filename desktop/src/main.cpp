@@ -1663,6 +1663,32 @@ private:
         m_webview->ExecuteScript(js.c_str(), nullptr);
     }
 
+    static const wchar_t* GetCompatStubBodyBase64(const std::wstring& url, int rt, bool stealthEnabled) {
+        if (rt != 2 && rt != 5) return nullptr;
+        std::wstring low = url;
+        for (auto& ch : low) ch = static_cast<wchar_t>(towlower(ch));
+        // Harmless uBlock/AdGuard-style redirect shims so blocked trackers/Funding Choices never deadlock page loaders
+        if (low.find(L"fundingchoicesmessages") != std::wstring::npos) {
+            return L"KGZ1bmN0aW9uKCl7dmFyIHc9d2luZG93LGc9dy5nb29nbGVmYz13Lmdvb2dsZWZjfHx7fTtnLmNjcGE9Zy5jY3BhfHx7fTtnLkFkQmxvY2tlclN0YXR1c0VudW09e1VOS05PV046MCxFWFRFTlNJT05fTEVWRUxfQURfQkxPQ0tFUjoxLE5FVFdPUktfTEVWRUxfQURfQkxPQ0tFUjoyLE5PX0FEX0JMT0NLRVI6M307Zy5nZXRBZEJsb2NrZXJTdGF0dXM9ZnVuY3Rpb24oKXtyZXR1cm4gMzt9O2cuc2hvd1Jldm9jYXRpb25NZXNzYWdlPWZ1bmN0aW9uKCl7fTt2YXIgcnVuPWZ1bmN0aW9uKHgpe3RyeXtpZih0eXBlb2YgeD09PSJmdW5jdGlvbiIpc2V0VGltZW91dCh4LDApO2Vsc2UgaWYoeCYmdHlwZW9mIHguQURfQkxPQ0tfREFUQV9SRUFEWT09PSJmdW5jdGlvbiIpc2V0VGltZW91dCh4LkFEX0JMT0NLX0RBVEFfUkVBRFksMCk7fWNhdGNoKGUpe319O3ZhciBxPUFycmF5LmlzQXJyYXkoZy5jYWxsYmFja1F1ZXVlKT9nLmNhbGxiYWNrUXVldWUuc2xpY2UoKTpbXTtnLmNhbGxiYWNrUXVldWU9e3B1c2g6ZnVuY3Rpb24oKXtmb3IodmFyIGk9MDtpPGFyZ3VtZW50cy5sZW5ndGg7aSsrKXJ1bihhcmd1bWVudHNbaV0pO3JldHVybiAwO319O2Zvcih2YXIgaT0wO2k8cS5sZW5ndGg7aSsrKXJ1bihxW2ldKTt9KSgpOw==";
+        }
+        if (rt == 2 && low.find(L"trackjs.com") != std::wstring::npos) {
+            return L"d2luZG93LlRyYWNrSlM9d2luZG93LlRyYWNrSlN8fHtpbnN0YWxsOmZ1bmN0aW9uKCl7fSxjb25maWd1cmU6ZnVuY3Rpb24oKXt9LHRyYWNrOmZ1bmN0aW9uKCl7fSxhdHRlbXB0OmZ1bmN0aW9uKGYpe3JldHVybiB0eXBlb2YgZj09PSJmdW5jdGlvbiI/ZigpOnVuZGVmaW5lZDt9LGNvbnNvbGU6e2xvZzpmdW5jdGlvbigpe30sd2FybjpmdW5jdGlvbigpe30sZXJyb3I6ZnVuY3Rpb24oKXt9fX07";
+        }
+        if (rt == 2 && (low.find(L"fingerprint2") != std::wstring::npos || low.find(L"fingerprintjs2") != std::wstring::npos)) {
+            return L"KGZ1bmN0aW9uKCl7dmFyIEY9d2luZG93LkZpbmdlcnByaW50Mj13aW5kb3cuRmluZ2VycHJpbnQyfHxmdW5jdGlvbigpe307Ri5nZXQ9ZnVuY3Rpb24obyxjKXt2YXIgZj10eXBlb2Ygbz09PSJmdW5jdGlvbiI/bzpjO2lmKHR5cGVvZiBmPT09ImZ1bmN0aW9uIilzZXRUaW1lb3V0KGZ1bmN0aW9uKCl7ZihbXSk7fSwwKTt9O0YuZ2V0VjE4PWZ1bmN0aW9uKG8sYyl7dmFyIGY9dHlwZW9mIG89PT0iZnVuY3Rpb24iP286YztpZih0eXBlb2YgZj09PSJmdW5jdGlvbiIpc2V0VGltZW91dChmdW5jdGlvbigpe2YoIjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIixbXSk7fSwwKTt9O0YueDY0aGFzaDEyOD1mdW5jdGlvbigpe3JldHVybiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCI7fTtGLnByb3RvdHlwZS5nZXQ9ZnVuY3Rpb24oZil7aWYodHlwZW9mIGY9PT0iZnVuY3Rpb24iKXNldFRpbWVvdXQoZnVuY3Rpb24oKXtmKCIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsW10pO30sMCk7fTt9KSgpOw==";
+        }
+        if (low.find(L"c.adsco.re") != std::wstring::npos) {
+            return L"d2luZG93LkFkc2NvcmVJbml0PXdpbmRvdy5BZHNjb3JlSW5pdHx8ZnVuY3Rpb24oayxvKXtpZihvJiZ0eXBlb2Ygby5jYWxsYmFjaz09PSJmdW5jdGlvbiIpdHJ5e28uY2FsbGJhY2soe2Vycm9yOjAsc2lnbmF0dXJlOiIifSk7fWNhdGNoKGUpe319Ow==";
+        }
+        if (low.find(L"adsbygoogle") != std::wstring::npos) {
+            return L"d2luZG93LmNhblJ1bkFkcz10cnVlO3dpbmRvdy5pc0FkQmxvY2tBY3RpdmU9ZmFsc2U7d2luZG93Lmdvb2dsZV9hZF9zdGF0dXM9MTt3aW5kb3cuYWRzYnlnb29nbGU9d2luZG93LmFkc2J5Z29vZ2xlfHx7bG9hZGVkOnRydWUscHVzaDpmdW5jdGlvbigpe319Ow==";
+        }
+        if (stealthEnabled && IsStealthBaitScriptUrl(url)) {
+            return L"d2luZG93LmNhblJ1bkFkcz10cnVlO3dpbmRvdy5pc0FkQmxvY2tBY3RpdmU9ZmFsc2U7d2luZG93Lmdvb2dsZV9hZF9zdGF0dXM9MTt3aW5kb3cuYWRzYnlnb29nbGU9d2luZG93LmFkc2J5Z29vZ2xlfHx7bG9hZGVkOnRydWUscHVzaDpmdW5jdGlvbigpe319Ow==";
+        }
+        return nullptr;
+    }
+
     static bool IsStealthBaitScriptUrl(const std::wstring& url) {
         std::wstring low = url;
         for (auto& ch : low) ch = static_cast<wchar_t>(towlower(ch));
@@ -2582,15 +2608,17 @@ private:
                 bool isSameAsPage = !pageUrl.empty() && (url == pageUrl);
                 bool shouldBlock = !skipYt && !skipAuth && !isSameAsPage && (rt != 1) && (url.rfind(L"http", 0) == 0) && m_core.AdblockShouldBlock(url, pageUrl, rt);
                 if (shouldBlock) {
-                    bool useStealthStub = m_antiAdblockStealthEnabled && !IsYouTubeUrl(pageUrl) && (rt == 2 || rt == 5) && IsStealthBaitScriptUrl(url);
-                    if (useStealthStub) {
+                    const wchar_t* stubB64 = !IsYouTubeUrl(pageUrl)
+                        ? GetCompatStubBodyBase64(url, rt, m_antiAdblockStealthEnabled)
+                        : nullptr;
+                    if (stubB64) {
                         std::wstring params = L"{\"requestId\":\"" + reqId +
                             L"\",\"responseCode\":200,"
                             L"\"responseHeaders\":["
                             L"{\"name\":\"Content-Type\",\"value\":\"application/javascript; charset=utf-8\"},"
                             L"{\"name\":\"Access-Control-Allow-Origin\",\"value\":\"*\"}"
                             L"],"
-                            L"\"body\":\"d2luZG93LmNhblJ1bkFkcz10cnVlO3dpbmRvdy5pc0FkQmxvY2tBY3RpdmU9ZmFsc2U7d2luZG93Lmdvb2dsZV9hZF9zdGF0dXM9MTt3aW5kb3cuYWRzYnlnb29nbGU9d2luZG93LmFkc2J5Z29vZ2xlfHx7bG9hZGVkOnRydWUscHVzaDpmdW5jdGlvbigpe319Ow==\"}";
+                            L"\"body\":\"" + std::wstring(stubB64) + L"\"}";
                         sender->CallDevToolsProtocolMethod(L"Fetch.fulfillRequest", params.c_str(), nullptr);
                     } else {
                         std::wstring params = L"{\"requestId\":\"" + reqId + L"\",\"errorReason\":\"BlockedByClient\"}";
