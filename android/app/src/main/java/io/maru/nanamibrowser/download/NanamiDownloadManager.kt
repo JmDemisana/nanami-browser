@@ -60,6 +60,7 @@ data class AndroidDownloadSnapshot(
     val totalBytes: Long,
     val downloadedBytes: Long,
     val speedBytesPerSec: Double,
+    val activeConnections: Int = 0,
     val segments: List<AndroidSegmentProgress>,
     val statusDetail: String = "",
     val errorMessage: String = "",
@@ -69,7 +70,11 @@ data class AndroidDownloadSnapshot(
 
 object NanamiDownloadManager {
     private const val DEFAULT_SEGMENTS = 8
-    private const val MIN_SPLIT_SIZE = 512L * 1024L
+    private const val MIN_SPLIT_SIZE = 1024L * 1024L
+    private const val MIN_TAIL_SPLIT_REMAINING = 2L * 1024L * 1024L
+    private const val IO_BUFFER_BYTES = 256 * 1024
+    private const val MAX_DYNAMIC_SEGMENTS = 48
+    private const val MAX_FALLBACK_DISCARD_BYTES = 16L * 1024L * 1024L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nextId = AtomicInteger(1)
@@ -77,8 +82,11 @@ object NanamiDownloadManager {
     private val ytInitLock = Any()
     @Volatile private var ytInitialized = false
 
-    private class SegmentRuntime(val start: Long, val end: Long) {
+    private class SegmentRuntime(val start: Long, endInitial: Long) {
+        val end = AtomicLong(endInitial)
         val downloaded = AtomicLong(0)
+        val active = AtomicBoolean(false)
+        val done = AtomicBoolean(false)
     }
 
     private class TaskRuntime(
@@ -87,6 +95,7 @@ object NanamiDownloadManager {
         @Volatile var finalUrl: String,
         @Volatile var filename: String,
         @Volatile var filePath: String,
+        @Volatile var partPath: String,
         @Volatile var mediaUri: String,
         @Volatile var mimeType: String,
         val userAgent: String,
@@ -100,12 +109,14 @@ object NanamiDownloadManager {
         val supportsRanges = AtomicBoolean(false)
         val totalBytes = AtomicLong(0)
         val downloadedBytes = AtomicLong(0)
+        val activeConnections = AtomicInteger(0)
         @Volatile var speedBytesPerSec: Double = 0.0
         @Volatile var statusDetail: String = ""
         @Volatile var errorMessage: String = ""
         @Volatile var processId: String = ""
         @Volatile var fileMissing: Boolean = false
-        @Volatile var segments: List<SegmentRuntime> = emptyList()
+        val segsLock = Any()
+        val segments = mutableListOf<SegmentRuntime>()
     }
 
     private val tasksLock = Any()
@@ -130,12 +141,17 @@ object NanamiDownloadManager {
                         st = AndroidDownloadStatus.Paused
                     }
                     val total = o.optLong("totalBytes", 0L)
+                    val savedFilePath = o.optString("filePath", "")
+                    val savedPartPath = o.optString("partPath", "").ifBlank {
+                        if (savedFilePath.isNotBlank()) "$savedFilePath.part" else ""
+                    }
                     val task = TaskRuntime(
                         id = nextId.getAndIncrement(),
                         url = o.optString("url", ""),
-                        finalUrl = o.optString("url", ""),
+                        finalUrl = o.optString("finalUrl", "").ifBlank { o.optString("url", "") },
                         filename = o.optString("filename", "download.bin"),
-                        filePath = o.optString("filePath", ""),
+                        filePath = savedFilePath,
+                        partPath = savedPartPath,
                         mediaUri = o.optString("mediaUri", ""),
                         mimeType = o.optString("mimeType", "application/octet-stream"),
                         userAgent = "",
@@ -145,7 +161,34 @@ object NanamiDownloadManager {
                     ).apply {
                         status = st
                         totalBytes.set(total)
-                        if (st == AndroidDownloadStatus.Completed) downloadedBytes.set(total)
+                        supportsRanges.set(o.optBoolean("supportsRanges", false))
+                        if (st == AndroidDownloadStatus.Completed) {
+                            downloadedBytes.set(total)
+                        } else {
+                            var sumDl = 0L
+                            val segArr = o.optJSONArray("segments")
+                            if (segArr != null && segArr.length() > 0) {
+                                synchronized(segsLock) {
+                                    for (j in 0 until segArr.length()) {
+                                        val so = segArr.optJSONObject(j) ?: continue
+                                        val sStart = so.optLong("s", 0L)
+                                        val sEnd = so.optLong("e", -1L)
+                                        var sDl = so.optLong("d", 0L).coerceAtLeast(0L)
+                                        if (sEnd >= sStart) {
+                                            val maxLen = sEnd - sStart + 1L
+                                            if (sDl > maxLen) sDl = maxLen
+                                        }
+                                        val seg = SegmentRuntime(sStart, sEnd).apply {
+                                            downloaded.set(sDl)
+                                            done.set(so.optBoolean("done", false) || (sEnd >= sStart && sStart + sDl > sEnd))
+                                        }
+                                        segments.add(seg)
+                                        sumDl += sDl
+                                    }
+                                }
+                            }
+                            downloadedBytes.set(if (sumDl > 0L) sumDl else o.optLong("downloadedBytes", 0L))
+                        }
                     }
                     tasks.add(task)
                 }
@@ -162,13 +205,38 @@ object NanamiDownloadManager {
                 arr.put(
                     JSONObject().apply {
                         put("url", t.url)
+                        put("finalUrl", t.finalUrl)
                         put("filename", t.filename)
                         put("filePath", t.filePath)
+                        put("partPath", t.partPath)
                         put("mediaUri", t.mediaUri)
                         put("mimeType", t.mimeType)
                         put("status", t.status.name)
                         put("totalBytes", t.totalBytes.get())
+                        put("downloadedBytes", t.downloadedBytes.get())
+                        put("supportsRanges", t.supportsRanges.get())
                         put("ytFormat", t.ytFormat)
+                        if (t.ytFormat.isBlank() &&
+                            (t.status == AndroidDownloadStatus.Connecting ||
+                                t.status == AndroidDownloadStatus.Downloading ||
+                                t.status == AndroidDownloadStatus.Paused ||
+                                t.status == AndroidDownloadStatus.Failed)
+                        ) {
+                            val segArr = JSONArray()
+                            synchronized(t.segsLock) {
+                                t.segments.forEach { s ->
+                                    segArr.put(
+                                        JSONObject().apply {
+                                            put("s", s.start)
+                                            put("e", s.end.get())
+                                            put("d", s.downloaded.get())
+                                            put("done", s.done.get())
+                                        }
+                                    )
+                                }
+                            }
+                            if (segArr.length() > 0) put("segments", segArr)
+                        }
                     }
                 )
             }
@@ -229,6 +297,9 @@ object NanamiDownloadManager {
                 } else {
                     t.filePath
                 }
+                val segSnaps = synchronized(t.segsLock) {
+                    t.segments.map { AndroidSegmentProgress(it.start, it.end.get(), it.downloaded.get()) }
+                }
                 AndroidDownloadSnapshot(
                     id = t.id,
                     url = t.url,
@@ -241,7 +312,8 @@ object NanamiDownloadManager {
                     totalBytes = t.totalBytes.get(),
                     downloadedBytes = t.downloadedBytes.get(),
                     speedBytesPerSec = t.speedBytesPerSec,
-                    segments = t.segments.map { AndroidSegmentProgress(it.start, it.end, it.downloaded.get()) },
+                    activeConnections = t.activeConnections.get(),
+                    segments = segSnaps,
                     statusDetail = t.statusDetail,
                     errorMessage = t.errorMessage,
                     fileMissing = t.fileMissing,
@@ -280,6 +352,7 @@ object NanamiDownloadManager {
             finalUrl = url,
             filename = outFile.name,
             filePath = outFile.absolutePath,
+            partPath = "${outFile.absolutePath}.part",
             mediaUri = "",
             mimeType = resolvedMime,
             userAgent = userAgent.ifBlank { "NanamiBrowser/Rotator" },
@@ -323,6 +396,7 @@ object NanamiDownloadManager {
             finalUrl = videoUrl,
             filename = displayName,
             filePath = "",
+            partPath = "",
             mediaUri = "",
             mimeType = mime,
             userAgent = "NanamiBrowser/3.0",
@@ -504,10 +578,13 @@ object NanamiDownloadManager {
             launchYouTubeTask(appCtx, task)
             return
         }
-        val canResume = task.supportsRanges.get() && task.filePath.isNotBlank() && File(task.filePath).exists() && task.segments.isNotEmpty()
+        val partFilePath = task.partPath.ifBlank { if (task.filePath.isNotBlank()) "${task.filePath}.part" else "" }
+        task.partPath = partFilePath
+        val hasSegs = synchronized(task.segsLock) { task.segments.isNotEmpty() }
+        val canResume = task.supportsRanges.get() && partFilePath.isNotBlank() && File(partFilePath).exists() && hasSegs
         if (!canResume) {
             task.downloadedBytes.set(0)
-            task.segments = emptyList()
+            synchronized(task.segsLock) { task.segments.clear() }
         }
         launchTask(appCtx, task, isResume = canResume)
     }
@@ -522,7 +599,8 @@ object NanamiDownloadManager {
             }
             if (t.status == AndroidDownloadStatus.Paused) {
                 t.status = AndroidDownloadStatus.Canceled
-                runCatching { File(t.filePath).delete() }
+                runCatching { if (t.partPath.isNotBlank()) File(t.partPath).delete() }
+                runCatching { if (t.filePath.isNotBlank()) File(t.filePath).delete() }
             }
         }
         saveHistory(appCtx)
@@ -532,18 +610,34 @@ object NanamiDownloadManager {
     fun retry(context: Context, id: Int) {
         val appCtx = context.applicationContext
         val task = synchronized(tasksLock) { tasks.firstOrNull { it.id == id } } ?: return
-        task.downloadedBytes.set(0)
-        task.segments = emptyList()
+        if (task.status == AndroidDownloadStatus.Connecting || task.status == AndroidDownloadStatus.Downloading) return
+        val wasFailed = (task.status == AndroidDownloadStatus.Failed)
         task.errorMessage = ""
         if (task.ytFormat.isNotBlank()) {
+            task.downloadedBytes.set(0)
+            synchronized(task.segsLock) { task.segments.clear() }
             launchYouTubeTask(appCtx, task)
-        } else {
-            launchTask(appCtx, task, isResume = false)
+            return
         }
+        val partFilePath = task.partPath.ifBlank { if (task.filePath.isNotBlank()) "${task.filePath}.part" else "" }
+        task.partPath = partFilePath
+        val hasSegs = synchronized(task.segsLock) { task.segments.isNotEmpty() }
+        val canResume = wasFailed &&
+            task.supportsRanges.get() &&
+            hasSegs &&
+            task.downloadedBytes.get() > 0L &&
+            partFilePath.isNotBlank() &&
+            File(partFilePath).exists()
+        if (!canResume) {
+            task.downloadedBytes.set(0)
+            synchronized(task.segsLock) { task.segments.clear() }
+        }
+        launchTask(appCtx, task, isResume = canResume)
     }
 
     fun remove(context: Context, id: Int) {
         val appCtx = context.applicationContext
+        var partToDelete = ""
         synchronized(tasksLock) {
             val idx = tasks.indexOfFirst { it.id == id }
             if (idx >= 0) {
@@ -552,9 +646,13 @@ object NanamiDownloadManager {
                 if (t.processId.isNotBlank()) {
                     runCatching { YoutubeDL.getInstance().destroyProcessById(t.processId) }
                 }
+                if (t.status != AndroidDownloadStatus.Completed) {
+                    partToDelete = t.partPath.ifBlank { if (t.filePath.isNotBlank()) "${t.filePath}.part" else "" }
+                }
                 tasks.removeAt(idx)
             }
         }
+        if (partToDelete.isNotBlank()) runCatching { File(partToDelete).delete() }
         saveHistory(appCtx)
         publishSnapshots()
     }
@@ -562,6 +660,7 @@ object NanamiDownloadManager {
     fun deleteFileAndRemove(context: Context, id: Int, permanent: Boolean) {
         val appCtx = context.applicationContext
         var filePath = ""
+        var partPath = ""
         var mediaUri = ""
         synchronized(tasksLock) {
             val idx = tasks.indexOfFirst { it.id == id }
@@ -572,6 +671,7 @@ object NanamiDownloadManager {
                     runCatching { YoutubeDL.getInstance().destroyProcessById(t.processId) }
                 }
                 filePath = t.filePath
+                partPath = t.partPath.ifBlank { if (t.filePath.isNotBlank()) "${t.filePath}.part" else "" }
                 mediaUri = t.mediaUri
                 tasks.removeAt(idx)
             }
@@ -596,6 +696,9 @@ object NanamiDownloadManager {
                     runCatching { appCtx.contentResolver.delete(uri, null, null) }
                 }
             }
+        }
+        if (partPath.isNotBlank()) {
+            runCatching { File(partPath).delete() }
         }
         if (filePath.isNotBlank()) {
             runCatching { File(filePath).delete() }
@@ -670,12 +773,55 @@ object NanamiDownloadManager {
         }
     }
 
+    private fun claimOrSplitSegment(task: TaskRuntime, allowSplit: Boolean): SegmentRuntime? {
+        synchronized(task.segsLock) {
+            for (s in task.segments) {
+                if (!s.done.get() && !s.active.get()) {
+                    s.active.set(true)
+                    return s
+                }
+            }
+            if (!allowSplit || task.segments.size >= MAX_DYNAMIC_SEGMENTS) return null
+
+            var donor: SegmentRuntime? = null
+            var bestRem = 0L
+            for (s in task.segments) {
+                if (s.done.get()) continue
+                val endVal = s.end.get()
+                val cur = s.start + s.downloaded.get()
+                if (endVal >= cur) {
+                    val rem = endVal - cur + 1L
+                    if (rem > bestRem) {
+                        bestRem = rem
+                        donor = s
+                    }
+                }
+            }
+            if (donor != null && bestRem >= MIN_TAIL_SPLIT_REMAINING * 2L) {
+                val oldEnd = donor.end.get()
+                val cur = donor.start + donor.downloaded.get()
+                val splitPoint = cur + (oldEnd - cur) / 2L
+                if (splitPoint > cur && splitPoint < oldEnd) {
+                    donor.end.set(splitPoint)
+                    val next = SegmentRuntime(splitPoint + 1L, oldEnd).apply {
+                        active.set(true)
+                    }
+                    task.segments.add(next)
+                    return next
+                }
+            }
+            return null
+        }
+    }
+
     private fun launchTask(appCtx: Context, task: TaskRuntime, isResume: Boolean) {
         scope.launch {
             task.pauseRequested.set(false)
             task.cancelRequested.set(false)
             task.status = AndroidDownloadStatus.Connecting
             task.speedBytesPerSec = 0.0
+            task.activeConnections.set(0)
+            task.statusDetail = ""
             publishSnapshots()
 
             if (task.filePath.isBlank()) {
@@ -684,9 +830,13 @@ object NanamiDownloadManager {
                 val fresh = deduplicateFile(dlDir, sanitizeFilename(task.filename.ifBlank { guessFilenameFromUrl(task.url) }))
                 task.filename = fresh.name
                 task.filePath = fresh.absolutePath
+                task.partPath = "${fresh.absolutePath}.part"
+            } else if (task.partPath.isBlank()) {
+                task.partPath = "${task.filePath}.part"
             }
 
-            if (!isResume || task.segments.isEmpty()) {
+            val hasExistingSegs = synchronized(task.segsLock) { task.segments.isNotEmpty() }
+            if (!isResume || !hasExistingSegs) {
                 val probe = probeUrl(task.url, task.userAgent, task.cookieHeader)
                 if (task.cancelRequested.get()) {
                     task.status = AndroidDownloadStatus.Canceled
@@ -701,25 +851,29 @@ object NanamiDownloadManager {
                     val fresh = deduplicateFile(dlDir, sanitizeFilename(probe.dispFilename))
                     task.filename = fresh.name
                     task.filePath = fresh.absolutePath
+                    task.partPath = "${fresh.absolutePath}.part"
                     task.mimeType = guessMime(fresh.name)
                 }
 
                 val total = task.totalBytes.get()
                 val segCount = if (task.supportsRanges.get() && total >= MIN_SPLIT_SIZE) DEFAULT_SEGMENTS else 1
-                task.segments = if (segCount > 1) {
-                    val chunk = total / segCount
-                    List(segCount) { i ->
-                        val start = i * chunk
-                        val end = if (i == segCount - 1) total - 1 else (i + 1) * chunk - 1
-                        SegmentRuntime(start, end)
+                synchronized(task.segsLock) {
+                    task.segments.clear()
+                    if (segCount > 1) {
+                        val chunk = total / segCount
+                        for (i in 0 until segCount) {
+                            val start = i * chunk
+                            val end = if (i == segCount - 1) total - 1 else (i + 1) * chunk - 1
+                            task.segments.add(SegmentRuntime(start, end))
+                        }
+                    } else {
+                        task.segments.add(SegmentRuntime(0, if (total > 0) total - 1 else -1L))
                     }
-                } else {
-                    listOf(SegmentRuntime(0, if (total > 0) total - 1 else -1L))
                 }
 
-                val outFile = File(task.filePath)
+                val partFile = File(task.partPath)
                 runCatching {
-                    RandomAccessFile(outFile, "rw").use { raf ->
+                    RandomAccessFile(partFile, "rw").use { raf ->
                         raf.setLength(if (total > 0) total else 0L)
                     }
                 }.onFailure {
@@ -728,18 +882,24 @@ object NanamiDownloadManager {
                     publishSnapshots()
                     return@launch
                 }
+                saveHistory(appCtx)
+            } else {
+                synchronized(task.segsLock) {
+                    task.segments.forEach { it.active.set(false) }
+                }
             }
 
             task.status = AndroidDownloadStatus.Downloading
             publishSnapshots()
 
             val anyFailed = AtomicBoolean(false)
-            val fallbackSingleStream = AtomicBoolean(false)
+            val rangeRejected = AtomicBoolean(false)
             val doneSampling = AtomicBoolean(false)
 
             val meterJob = scope.launch {
                 var prevBytes = task.downloadedBytes.get()
                 var prevTime = System.nanoTime()
+                var ticks = 0
                 while (!doneSampling.get()) {
                     delay(250)
                     if (doneSampling.get()) break
@@ -747,98 +907,208 @@ object NanamiDownloadManager {
                     val secs = (now - prevTime) / 1_000_000_000.0
                     val cur = task.downloadedBytes.get()
                     if (secs > 0.05) {
-                        val inst = (cur - prevBytes) / secs
-                        task.speedBytesPerSec = if (task.speedBytesPerSec <= 0.1) inst else (task.speedBytesPerSec * 0.6 + inst * 0.4)
+                        val delta = (cur - prevBytes).coerceAtLeast(0L)
+                        val inst = delta / secs
+                        task.speedBytesPerSec = if (task.speedBytesPerSec <= 0.1) inst else (task.speedBytesPerSec * 0.65 + inst * 0.35)
                         prevBytes = cur
                         prevTime = now
+                    }
+                    if (++ticks % 8 == 0) {
+                        saveHistory(appCtx)
                     }
                     publishSnapshots()
                 }
             }
 
+            var forceSingleFallback = false
             var attemptSingleFallback = false
             do {
                 if (attemptSingleFallback) {
                     attemptSingleFallback = false
-                    fallbackSingleStream.set(false)
+                    forceSingleFallback = true
+                    rangeRejected.set(false)
                     anyFailed.set(false)
                     task.supportsRanges.set(false)
                     task.downloadedBytes.set(0)
-                    val totalNow = task.totalBytes.get()
-                    task.segments = listOf(SegmentRuntime(0, if (totalNow > 0) totalNow - 1 else -1L))
+                    task.statusDetail = "Single stream"
+                    synchronized(task.segsLock) {
+                        task.segments.clear()
+                        task.segments.add(SegmentRuntime(0, -1L))
+                    }
                     runCatching {
-                        RandomAccessFile(File(task.filePath), "rw").use { raf ->
-                            raf.setLength(if (totalNow > 0) totalNow else 0L)
+                        RandomAccessFile(File(task.partPath), "rw").use { raf ->
+                            raf.setLength(0L)
                         }
                     }
                 }
 
-                val segs = task.segments
-                val multiSegment = segs.size > 1
-                val jobs = segs.map { seg ->
-                    async(Dispatchers.IO) {
-                        val segLen = if (seg.end >= seg.start) (seg.end - seg.start + 1) else -1L
-                        if (segLen > 0 && seg.downloaded.get() >= segLen) return@async
+                val initialSegCount = synchronized(task.segsLock) { task.segments.size }
+                val multiSegment = initialSegCount > 1 && !forceSingleFallback
+                val workerCount = if (multiSegment) DEFAULT_SEGMENTS else 1
+                val partFile = File(task.partPath)
 
-                        var resumePos = seg.start + seg.downloaded.get()
-                        val reqRange = if (multiSegment || (task.supportsRanges.get() && seg.downloaded.get() > 0)) {
-                            if (seg.end >= seg.start) "bytes=$resumePos-${seg.end}" else "bytes=$resumePos-"
-                        } else null
-                        var conn: HttpURLConnection? = null
-                        try {
-                            conn = openFollowingRedirects(
-                                urlStr = task.finalUrl,
-                                userAgent = task.userAgent,
-                                cookieHeader = task.cookieHeader,
-                                rangeHeader = reqRange
-                            )
-                            val code = conn.responseCode
-                            if (code !in 200..299) {
-                                anyFailed.set(true)
-                                return@async
+                val jobs = (0 until workerCount).map { workerIdx ->
+                    async(Dispatchers.IO) {
+                        if (multiSegment && workerIdx > 0) {
+                            val staggerMs = workerIdx * 60L
+                            var slept = 0L
+                            while (slept < staggerMs && !task.cancelRequested.get() && !task.pauseRequested.get() && !rangeRejected.get()) {
+                                delay(20L)
+                                slept += 20L
                             }
-                            if (reqRange != null && code == 200) {
-                                if (multiSegment) {
-                                    fallbackSingleStream.set(true)
-                                    return@async
-                                } else {
-                                    seg.downloaded.set(0)
-                                    task.downloadedBytes.set(0)
-                                    resumePos = 0L
-                                }
-                            }
-                            if (!multiSegment && task.totalBytes.get() <= 0) {
-                                val cl = conn.contentLengthLong
-                                if (cl > 0) task.totalBytes.set(cl)
-                            }
-                            val buf = ByteArray(64 * 1024)
-                            RandomAccessFile(File(task.filePath), "rw").use { raf ->
-                                if (reqRange != null && code == 200 && !multiSegment) {
-                                    raf.setLength(0L)
-                                }
-                                raf.seek(resumePos)
-                                conn.inputStream.use { input ->
-                                    while (!task.cancelRequested.get() && !task.pauseRequested.get() && !fallbackSingleStream.get()) {
-                                        val n = input.read(buf)
-                                        if (n <= 0) break
-                                        raf.write(buf, 0, n)
-                                        seg.downloaded.addAndGet(n.toLong())
-                                        task.downloadedBytes.addAndGet(n.toLong())
+                        }
+
+                        while (!task.cancelRequested.get() && !task.pauseRequested.get() && !rangeRejected.get()) {
+                            val seg = claimOrSplitSegment(task, allowSplit = multiSegment) ?: break
+                            task.activeConnections.incrementAndGet()
+                            var segOk = false
+                            try {
+                                val maxConsecutiveFailures = 4
+                                val maxTotalAttempts = 12
+                                var consecutiveFailures = 0
+                                var totalAttempts = 0
+
+                                while (totalAttempts < maxTotalAttempts && consecutiveFailures < maxConsecutiveFailures) {
+                                    if (task.cancelRequested.get() || task.pauseRequested.get() || rangeRejected.get()) break
+                                    val checkEnd = seg.end.get()
+                                    if (checkEnd >= seg.start && seg.start + seg.downloaded.get() > checkEnd) {
+                                        seg.done.set(true)
+                                        segOk = true
+                                        break
+                                    }
+                                    if (totalAttempts > 0) {
+                                        val delayMs = (700L * consecutiveFailures.coerceAtLeast(1)).coerceAtMost(4000L)
+                                        var slept = 0L
+                                        while (slept < delayMs && !task.cancelRequested.get() && !task.pauseRequested.get() && !rangeRejected.get()) {
+                                            delay(100L)
+                                            slept += 100L
+                                        }
+                                        if (task.cancelRequested.get() || task.pauseRequested.get() || rangeRejected.get()) break
+                                    }
+                                    totalAttempts++
+                                    val beforeAttempt = seg.downloaded.get()
+                                    var attemptOk = false
+                                    var conn: HttpURLConnection? = null
+                                    try {
+                                        val curEnd = seg.end.get()
+                                        var resumePos = seg.start + seg.downloaded.get()
+                                        val sentRange = multiSegment || (task.supportsRanges.get() && seg.downloaded.get() > 0)
+                                        val reqRange = if (sentRange) {
+                                            if (curEnd >= seg.start) "bytes=$resumePos-$curEnd" else "bytes=$resumePos-"
+                                        } else null
+
+                                        conn = openFollowingRedirects(
+                                            urlStr = task.finalUrl,
+                                            userAgent = task.userAgent,
+                                            cookieHeader = task.cookieHeader,
+                                            rangeHeader = reqRange
+                                        )
+                                        val code = conn.responseCode
+                                        val statusOk = if (multiSegment) (code == 206) else (code in 200..299)
+                                        if (multiSegment && !statusOk) {
+                                            val isTransient = (code == 429 || code == 500 || code == 502 || code == 503 || code == 504)
+                                            if (!isTransient) {
+                                                rangeRejected.set(true)
+                                            }
+                                        }
+                                        if (statusOk) {
+                                            var restartedFromZero = false
+                                            if (!multiSegment && sentRange && code == 200) {
+                                                restartedFromZero = true
+                                                resumePos = 0L
+                                                seg.downloaded.set(0L)
+                                                task.downloadedBytes.set(0L)
+                                            }
+                                            if (!multiSegment && (task.totalBytes.get() <= 0 || restartedFromZero || forceSingleFallback)) {
+                                                val cl = conn.contentLengthLong
+                                                if (cl > 0) task.totalBytes.set(cl)
+                                            }
+                                            val buf = ByteArray(IO_BUFFER_BYTES)
+                                            RandomAccessFile(partFile, "rw").use { raf ->
+                                                if (restartedFromZero) raf.setLength(0L)
+                                                raf.seek(resumePos)
+                                                attemptOk = true
+                                                conn.inputStream.use { input ->
+                                                    while (!task.cancelRequested.get() && !task.pauseRequested.get() && !rangeRejected.get()) {
+                                                        val n = input.read(buf)
+                                                        if (n <= 0) break
+                                                        val targetEnd = seg.end.get()
+                                                        var toWrite = n
+                                                        var hitSplitEnd = false
+                                                        if (targetEnd >= seg.start) {
+                                                            val writtenSoFar = seg.start + seg.downloaded.get()
+                                                            if (writtenSoFar > targetEnd) {
+                                                                hitSplitEnd = true
+                                                                break
+                                                            }
+                                                            val rem = targetEnd - writtenSoFar + 1L
+                                                            if (n.toLong() > rem) {
+                                                                toWrite = rem.toInt()
+                                                                hitSplitEnd = true
+                                                            }
+                                                        }
+                                                        if (toWrite > 0) {
+                                                            raf.write(buf, 0, toWrite)
+                                                            seg.downloaded.addAndGet(toWrite.toLong())
+                                                            task.downloadedBytes.addAndGet(toWrite.toLong())
+                                                        }
+                                                        if (hitSplitEnd) break
+                                                    }
+                                                }
+                                            }
+                                            val liveEnd = seg.end.get()
+                                            if (liveEnd >= seg.start && seg.start + seg.downloaded.get() > liveEnd) {
+                                                seg.done.set(true)
+                                                attemptOk = true
+                                            } else if (attemptOk && !task.cancelRequested.get() && !task.pauseRequested.get() && !rangeRejected.get()) {
+                                                if (liveEnd >= seg.start) {
+                                                    attemptOk = false
+                                                } else if (!multiSegment && task.totalBytes.get() > 0 && task.downloadedBytes.get() < task.totalBytes.get()) {
+                                                    attemptOk = false
+                                                } else {
+                                                    seg.done.set(true)
+                                                }
+                                            }
+                                        }
+                                    } catch (_: Throwable) {
+                                        attemptOk = false
+                                    } finally {
+                                        conn?.disconnect()
+                                    }
+
+                                    if (attemptOk) {
+                                        segOk = true
+                                        break
+                                    }
+                                    if (rangeRejected.get() || task.cancelRequested.get() || task.pauseRequested.get()) break
+                                    if (!multiSegment && !task.supportsRanges.get() && seg.downloaded.get() > 0L) break
+
+                                    val gained = seg.downloaded.get() - beforeAttempt
+                                    if (gained > 0L) {
+                                        consecutiveFailures = 1
+                                    } else {
+                                        consecutiveFailures++
                                     }
                                 }
+
+                                if (!segOk && !task.cancelRequested.get() && !task.pauseRequested.get()) {
+                                    anyFailed.set(true)
+                                    break
+                                }
+                            } finally {
+                                seg.active.set(false)
+                                task.activeConnections.decrementAndGet()
                             }
-                        } catch (_: Throwable) {
-                            if (!task.cancelRequested.get() && !task.pauseRequested.get() && !fallbackSingleStream.get()) {
-                                anyFailed.set(true)
-                            }
-                        } finally {
-                            conn?.disconnect()
                         }
                     }
                 }
 
                 jobs.awaitAll()
-                if (fallbackSingleStream.get() && !task.cancelRequested.get() && !task.pauseRequested.get()) {
+                val shouldFallback = multiSegment && !forceSingleFallback &&
+                    !task.cancelRequested.get() && !task.pauseRequested.get() &&
+                    ((rangeRejected.get() && task.downloadedBytes.get() < MAX_FALLBACK_DISCARD_BYTES) ||
+                        (anyFailed.get() && task.downloadedBytes.get() == 0L))
+                if (shouldFallback) {
                     attemptSingleFallback = true
                 }
             } while (attemptSingleFallback)
@@ -846,18 +1116,26 @@ object NanamiDownloadManager {
             doneSampling.set(true)
             meterJob.cancel()
             task.speedBytesPerSec = 0.0
+            task.activeConnections.set(0)
+            task.statusDetail = ""
 
             val expectedTotal = task.totalBytes.get()
             val actualDl = task.downloadedBytes.get()
-            val segsIncomplete = task.segments.any { s ->
-                val segLen = if (s.end >= s.start) (s.end - s.start + 1) else -1L
-                segLen > 0 && s.downloaded.get() < segLen
+            val allSegsDone = synchronized(task.segsLock) {
+                task.segments.isNotEmpty() && task.segments.all { s ->
+                    val endVal = s.end.get()
+                    s.done.get() || (endVal >= s.start && s.start + s.downloaded.get() > endVal)
+                }
             }
-            val totalIncomplete = (expectedTotal > 0 && actualDl < expectedTotal) || segsIncomplete
+            val totalIncomplete = !allSegsDone || (expectedTotal > 0 && actualDl < expectedTotal)
+            if (allSegsDone && (expectedTotal <= 0 || actualDl >= expectedTotal)) {
+                anyFailed.set(false)
+            }
 
             when {
                 task.cancelRequested.get() -> {
                     task.status = AndroidDownloadStatus.Canceled
+                    runCatching { if (task.partPath.isNotBlank()) File(task.partPath).delete() }
                     runCatching { if (task.filePath.isNotBlank()) File(task.filePath).delete() }
                 }
                 task.pauseRequested.get() -> {
@@ -870,17 +1148,34 @@ object NanamiDownloadManager {
                     task.status = AndroidDownloadStatus.Failed
                 }
                 else -> {
-                    if (task.totalBytes.get() <= 0 && actualDl > 0) task.totalBytes.set(actualDl)
-                    task.fileMissing = false
-                    task.status = AndroidDownloadStatus.Completed
-                    // Mirror non-APK downloads to public Android Downloads so they appear in My Files too
-                    if (!task.filename.endsWith(".apk", ignoreCase = true) && task.filePath.isNotBlank()) {
-                        val srcFile = File(task.filePath)
-                        val exportedUri = exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType)
-                        task.mediaUri = exportedUri
-                        if (exportedUri.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            runCatching { srcFile.delete() }
-                            task.filePath = ""
+                    val partFile = File(task.partPath)
+                    val finalFile = File(task.filePath)
+                    val finalized = if (partFile.exists()) {
+                        if (finalFile.exists()) finalFile.delete()
+                        partFile.renameTo(finalFile) || runCatching {
+                            partFile.copyTo(finalFile, overwrite = true)
+                            partFile.delete()
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        finalFile.exists()
+                    }
+                    if (!finalized) {
+                        task.errorMessage = "Could not finalize file"
+                        task.status = AndroidDownloadStatus.Failed
+                    } else {
+                        if (task.totalBytes.get() <= 0 && actualDl > 0) task.totalBytes.set(actualDl)
+                        task.fileMissing = false
+                        task.status = AndroidDownloadStatus.Completed
+                        // Mirror non-APK downloads to public Android Downloads so they appear in My Files too
+                        if (!task.filename.endsWith(".apk", ignoreCase = true) && task.filePath.isNotBlank()) {
+                            val srcFile = File(task.filePath)
+                            val exportedUri = exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType)
+                            task.mediaUri = exportedUri
+                            if (exportedUri.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                runCatching { srcFile.delete() }
+                                task.filePath = ""
+                            }
                         }
                     }
                 }
@@ -945,8 +1240,8 @@ object NanamiDownloadManager {
             val sameOrigin = initialOrigin.isNotEmpty() && urlOriginKey(current) == initialOrigin
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 12000
-                readTimeout = 25000
+                connectTimeout = 15000
+                readTimeout = 45000
                 setRequestProperty("User-Agent", userAgent)
                 if (sameOrigin && cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
                 if (!rangeHeader.isNullOrBlank()) setRequestProperty("Range", rangeHeader)
@@ -1024,14 +1319,15 @@ object NanamiDownloadManager {
     }
 
     private fun deduplicateFile(dir: File, name: String): File {
+        fun isFree(f: File) = !f.exists() && !File("${f.absolutePath}.part").exists()
         var cand = File(dir, name)
-        if (!cand.exists()) return cand
+        if (isFree(cand)) return cand
         val dot = name.lastIndexOf('.')
         val base = if (dot > 0) name.substring(0, dot) else name
         val ext = if (dot > 0) name.substring(dot) else ""
         for (i in 1..999) {
             cand = File(dir, "$base ($i)$ext")
-            if (!cand.exists()) return cand
+            if (isFree(cand)) return cand
         }
         return File(dir, name)
     }

@@ -60,6 +60,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -118,6 +119,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -7096,7 +7100,9 @@ private fun AndroidDownloadCard(
     val subText = when {
         item.status == AndroidDownloadStatus.Connecting -> item.statusDetail.ifBlank { "Connecting..." }
         item.status == AndroidDownloadStatus.Downloading -> {
-            if (item.statusDetail.isNotBlank()) {
+            val isPhaseMsg = item.statusDetail.isNotBlank() &&
+                (item.isYouTube || item.downloadedBytes <= 0L || item.statusDetail.contains("..."))
+            if (isPhaseMsg) {
                 item.statusDetail
             } else {
                 buildString {
@@ -7104,7 +7110,12 @@ private fun AndroidDownloadCard(
                     if (item.totalBytes > 0) append(" / ${formatBytesMobile(item.totalBytes)}")
                     val sp = formatSpeedMobile(item.speedBytesPerSec)
                     if (sp.isNotEmpty()) append("  •  $sp")
-                    if (item.segments.size > 1) append("  •  ${item.segments.size} parts")
+                    val parts = if (item.activeConnections > 0) item.activeConnections else item.segments.size
+                    if (parts > 1) {
+                        append("  •  $parts parts")
+                    } else if (item.statusDetail.isNotBlank()) {
+                        append("  •  ${item.statusDetail}")
+                    }
                 }
             }
         }
@@ -7139,29 +7150,42 @@ private fun AndroidDownloadCard(
         }
 
         if (isActive || item.status == AndroidDownloadStatus.Paused) {
-            if (item.segments.size > 1) {
-                Row(modifier = Modifier.fillMaxWidth().height(7.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            val fillCol = if (item.status == AndroidDownloadStatus.Paused) TextMuted else OneUiBlue
+            if (item.segments.size > 1 && item.totalBytes > 0L) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                ) {
+                    val corner = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(color = Color(0xFF2A2F3D), cornerRadius = corner)
+                    val tot = item.totalBytes.toFloat()
                     item.segments.forEach { seg ->
-                        val len = (seg.end - seg.start + 1).coerceAtLeast(1L)
-                        val frac = (seg.downloaded.toFloat() / len.toFloat()).coerceIn(0f, 1f)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF2A2F3D))
-                        ) {
-                            if (frac > 0.01f) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(frac)
-                                        .fillMaxHeight()
-                                        .background(if (item.status == AndroidDownloadStatus.Paused) TextMuted else OneUiBlue)
-                                )
+                        if (seg.downloaded > 0L) {
+                            val endByte = (seg.start + seg.downloaded).let { eb ->
+                                if (seg.end >= seg.start && eb > seg.end + 1L) seg.end + 1L else eb
                             }
+                            val x1 = ((seg.start.toFloat() / tot) * size.width).coerceIn(0f, size.width - 1f)
+                            val x2 = ((endByte.toFloat() / tot) * size.width).coerceIn(x1 + 1.5f, size.width)
+                            drawRoundRect(
+                                color = fillCol,
+                                topLeft = Offset(x1, 0f),
+                                size = Size((x2 - x1).coerceAtLeast(1.5f), size.height),
+                                cornerRadius = CornerRadius(size.height / 3f, size.height / 3f)
+                            )
                         }
                     }
                 }
+            } else if (item.totalBytes <= 0L && item.downloadedBytes > 0L && item.status == AndroidDownloadStatus.Downloading) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = OneUiBlue,
+                    trackColor = Color(0xFF2A2F3D)
+                )
             } else {
                 val frac = if (item.totalBytes > 0) (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
                 Box(modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF2A2F3D))) {
@@ -7170,7 +7194,7 @@ private fun AndroidDownloadCard(
                             modifier = Modifier
                                 .fillMaxWidth(frac)
                                 .fillMaxHeight()
-                                .background(if (item.status == AndroidDownloadStatus.Paused) TextMuted else OneUiBlue)
+                                .background(fillCol)
                         )
                     }
                 }
