@@ -1081,7 +1081,7 @@ mod tests {
         assert!(adshnk_css.contains(".custom-desktop-banner"));
         assert!(adshnk_css.contains("#t_modal"));
         assert!(!adshnk_css.contains(".adsbox"));
-        assert!(engine.should_block("https://free-content.pro/s?EDQsU0O5", "https://adshnk.com/AXiJLa", ResourceType::SubDocument));
+        assert!(engine.should_block("https://free-content.pro/s?EDQsU0O5", "https://adshnk.com/AXiJLa", ResourceType::Subdocument));
         assert!(engine.should_block("https://litl.cc/nkimj", "https://anchoreth.com/r-adsh", ResourceType::Popup));
     }
 }
