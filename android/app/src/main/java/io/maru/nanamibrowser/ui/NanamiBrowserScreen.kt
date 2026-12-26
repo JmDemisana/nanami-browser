@@ -3102,11 +3102,18 @@ fun NanamiBrowserScreen(
                 val remoteLabel = result.optString("buildLabel", "Build $remoteCode")
                 val apkUrl = result.optString("androidUrl", "")
                 val onRotatorBuild = BuildConfig.BUILD_LABEL.startsWith("Rotator", ignoreCase = true)
+                fun rotatorSeq(label: String): Int =
+                    label.substringAfterLast('-', "").trim().toIntOrNull() ?: 0
                 val canInstall = if (rotator) {
-                    remoteCode > BuildConfig.VERSION_CODE && apkUrl.isNotBlank()
+                    apkUrl.isNotBlank() && (
+                        remoteCode > BuildConfig.VERSION_CODE ||
+                            (remoteCode == BuildConfig.VERSION_CODE &&
+                                (!onRotatorBuild || rotatorSeq(remoteLabel) > rotatorSeq(BuildConfig.BUILD_LABEL)))
+                        )
                 } else {
                     remoteCode > 0 && apkUrl.isNotBlank() &&
-                        (remoteCode > BuildConfig.VERSION_CODE || (onRotatorBuild && remoteCode != BuildConfig.VERSION_CODE))
+                        (remoteCode > BuildConfig.VERSION_CODE ||
+                            (remoteCode == BuildConfig.VERSION_CODE && onRotatorBuild))
                 }
                 if (canInstall) {
                     if (rotator) {

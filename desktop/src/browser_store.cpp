@@ -1754,11 +1754,23 @@ UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel) {
     res.remoteBuildCode = remoteCode;
     res.remoteLabel = Utf8ToWide(label.empty() ? ("Build " + std::to_string(remoteCode)) : label);
     res.downloadUrl = Utf8ToWide(winUrl);
+    const int curCode = GetInstalledBuildCode();
+    const std::wstring curLabel = GetInstalledBuildLabel();
+    auto isRotatorLabel = [](const std::wstring& s) {
+        return s.size() >= 7 && _wcsnicmp(s.c_str(), L"Rotator", 7) == 0;
+    };
+    auto rotatorSeq = [](const std::wstring& s) {
+        auto dash = s.rfind(L'-');
+        if (dash == std::wstring::npos || dash + 1 >= s.size()) return 0;
+        return _wtoi(s.c_str() + dash + 1);
+    };
+    const bool curIsRotator = isRotatorLabel(curLabel);
     if (rotatorChannel) {
-        res.available = (remoteCode > GetInstalledBuildCode());
+        res.available = (remoteCode > curCode) ||
+            (remoteCode == curCode && (!curIsRotator || rotatorSeq(res.remoteLabel) > rotatorSeq(curLabel)));
     } else {
-        // Stable update: available if remote stable is newer, or if currently on a rotator build and switching to stable
-        res.available = (remoteCode != GetInstalledBuildCode());
+        // Stable update: available if remote stable is newer, or if currently on a same-code rotator build and switching back to stable
+        res.available = (remoteCode > curCode) || (remoteCode == curCode && curIsRotator);
     }
     return res;
 }

@@ -73,7 +73,7 @@ jobs:
               fi
             fi
             SEQ_PAD=$(printf "%02d" "$SEQ")
-            BUILD_CODE=$((NEXT_REL * 1000 + SEQ))
+            BUILD_CODE=$((NEXT_REL * 1000))
             BUILD_LABEL="Rotator ${NEXT_REL}-${SEQ_PAD}"
             VERSION_NAME="${NEXT_REL}.0-rotator.${SEQ_PAD}"
             RELEASE_TAG="nanami-browser-rotator"
