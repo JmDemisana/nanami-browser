@@ -962,16 +962,43 @@ ryuugames.com##li:has(> a[href*="dreemy.ai"])
 ||adtogametrk.com^
 ||litl.cc^$popup
 ||veepn.g2afse.com^
+||nullrefer.ir^$popup
+||anchoreth.com/nor-r.html^
+||adshnk.com/nor-r.html^
+||t5rtfgvb.pro^
+||search.bergfried.tech^
+||networkloop.xyz^
+||azpresearch.club^
+||mightreservoir.com^
+||rotation.ads-not-by-this-site.de^
+||af.xdock.co^
+||bodelen.com^
+||earandmarketing.com^
+||erdecisesgeorg.info^
+||pairom.com^
+||ecpms.net^
+||landing.candynetwork.ai^
+||inmobicdn.net^
 adshnk.com##.custom-desktop-banner
 adshnk.com###banner-container-adguardx
 adshnk.com###t_modal
+adshnk.com###si_modal
+adshnk.com##.custom-modal
 adshnk.com##.fc-ab-root
 adshnk.com##.fc-dialog-overlay
+adshnk.com##iframe[src*="free-content.pro"]
+adshnk.com##iframe[src*="best-links.org"]
+adshnk.com##iframe[src*="mightreservoir.com"]
 adshrink.it##.custom-desktop-banner
 adshrink.it###banner-container-adguardx
 adshrink.it###t_modal
+adshrink.it###si_modal
+adshrink.it##.custom-modal
 adshrink.it##.fc-ab-root
 adshrink.it##.fc-dialog-overlay
+adshrink.it##iframe[src*="free-content.pro"]
+adshrink.it##iframe[src*="best-links.org"]
+adshrink.it##iframe[src*="mightreservoir.com"]
 anchoreth.com###banner-container-adguardx
 "#;
 
@@ -1080,8 +1107,14 @@ mod tests {
         let adshnk_css = engine.cosmetic_css_for_page("https://adshnk.com/AXiJLa");
         assert!(adshnk_css.contains(".custom-desktop-banner"));
         assert!(adshnk_css.contains("#t_modal"));
+        assert!(adshnk_css.contains("#si_modal"));
+        assert!(adshnk_css.contains(".custom-modal"));
         assert!(!adshnk_css.contains(".adsbox"));
         assert!(engine.should_block("https://free-content.pro/s?EDQsU0O5", "https://adshnk.com/AXiJLa", ResourceType::Subdocument));
         assert!(engine.should_block("https://litl.cc/nkimj", "https://anchoreth.com/r-adsh", ResourceType::Popup));
+        assert!(engine.should_block("https://nullrefer.ir/?https://anchoreth.com/nor-r.html", "https://adshnk.com/YcMZWm", ResourceType::Popup));
+        assert!(engine.should_block("https://anchoreth.com/nor-r.html", "https://adshnk.com/YcMZWm", ResourceType::Popup));
+        assert!(!engine.should_block("https://anchoreth.com/r-adsh?t=i&v=abc", "https://adshnk.com/YcMZWm", ResourceType::Document));
+        assert!(engine.should_block("https://search.bergfried.tech/v4.2/balancer/?pid=networkloop", "https://adshnk.com/YcMZWm", ResourceType::Popup));
     }
 }

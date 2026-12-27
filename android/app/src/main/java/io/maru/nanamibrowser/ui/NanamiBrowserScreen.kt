@@ -474,6 +474,20 @@ private const val ANDROID_ANTI_ADBLOCK_STEALTH_JS = """(() => {
       for (const name of ['fuckAdBlock', 'blockAdBlock', 'sniffAdBlock']) {
         if (!window[name]) { try { window[name] = noopFab; } catch {} }
       }
+      if (/(^|\.)(adshnk\.com|adshrink\.it)$/.test(host) && !window.__nanamiOpenPatched) {
+        window.__nanamiOpenPatched = true;
+        const origOpen = window.open;
+        const AD_POPUP_RE = /(?:^|\/\/)(?:[^/]+\.)?(nullrefer\.ir|t5rtfgvb\.pro|search\.bergfried\.tech|networkloop\.xyz|adtogametrk\.com|azpresearch\.club|mightreservoir\.com|rotation\.ads-not-by-this-site\.de|af\.xdock\.co|free-content\.pro|best-links\.org)(?:[/?#]|$)|(?:anchoreth\.com|adshnk\.com)\/nor-r\.html/i;
+        window.open = function(url) {
+          try {
+            const u = typeof url === 'string' ? url : String(url || '');
+            if (isActive() && AD_POPUP_RE.test(u)) {
+              return { closed: false, focus() {}, blur() {}, close() { this.closed = true; } };
+            }
+          } catch {}
+          return origOpen.apply(this, arguments);
+        };
+      }
     } catch {}
   };
   installStubs();
@@ -571,13 +585,34 @@ private const val ANDROID_SKIP_TIMERS_JS = """(() => {
   const isActive = () => window.__nanamiSkipTimers === true && window.__nanamiShieldPaused !== true;
   const CHALLENGE_TITLE_RE = /just a moment|attention required|verify you are human|checking your browser/i;
   const CHALLENGE_SEL = 'iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha/api2/bframe"],iframe[src*="recaptcha/enterprise/bframe"],iframe[src*="hcaptcha.com"],.cf-turnstile,#turnstile-wrapper,.h-captcha,altcha-widget';
+  const isActuallyVisible = (el) => {
+    try {
+      if (!el || !el.getBoundingClientRect) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 10 || r.height < 10) return false;
+      const vw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0) || 0;
+      const vh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 0;
+      if (vw > 0 && vh > 0 && (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh)) return false;
+      let cur = el;
+      for (let d = 0; cur && cur !== document.documentElement && d < 8; d++) {
+        const cs = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+        if (cs) {
+          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+          const op = parseFloat(cs.opacity);
+          if (!Number.isNaN(op) && op <= 0.05) return false;
+          if (cs.pointerEvents === 'none') return false;
+        }
+        cur = cur.parentElement;
+      }
+      return true;
+    } catch { return false; }
+  };
   const hasVisibleChallenge = () => {
     try {
       if (CHALLENGE_TITLE_RE.test(document.title || '')) return true;
       const els = document.querySelectorAll(CHALLENGE_SEL);
       for (let i = 0; i < els.length; i++) {
-        const r = els[i].getBoundingClientRect ? els[i].getBoundingClientRect() : null;
-        if (r && r.width > 0 && r.height > 0) return true;
+        if (isActuallyVisible(els[i])) return true;
       }
     } catch {}
     return false;
@@ -634,7 +669,7 @@ private const val ANDROID_SKIP_TIMERS_JS = """(() => {
       const wrapped = () => {
         ticks++;
         invoke();
-        if (ticks >= 90 || !isActive() || hasVisibleChallenge()) {
+        if (ticks >= 360 || !isActive() || hasVisibleChallenge()) {
           const curReal = intervalRemap.get(publicId);
           if (curReal !== undefined) {
             origClearInterval.call(window, curReal);
@@ -643,7 +678,7 @@ private const val ANDROID_SKIP_TIMERS_JS = """(() => {
           }
         }
       };
-      publicId = origSetInterval.call(this, wrapped, 25);
+      publicId = origSetInterval.call(this, wrapped, 15);
       intervalRemap.set(publicId, publicId);
       return publicId;
     };
