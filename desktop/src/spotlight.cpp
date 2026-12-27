@@ -565,7 +565,7 @@ void SpotlightWindow::Paint(HDC screenDc) {
     GetTextExtentPoint32W(hdc, hintText.c_str(), static_cast<int>(hintText.size()), &hintSz);
     int hintW = (std::min)(Scale(240), static_cast<int>(hintSz.cx) + Scale(8));
 
-    RECT labelRc{ pillRc.right + Scale(10), Scale(60), (std::max)(pillRc.right + Scale(50), w - Scale(20) - hintW), Scale(84) };
+    RECT labelRc{ pillRc.right + Scale(10), Scale(60), (std::max)(static_cast<int>(pillRc.right) + Scale(50), w - Scale(20) - hintW), Scale(84) };
     SelectObject(hdc, m_labelFont);
     SetTextColor(hdc, showingSiteSearch ? kCopiedGreen : kTextSecondary);
     DrawTextW(hdc, m_previewLabel.c_str(), -1, &labelRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
