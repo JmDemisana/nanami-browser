@@ -3545,14 +3545,15 @@ private:
                 const st = document.createElement('style');
                 st.id = 'nanami-no-upsell';
                 const rewardsCss = isRewards ? `
-                    #streaks button:has(img[alt="Edge" i]),
-                    #streaks button:has(img[src*="OMR.MicrosoftProducts.Edge" i]),
-                    #streaks button:has(img[alt="Mobile App" i]),
-                    #streaks button:has(img[alt="Bing App" i]),
-                    #streaks a:has(img[alt="Edge" i]),
-                    #streaks a:has(img[src*="OMR.MicrosoftProducts.Edge" i]),
-                    #streaks a:has(img[alt="Mobile App" i]),
-                    #streaks a:has(img[alt="Bing App" i]) {
+                    main :is(button, a):has(img[alt="Edge" i]),
+                    main :is(button, a):has(img[alt*="Edge Browsing" i]),
+                    main :is(button, a):has(img[alt*="Microsoft Edge" i]),
+                    main :is(button, a):has(img[src*="OMR.MicrosoftProducts.Edge" i]),
+                    main :is(button, a):has(img[src*="OMR.Image.EdgeStreak" i]),
+                    main :is(button, a):has(img[alt="Mobile App" i]),
+                    main :is(button, a):has(img[alt*="Bing App" i]),
+                    main :is(button, a):has(img[src*="OMR.Image.MobileCheckInStreak" i]),
+                    main :is(button, a):has(img[src*="OMR.Image.dailystreaks_mobile" i]) {
                         display: none !important;
                     }
                 ` : '';
@@ -3582,40 +3583,28 @@ private:
 
             const sweepRewardsCards = () => {
                 if (!isRewards) return;
-                const streakCards = document.querySelectorAll('#streaks button, #streaks a');
-                for (const card of streakCards) {
-                    const title = (card.querySelector('p, h3, h4')?.textContent || '').trim().toLowerCase();
+                const promoRe = /\b(edge browsing streak|browse with (microsoft )?edge|use (microsoft )?edge|try (microsoft )?edge|download (microsoft )?edge|get (microsoft )?edge|microsoft edge app|edge mobile|minutes:\s*\d+\s*\/\s*\d+|bing (mobile )?app|get the bing app|download the bing app|check-?in (to|on|with) (the )?bing app|mobile app check-?in)\b/i;
+                const cards = document.querySelectorAll('main button, main a, [role="dialog"] button, [role="dialog"] a');
+                for (const card of cards) {
+                    if (card.querySelector('section')) continue;
                     const txt = (card.innerText || '').replace(/\s+/g, ' ').trim();
-                    const imgs = card.querySelectorAll('img');
-                    let hasEdgeOrMobileImg = false;
-                    for (const img of imgs) {
-                        const alt = (img.getAttribute('alt') || '').trim();
-                        const src = img.getAttribute('src') || '';
-                        if (/^(edge|microsoft edge|mobile app|bing app)$/i.test(alt) || /OMR\.MicrosoftProducts\.Edge/i.test(src)) {
-                            hasEdgeOrMobileImg = true;
-                            break;
-                        }
-                    }
+                    if (!txt || txt.length > 320) continue;
+                    const title = (card.querySelector('p, h3, h4')?.textContent || '').trim().toLowerCase();
+                    const inStreaks = !!card.closest('#streaks');
+                    const hasMatchImg = !!card.querySelector(
+                        'img[alt="Edge" i], img[alt*="Edge Browsing" i], img[alt*="Microsoft Edge" i], img[src*="OMR.MicrosoftProducts.Edge" i], img[src*="OMR.Image.EdgeStreak" i], img[alt="Mobile App" i], img[alt*="Bing App" i], img[src*="OMR.Image.MobileCheckInStreak" i], img[src*="OMR.Image.dailystreaks_mobile" i]'
+                    );
                     if (
-                        hasEdgeOrMobileImg ||
+                        hasMatchImg ||
                         title === 'edge' ||
                         title === 'microsoft edge' ||
+                        title === 'edge browsing streak' ||
                         title === 'mobile app' ||
                         title === 'bing app' ||
-                        /\bminutes:\s*\d+\s*\/\s*\d+/i.test(txt) ||
-                        /\bcheck-?in:\s*\d+\s*\/\s*\d+/i.test(txt)
+                        title === 'bing app streak' ||
+                        promoRe.test(txt) ||
+                        (inStreaks && /\bcheck-?in:\s*\d+\s*\/\s*\d+/i.test(txt))
                     ) {
-                        card.style.setProperty('display', 'none', 'important');
-                    }
-                }
-                const promoRe = /\b(browse with (microsoft )?edge|use (microsoft )?edge|try (microsoft )?edge|download (microsoft )?edge|get (microsoft )?edge|microsoft edge app|edge mobile|minutes:\s*\d+\s*\/\s*\d+|bing (mobile )?app|get the bing app|download the bing app|check-?in on the bing app|mobile app check-?in)\b/i;
-                const otherCards = document.querySelectorAll('main section:not(#streaks) a, main section:not(#streaks) button');
-                for (const card of otherCards) {
-                    const txt = (card.innerText || '').replace(/\s+/g, ' ').trim();
-                    if (!txt || txt.length > 260) continue;
-                    const title = (card.querySelector('p, h3, h4')?.textContent || '').trim().toLowerCase();
-                    const hasEdgeImg = !!card.querySelector('img[alt="Edge" i], img[src*="OMR.MicrosoftProducts.Edge" i], img[alt="Mobile App" i], img[alt="Bing App" i]');
-                    if (hasEdgeImg || title === 'edge' || title === 'microsoft edge' || title === 'mobile app' || title === 'bing app' || promoRe.test(txt)) {
                         card.style.setProperty('display', 'none', 'important');
                     }
                 }
