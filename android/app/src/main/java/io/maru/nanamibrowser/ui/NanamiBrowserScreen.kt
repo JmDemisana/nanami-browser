@@ -1068,9 +1068,22 @@ private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
     if (!isGoogle && !isMs) return
 
     val js = """(() => {
+        const isRewards = (location.hostname || '').toLowerCase() === 'rewards.bing.com';
         if (!document.getElementById('nanami-no-upsell')) {
             const st = document.createElement('style');
             st.id = 'nanami-no-upsell';
+            const rewardsCss = isRewards ? `
+                #streaks button:has(img[alt="Edge" i]),
+                #streaks button:has(img[src*="OMR.MicrosoftProducts.Edge" i]),
+                #streaks button:has(img[alt="Mobile App" i]),
+                #streaks button:has(img[alt="Bing App" i]),
+                #streaks a:has(img[alt="Edge" i]),
+                #streaks a:has(img[src*="OMR.MicrosoftProducts.Edge" i]),
+                #streaks a:has(img[alt="Mobile App" i]),
+                #streaks a:has(img[alt="Bing App" i]) {
+                    display: none !important;
+                }
+            ` : '';
             st.textContent = `
                 iframe[name="callout"],
                 ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer,
@@ -1086,7 +1099,7 @@ private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
                     visibility: hidden !important;
                     pointer-events: none !important;
                 }
-            `;
+            ` + rewardsCss;
             (document.head || document.documentElement).appendChild(st);
         }
         const nagRe = ${if (isGoogle) {
@@ -1094,7 +1107,48 @@ private fun injectBingAppUpsellBlocker(wv: WebView?, url: String?) {
         } else {
             "/(switch to microsoft edge|use microsoft edge|try microsoft edge|get microsoft edge|browse with edge|browse in edge|recommended by microsoft|try edge|use edge|bing app|continue in bing|open in app|get the bing app|get the app)/i"
         }};
+        const dismissRewardsCards = () => {
+            if (!isRewards) return;
+            const streakCards = document.querySelectorAll('#streaks button, #streaks a');
+            for (const card of streakCards) {
+                const title = (card.querySelector('p, h3, h4')?.textContent || '').trim().toLowerCase();
+                const txt = (card.innerText || '').replace(/\s+/g, ' ').trim();
+                const imgs = card.querySelectorAll('img');
+                let hasEdgeOrMobileImg = false;
+                for (const img of imgs) {
+                    const alt = (img.getAttribute('alt') || '').trim();
+                    const src = img.getAttribute('src') || '';
+                    if (/^(edge|microsoft edge|mobile app|bing app)$/i.test(alt) || /OMR\.MicrosoftProducts\.Edge/i.test(src)) {
+                        hasEdgeOrMobileImg = true;
+                        break;
+                    }
+                }
+                if (
+                    hasEdgeOrMobileImg ||
+                    title === 'edge' ||
+                    title === 'microsoft edge' ||
+                    title === 'mobile app' ||
+                    title === 'bing app' ||
+                    /\bminutes:\s*\d+\s*\/\s*\d+/i.test(txt) ||
+                    /\bcheck-?in:\s*\d+\s*\/\s*\d+/i.test(txt)
+                ) {
+                    card.style.setProperty('display', 'none', 'important');
+                }
+            }
+            const promoRe = /\b(browse with (microsoft )?edge|use (microsoft )?edge|try (microsoft )?edge|download (microsoft )?edge|get (microsoft )?edge|microsoft edge app|edge mobile|minutes:\s*\d+\s*\/\s*\d+|bing (mobile )?app|get the bing app|download the bing app|check-?in on the bing app|mobile app check-?in)\b/i;
+            const otherCards = document.querySelectorAll('main section:not(#streaks) a, main section:not(#streaks) button');
+            for (const card of otherCards) {
+                const txt = (card.innerText || '').replace(/\s+/g, ' ').trim();
+                if (!txt || txt.length > 260) continue;
+                const title = (card.querySelector('p, h3, h4')?.textContent || '').trim().toLowerCase();
+                const hasEdgeImg = !!card.querySelector('img[alt="Edge" i], img[src*="OMR.MicrosoftProducts.Edge" i], img[alt="Mobile App" i], img[alt="Bing App" i]');
+                if (hasEdgeImg || title === 'edge' || title === 'microsoft edge' || title === 'mobile app' || title === 'bing app' || promoRe.test(txt)) {
+                    card.style.setProperty('display', 'none', 'important');
+                }
+            }
+        };
         const dismissUpsells = () => {
+            dismissRewardsCards();
             const candidates = document.querySelectorAll('ytd-mealbar-promo-renderer, yt-mealbar-promo-renderer, ytm-mealbar-promo-renderer, iframe[name="callout"], dialog, [role="dialog"], [role="alertdialog"], [role="banner"], [class*="upsell" i], [id*="upsell" i], [class*="promo" i], [id*="promo" i], [class*="callout" i]');
             for (const el of candidates) {
                 if (!el || el.dataset.nanamiChecked === '1') continue;
