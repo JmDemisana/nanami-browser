@@ -25,7 +25,8 @@ enum class SettingsItemId {
     ToggleGlobalSpotlight = 12,
     OpenMicrosoftReferral = 13,
     OpenSitePermissions = 14,
-    ToggleAdaptiveSiteSearch = 15
+    ToggleAdaptiveSiteSearch = 15,
+    OpenDynamicSearch = 16
 };
 
 struct SitePermissionEntry {
@@ -86,20 +87,33 @@ private:
         RECT resetRect{};
     };
 
+    struct DynamicRowRect {
+        int kind = 0; // 0 = learned site (toggle + delete), 1 = ignored prompt (delete/unmute), 2 = built-in site (toggle)
+        std::wstring host;
+        std::wstring title;
+        std::wstring subtitle;
+        bool enabled = true;
+        RECT cardRect{};
+        RECT deleteRect{};
+    };
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK ChildEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     void RebuildResources();
     void ReloadEngines();
+    void ReloadDynamicSearchData();
     void SetSearchEngineMode(bool enable);
     void SetPermissionsMode(bool enable);
+    void SetDynamicSearchMode(bool enable);
     void HandleAddCustomEngine();
     void ComputeLayout();
     void Paint(HDC hdc);
     void PaintMainSettings(HDC hdc, int w, int h);
     void PaintSearchEngines(HDC hdc, int w, int h);
     void PaintSitePermissions(HDC hdc, int w, int h);
+    void PaintDynamicSearch(HDC hdc, int w, int h);
     SettingsItemId HitTest(int x, int y) const;
     int Scale(int px) const;
 
@@ -124,12 +138,27 @@ private:
 
     bool m_searchEngineMode = false;
     bool m_permissionsMode = false;
+    bool m_dynamicSearchMode = false;
     int m_scrollY = 0;
     int m_maxScrollY = 0;
     int m_engineScrollY = 0;
     int m_engineMaxScrollY = 0;
     int m_permScrollY = 0;
     int m_permMaxScrollY = 0;
+    int m_dynScrollY = 0;
+    int m_dynMaxScrollY = 0;
+    std::vector<SiteSearchContext> m_learnedSites;
+    std::vector<SiteSearchContext> m_builtInSites;
+    std::vector<std::wstring> m_ignoredSites;
+    std::vector<std::wstring> m_disabledSites;
+    std::vector<DynamicRowRect> m_dynRects;
+    RECT m_dynMasterRect{};
+    RECT m_dynLearnedHdrRect{};
+    RECT m_dynIgnoredHdrRect{};
+    RECT m_dynBuiltInHdrRect{};
+    bool m_hoveredDynMaster = false;
+    int m_hoveredDynIdx = -1;
+    bool m_hoveredDynDelete = false;
     std::vector<SitePermissionEntry> m_perms;
     std::vector<PermRowRect> m_permRects;
     std::wstring m_permQuery;

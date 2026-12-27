@@ -114,6 +114,7 @@ struct SiteSearchContext {
     bool valid() const { return !siteName.empty() && !urlTemplate.empty(); }
 };
 SiteSearchContext ResolveBuiltInSiteSearch(const std::wstring& pageUrl);
+std::vector<SiteSearchContext> GetBuiltInSiteSearchList();
 SiteSearchContext FindLearnedOrCustomSiteSearch(const std::wstring& pageUrl);
 SiteSearchContext DetectSearchPageFromUrl(const std::wstring& pageUrl);
 bool SiteMatchesActiveDefaultEngine(const SiteSearchContext& ctx);
@@ -121,8 +122,14 @@ bool SiteAlreadyHasConfiguredSearch(const std::wstring& pageUrl);
 std::wstring BuildSiteSearchUrl(const std::wstring& urlTemplate, const std::wstring& query);
 std::vector<SiteSearchContext> LoadLearnedSiteSearches();
 void SaveLearnedSiteSearch(const std::wstring& host, const std::wstring& siteName, const std::wstring& urlTemplate);
+bool DeleteLearnedSiteSearch(const std::wstring& host);
 bool IsSiteSearchPromptIgnored(const std::wstring& host);
+std::vector<std::wstring> LoadIgnoredSiteSearchPromptHosts();
 void SaveIgnoredSiteSearchPromptHost(const std::wstring& host);
+bool RemoveIgnoredSiteSearchPromptHost(const std::wstring& host);
+std::vector<std::wstring> LoadDisabledSiteSearchHosts();
+bool IsSiteSearchDisabledForHost(const std::wstring& host);
+void SetSiteSearchDisabledForHost(const std::wstring& host, bool disabled);
 
 // Spotlight Suggestions (local bookmarks/history + live Bing autocomplete)
 std::vector<SpotlightSuggestion> QueryLocalSiteSuggestions(const std::wstring& query, size_t maxCount = 3);

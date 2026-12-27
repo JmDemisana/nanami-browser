@@ -153,6 +153,13 @@ void SettingsPanel::ReloadEngines() {
     }
 }
 
+void SettingsPanel::ReloadDynamicSearchData() {
+    m_learnedSites = LoadLearnedSiteSearches();
+    m_builtInSites = GetBuiltInSiteSearchList();
+    m_ignoredSites = LoadIgnoredSiteSearchPromptHosts();
+    m_disabledSites = LoadDisabledSiteSearchHosts();
+}
+
 bool SettingsPanel::Create(HINSTANCE hInstance, HWND owner) {
     m_owner = owner;
     m_dpi = GetDpiForWindow(owner);
@@ -214,6 +221,7 @@ void SettingsPanel::SetSearchEngineMode(bool enable) {
     m_searchEngineMode = enable;
     if (enable) {
         m_permissionsMode = false;
+        m_dynamicSearchMode = false;
         if (m_permSearchEdit) ShowWindow(m_permSearchEdit, SW_HIDE);
     }
     m_engineScrollY = 0;
@@ -418,6 +426,95 @@ void SettingsPanel::ComputeLayout() {
         return;
     }
 
+    if (m_dynamicSearchMode) {
+        m_backRect = { Scale(10), Scale(12), Scale(38), Scale(40) };
+        int listTop = Scale(56);
+        int y = listTop - m_dynScrollY;
+        int masterH = Scale(78);
+        m_dynMasterRect = { pad, y, w - pad, y + masterH };
+        y += masterH + Scale(16);
+
+        m_dynRects.clear();
+        m_dynLearnedHdrRect = {};
+        m_dynIgnoredHdrRect = {};
+        m_dynBuiltInHdrRect = {};
+        int itemH = Scale(48);
+        int gap = Scale(8);
+        int delSz = Scale(26);
+
+        auto isDisabledHost = [&](const std::wstring& host) {
+            return std::find(m_disabledSites.begin(), m_disabledSites.end(), host) != m_disabledSites.end();
+        };
+
+        if (!m_learnedSites.empty()) {
+            m_dynLearnedHdrRect = { Scale(22), y, w - Scale(16), y + Scale(16) };
+            y += Scale(20);
+            for (const auto& s : m_learnedSites) {
+                DynamicRowRect dr;
+                dr.kind = 0;
+                dr.host = s.host;
+                dr.title = s.siteName.empty() ? s.host : s.siteName;
+                dr.subtitle = ShortHostPreview(s.urlTemplate);
+                dr.enabled = !isDisabledHost(s.host);
+                dr.cardRect = { pad, y, w - pad, y + itemH };
+                dr.deleteRect = { dr.cardRect.right - Scale(10) - delSz, y + (itemH - delSz) / 2, dr.cardRect.right - Scale(10), y + (itemH + delSz) / 2 };
+                m_dynRects.push_back(std::move(dr));
+                y += itemH + gap;
+            }
+            y += Scale(8);
+        }
+
+        if (!m_ignoredSites.empty()) {
+            m_dynIgnoredHdrRect = { Scale(22), y, w - Scale(16), y + Scale(16) };
+            y += Scale(20);
+            for (const auto& host : m_ignoredSites) {
+                DynamicRowRect dr;
+                dr.kind = 1;
+                dr.host = host;
+                dr.title = host;
+                dr.subtitle = L"Prompt muted (tap trash to ask again)";
+                dr.enabled = false;
+                dr.cardRect = { pad, y, w - pad, y + itemH };
+                dr.deleteRect = { dr.cardRect.right - Scale(10) - delSz, y + (itemH - delSz) / 2, dr.cardRect.right - Scale(10), y + (itemH + delSz) / 2 };
+                m_dynRects.push_back(std::move(dr));
+                y += itemH + gap;
+            }
+            y += Scale(8);
+        }
+
+        if (!m_builtInSites.empty()) {
+            m_dynBuiltInHdrRect = { Scale(22), y, w - Scale(16), y + Scale(16) };
+            y += Scale(20);
+            for (const auto& b : m_builtInSites) {
+                DynamicRowRect dr;
+                dr.kind = 2;
+                dr.host = b.host;
+                dr.title = b.siteName;
+                dr.subtitle = b.host;
+                dr.enabled = !isDisabledHost(b.host);
+                dr.cardRect = { pad, y, w - pad, y + itemH };
+                m_dynRects.push_back(std::move(dr));
+                y += itemH + gap;
+            }
+        }
+
+        int totalBottom = (y + m_dynScrollY) + Scale(20);
+        m_dynMaxScrollY = (std::max)(0, totalBottom - h);
+        if (m_dynScrollY > m_dynMaxScrollY) {
+            int dy = m_dynScrollY - m_dynMaxScrollY;
+            m_dynScrollY = m_dynMaxScrollY;
+            OffsetRect(&m_dynMasterRect, 0, dy);
+            if (!IsRectEmpty(&m_dynLearnedHdrRect)) OffsetRect(&m_dynLearnedHdrRect, 0, dy);
+            if (!IsRectEmpty(&m_dynIgnoredHdrRect)) OffsetRect(&m_dynIgnoredHdrRect, 0, dy);
+            if (!IsRectEmpty(&m_dynBuiltInHdrRect)) OffsetRect(&m_dynBuiltInHdrRect, 0, dy);
+            for (auto& dr : m_dynRects) {
+                OffsetRect(&dr.cardRect, 0, dy);
+                if (!IsRectEmpty(&dr.deleteRect)) OffsetRect(&dr.deleteRect, 0, dy);
+            }
+        }
+        return;
+    }
+
     int contentTop = Scale(66);
     int curY = contentTop - m_scrollY;
     m_rows.clear();
@@ -470,16 +567,35 @@ void SettingsPanel::ComputeLayout() {
         m_groups[static_cast<size_t>(idx)].rect.bottom = curY;
     };
 
-    std::wstring adaptiveSub = m_adaptiveSiteSearchEnabled
-        ? L"Ctrl+Space searches inside supported or learned sites automatically. Press Tab for default search."
-        : L"Off: Ctrl+Space always searches with your default search engine.";
+    std::wstring adaptiveSub;
+    if (!m_adaptiveSiteSearchEnabled) {
+        adaptiveSub = L"Off (always uses default search engine)";
+    } else if (!m_learnedSites.empty() || !m_ignoredSites.empty() || !m_disabledSites.empty()) {
+        adaptiveSub = L"On  \u2022  ";
+        bool sep = false;
+        if (!m_learnedSites.empty()) {
+            adaptiveSub += std::to_wstring(m_learnedSites.size()) + L" learned";
+            sep = true;
+        }
+        if (!m_disabledSites.empty()) {
+            if (sep) adaptiveSub += L", ";
+            adaptiveSub += std::to_wstring(m_disabledSites.size()) + L" off";
+            sep = true;
+        }
+        if (!m_ignoredSites.empty()) {
+            if (sep) adaptiveSub += L", ";
+            adaptiveSub += std::to_wstring(m_ignoredSites.size()) + L" muted";
+        }
+    } else {
+        adaptiveSub = L"On  \u2022  Manage per-site search rules";
+    }
     std::wstring alwaysFocusSub = L"Do not broadcast to the website that this window is out of focus or minimized.";
     std::wstring referralSub = L"Consider signing up to Microsoft with our Rewards referral. This allows us to have rewards when you search as well. This is not a requirement.";
 
     // Group 0: Search & Spotlight
     int g0 = beginGroup(L"Search & Spotlight");
     pushRow(g0, SettingsItemId::OpenSearchEngines, L"Search engine", m_activeEngineName, true, false, true, false);
-    pushRow(g0, SettingsItemId::ToggleAdaptiveSiteSearch, L"Adaptive site search", adaptiveSub, m_adaptiveSiteSearchEnabled, true, false, false);
+    pushRow(g0, SettingsItemId::OpenDynamicSearch, L"Dynamic searching", adaptiveSub, m_adaptiveSiteSearchEnabled, false, false, false);
     pushRow(g0, SettingsItemId::ToggleGlobalSpotlight, L"Allow Ctrl+Space trigger globally", m_globalSpotlightEnabled ? L"Summon Spotlight anywhere on Windows" : L"Off (only inside browser windows)", m_globalSpotlightEnabled, true, false, true);
     endGroup(g0);
 
@@ -540,14 +656,17 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_buildLabel = buildLabel;
     m_searchEngineMode = false;
     m_permissionsMode = false;
+    m_dynamicSearchMode = false;
     m_scrollY = 0;
     m_engineScrollY = 0;
     m_permScrollY = 0;
+    m_dynScrollY = 0;
     m_engineStatus.clear();
     if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
     if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
     if (m_permSearchEdit) ShowWindow(m_permSearchEdit, SW_HIDE);
     ReloadEngines();
+    ReloadDynamicSearchData();
     m_isHiding = false;
     m_hovered = SettingsItemId::None;
     Reposition(railWidthPx);
@@ -571,6 +690,7 @@ void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstri
     m_adaptiveSiteSearchEnabled = adaptiveSiteSearchEnabled;
     m_rightSide = sidebarOnRight;
     ReloadEngines();
+    ReloadDynamicSearchData();
     if (IsVisible()) {
         Reposition(m_railWidth);
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -841,6 +961,7 @@ void SettingsPanel::SetPermissionsMode(bool enable) {
     m_permissionsMode = enable;
     if (enable) {
         m_searchEngineMode = false;
+        m_dynamicSearchMode = false;
         if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
         if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
         m_permScrollY = 0;
@@ -858,6 +979,29 @@ void SettingsPanel::SetPermissionsMode(bool enable) {
         ShowWindow(m_permSearchEdit, SW_SHOW);
         SetFocus(m_permSearchEdit);
     }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SettingsPanel::SetDynamicSearchMode(bool enable) {
+    m_dynamicSearchMode = enable;
+    if (enable) {
+        m_searchEngineMode = false;
+        m_permissionsMode = false;
+        if (m_nameEdit) ShowWindow(m_nameEdit, SW_HIDE);
+        if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
+        if (m_permSearchEdit) ShowWindow(m_permSearchEdit, SW_HIDE);
+        m_dynScrollY = 0;
+        ReloadDynamicSearchData();
+    } else {
+        ReloadDynamicSearchData();
+        SetFocus(m_hwnd);
+    }
+    m_hoveredDynMaster = false;
+    m_hoveredDynIdx = -1;
+    m_hoveredDynDelete = false;
+    m_hoveredBack = false;
+    ResetOneUiTogglesForWindow(m_hwnd);
+    ComputeLayout();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -973,6 +1117,136 @@ void SettingsPanel::PaintSitePermissions(HDC hdc, int w, int h) {
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
+void SettingsPanel::PaintDynamicSearch(HDC hdc, int w, int h) {
+    int listTop = Scale(52);
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, 0, listTop, w, h);
+
+    float cardR = static_cast<float>(Scale(16));
+    COLORREF masterBg = m_adaptiveSiteSearchEnabled
+        ? (m_hoveredDynMaster ? RGB(0x1C, 0x2F, 0x52) : kMasterOnBg)
+        : (m_hoveredDynMaster ? kCardHover : kCardBg);
+    FillSmoothRoundRect(hdc, m_dynMasterRect, cardR, masterBg);
+
+    int swW = Scale(38);
+    int swH = Scale(22);
+    int swX = m_dynMasterRect.right - Scale(14) - swW;
+    int swY = m_dynMasterRect.top + ((m_dynMasterRect.bottom - m_dynMasterRect.top) - swH) / 2;
+    DrawOneUiToggleAnimated(m_hwnd, hdc, static_cast<uint64_t>(SettingsItemId::ToggleAdaptiveSiteSearch), { swX, swY, swX + swW, swY + swH }, m_adaptiveSiteSearchEnabled, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
+
+    int textRight = swX - Scale(10);
+    RECT mTitleRc{ m_dynMasterRect.left + Scale(14), m_dynMasterRect.top + Scale(10), textRight, m_dynMasterRect.top + Scale(29) };
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, m_adaptiveSiteSearchEnabled ? kOneUiBlue : kTextPrimary);
+    DrawTextW(hdc, m_adaptiveSiteSearchEnabled ? L"Dynamic searching On" : L"Dynamic searching Off", -1, &mTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    RECT mSubRc{ m_dynMasterRect.left + Scale(14), mTitleRc.bottom + Scale(2), textRight, m_dynMasterRect.bottom - Scale(8) };
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, kTextMuted);
+    DrawTextW(hdc, L"Ctrl+Space searches inside supported or learned sites. Press Tab for default search.", -1, &mSubRc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+
+    if (!IsRectEmpty(&m_dynLearnedHdrRect)) {
+        SelectObject(hdc, m_sectionFont);
+        SetTextColor(hdc, kTextMuted);
+        DrawTextW(hdc, L"Learned sites", -1, &m_dynLearnedHdrRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    if (!IsRectEmpty(&m_dynIgnoredHdrRect)) {
+        SelectObject(hdc, m_sectionFont);
+        SetTextColor(hdc, kTextMuted);
+        DrawTextW(hdc, L"Don't ask again sites", -1, &m_dynIgnoredHdrRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    if (!IsRectEmpty(&m_dynBuiltInHdrRect)) {
+        SelectObject(hdc, m_sectionFont);
+        SetTextColor(hdc, kTextMuted);
+        DrawTextW(hdc, L"Built-in sites (per-site on / off)", -1, &m_dynBuiltInHdrRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+
+    auto hostAnimKey = [](const std::wstring& host, uint64_t salt) -> uint64_t {
+        uint64_t h = 1469598103934665603ULL ^ salt;
+        for (wchar_t c : host) {
+            h ^= static_cast<uint64_t>(c);
+            h *= 1099511628211ULL;
+        }
+        return h;
+    };
+
+    float itemR = static_cast<float>(Scale(14));
+    for (size_t i = 0; i < m_dynRects.size(); ++i) {
+        const auto& dr = m_dynRects[i];
+        if (dr.cardRect.bottom < listTop || dr.cardRect.top > h) continue;
+        bool hov = (m_hoveredDynIdx == static_cast<int>(i));
+        FillSmoothRoundRect(hdc, dr.cardRect, itemR, hov ? kCardHover : kCardBg);
+
+        int tr = dr.cardRect.right - Scale(14);
+        if (dr.kind == 0) {
+            // Learned site: toggle switch + delete icon
+            int itemSwW = Scale(34);
+            int itemSwH = Scale(20);
+            int itemSwX = dr.deleteRect.left - Scale(8) - itemSwW;
+            int itemSwY = dr.cardRect.top + ((dr.cardRect.bottom - dr.cardRect.top) - itemSwH) / 2;
+            uint64_t animKey = hostAnimKey(dr.host, 0xD1000000ULL);
+            DrawOneUiToggleAnimated(m_hwnd, hdc, animKey, { itemSwX, itemSwY, itemSwX + itemSwW, itemSwY + itemSwH }, dr.enabled && m_adaptiveSiteSearchEnabled, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
+            tr = itemSwX - Scale(8);
+        } else if (dr.kind == 1) {
+            // Ignored prompt site: delete/unmute icon
+            tr = dr.deleteRect.left - Scale(8);
+        } else {
+            // Built-in site: per-site toggle switch
+            int itemSwW = Scale(34);
+            int itemSwH = Scale(20);
+            int itemSwX = dr.cardRect.right - Scale(12) - itemSwW;
+            int itemSwY = dr.cardRect.top + ((dr.cardRect.bottom - dr.cardRect.top) - itemSwH) / 2;
+            uint64_t animKey = hostAnimKey(dr.host, 0xD2000000ULL);
+            DrawOneUiToggleAnimated(m_hwnd, hdc, animKey, { itemSwX, itemSwY, itemSwX + itemSwW, itemSwY + itemSwH }, dr.enabled && m_adaptiveSiteSearchEnabled, kOneUiBlue, kSwitchOff, kThumbWhite, Scale(3));
+            tr = itemSwX - Scale(8);
+        }
+
+        RECT tRc{ dr.cardRect.left + Scale(14), dr.cardRect.top + Scale(7), tr, dr.cardRect.top + Scale(25) };
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, (dr.kind != 1 && (!dr.enabled || !m_adaptiveSiteSearchEnabled)) ? kTextMuted : kTextPrimary);
+        DrawTextW(hdc, dr.title.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        RECT sRc{ dr.cardRect.left + Scale(14), dr.cardRect.top + Scale(25), tr, dr.cardRect.bottom - Scale(6) };
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, (dr.kind == 0 && dr.enabled && m_adaptiveSiteSearchEnabled) ? kOneUiBlue : kTextMuted);
+        DrawTextW(hdc, dr.subtitle.c_str(), -1, &sRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        if ((dr.kind == 0 || dr.kind == 1) && !IsRectEmpty(&dr.deleteRect)) {
+            if (hov && m_hoveredDynDelete) {
+                FillSmoothRoundRect(hdc, dr.deleteRect, static_cast<float>(Scale(7)), kDividerCol);
+            }
+            SelectObject(hdc, m_smallIconFont);
+            SetTextColor(hdc, (hov && m_hoveredDynDelete) ? kDangerCol : kTextMuted);
+            RECT dRc = dr.deleteRect;
+            DrawTextW(hdc, L"\uE74D", 1, &dRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
+
+    RestoreDC(hdc, saved);
+
+    // Sticky header
+    RECT hdrBg = m_rightSide ? RECT{ 1, 0, w, listTop } : RECT{ 0, 0, w - 1, listTop };
+    FillRect(hdc, &hdrBg, m_bgBrush);
+    if (m_hoveredBack) {
+        FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hoveredBack ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE72B", 1, &m_backRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, m_headerFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ Scale(44), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Dynamic searching", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_hovered == SettingsItemId::Close) {
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hovered == SettingsItemId::Close ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
 void SettingsPanel::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
@@ -995,6 +1269,8 @@ void SettingsPanel::Paint(HDC screenDc) {
         PaintSearchEngines(hdc, w, h);
     } else if (m_permissionsMode) {
         PaintSitePermissions(hdc, w, h);
+    } else if (m_dynamicSearchMode) {
+        PaintDynamicSearch(hdc, w, h);
     } else {
         PaintMainSettings(hdc, w, h);
     }
@@ -1115,6 +1391,7 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if (wParam == VK_ESCAPE) {
                 if (m_searchEngineMode) SetSearchEngineMode(false);
                 else if (m_permissionsMode) SetPermissionsMode(false);
+                else if (m_dynamicSearchMode) SetDynamicSearchMode(false);
                 else Hide();
                 return 0;
             }
@@ -1127,6 +1404,8 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 m_engineScrollY = (std::clamp)(m_engineScrollY - (delta > 0 ? step : -step), 0, m_engineMaxScrollY);
             } else if (m_permissionsMode) {
                 m_permScrollY = (std::clamp)(m_permScrollY - (delta > 0 ? step : -step), 0, m_permMaxScrollY);
+            } else if (m_dynamicSearchMode) {
+                m_dynScrollY = (std::clamp)(m_dynScrollY - (delta > 0 ? step : -step), 0, m_dynMaxScrollY);
             } else {
                 m_scrollY = (std::clamp)(m_scrollY - (delta > 0 ? step : -step), 0, m_maxScrollY);
             }
@@ -1196,6 +1475,32 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 if (prevBack != m_hoveredBack || prevIdx != m_hoveredPermIdx || prevReset != m_hoveredPermReset || prevClose != m_hovered) {
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+            } else if (m_dynamicSearchMode) {
+                bool prevBack = m_hoveredBack;
+                bool prevMaster = m_hoveredDynMaster;
+                int prevIdx = m_hoveredDynIdx;
+                bool prevDel = m_hoveredDynDelete;
+                SettingsItemId prevClose = m_hovered;
+                auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+                m_hoveredBack = inRect(m_backRect);
+                m_hovered = inRect(m_closeRect) ? SettingsItemId::Close : SettingsItemId::None;
+                m_hoveredDynMaster = (y >= Scale(52)) && inRect(m_dynMasterRect);
+                m_hoveredDynIdx = -1;
+                m_hoveredDynDelete = false;
+                if (y >= Scale(52)) {
+                    for (size_t i = 0; i < m_dynRects.size(); ++i) {
+                        if (inRect(m_dynRects[i].cardRect)) {
+                            m_hoveredDynIdx = static_cast<int>(i);
+                            if (!IsRectEmpty(&m_dynRects[i].deleteRect) && inRect(m_dynRects[i].deleteRect)) {
+                                m_hoveredDynDelete = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (prevBack != m_hoveredBack || prevMaster != m_hoveredDynMaster || prevIdx != m_hoveredDynIdx || prevDel != m_hoveredDynDelete || prevClose != m_hovered) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             } else {
                 SettingsItemId hit = HitTest(x, y);
                 if (hit != m_hovered) {
@@ -1220,6 +1525,9 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             m_hoveredEngineDelete = false;
             m_hoveredPermIdx = -1;
             m_hoveredPermReset = false;
+            m_hoveredDynMaster = false;
+            m_hoveredDynIdx = -1;
+            m_hoveredDynDelete = false;
             m_hoveredAcPill = 0;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -1343,11 +1651,48 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return 0;
             }
 
+            if (m_dynamicSearchMode) {
+                auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+                if (inRect(m_closeRect)) {
+                    Hide();
+                    return 0;
+                }
+                if (inRect(m_backRect)) {
+                    SetDynamicSearchMode(false);
+                    return 0;
+                }
+                if (y >= Scale(52) && inRect(m_dynMasterRect)) {
+                    if (m_onAction) m_onAction(SettingsItemId::ToggleAdaptiveSiteSearch);
+                    return 0;
+                }
+                if (y >= Scale(52)) {
+                    for (const auto& dr : m_dynRects) {
+                        if (!inRect(dr.cardRect)) continue;
+                        if (dr.kind == 1) {
+                            RemoveIgnoredSiteSearchPromptHost(dr.host);
+                        } else if (dr.kind == 0 && !IsRectEmpty(&dr.deleteRect) && inRect(dr.deleteRect)) {
+                            DeleteLearnedSiteSearch(dr.host);
+                            SetSiteSearchDisabledForHost(dr.host, false);
+                        } else {
+                            // Toggle per-site Dynamic searching On/Off for this learned or built-in site
+                            SetSiteSearchDisabledForHost(dr.host, dr.enabled);
+                        }
+                        ReloadDynamicSearchData();
+                        ComputeLayout();
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                return 0;
+            }
+
             SettingsItemId hit = HitTest(x, y);
             if (hit == SettingsItemId::Close) {
                 Hide();
             } else if (hit == SettingsItemId::OpenSearchEngines) {
                 SetSearchEngineMode(true);
+            } else if (hit == SettingsItemId::OpenDynamicSearch) {
+                SetDynamicSearchMode(true);
             } else if (hit == SettingsItemId::OpenSitePermissions) {
                 SetPermissionsMode(true);
                 if (m_onAction) m_onAction(hit);

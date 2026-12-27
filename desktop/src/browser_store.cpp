@@ -1397,6 +1397,10 @@ std::wstring IgnoredSiteSearchPromptPath() {
     return EnsureSubdir(L"") + L"\\learned_site_search_ignored.txt";
 }
 
+std::wstring DisabledSiteSearchHostsPath() {
+    return EnsureSubdir(L"") + L"\\dynamic_search_disabled.txt";
+}
+
 std::wstring ExtractRawHostLower(const std::wstring& url) {
     std::wstring low = ToLowerW(url);
     size_t scheme = low.find(L"://");
@@ -1447,7 +1451,52 @@ bool HostMatchesLazada(const std::wstring& rawHost) {
     return h.rfind(L"lazada.", 0) == 0 && h.size() > 7;
 }
 
+std::wstring CanonicalSiteSearchHostKey(const std::wstring& rawHost) {
+    std::wstring h = ToLowerW(rawHost);
+    if (h.rfind(L"www.", 0) == 0) h = h.substr(4);
+    if (h.empty()) return {};
+    if (HostMatchesGoogleSearch(h)) return L"google.com";
+    if (HostMatchesAmazon(h)) return L"amazon.com";
+    if (HostMatchesShopee(h)) return L"shopee.com";
+    if (HostMatchesLazada(h)) return L"lazada.com";
+    if (h == L"wikipedia.org" || h.ends_with(L".wikipedia.org")) return L"wikipedia.org";
+    if (h == L"fandom.com" || h.ends_with(L".fandom.com")) return L"fandom.com";
+    if (h == L"m.youtube.com") return L"youtube.com";
+    if (h == L"m.facebook.com" || h == L"web.facebook.com") return L"facebook.com";
+    if (h == L"old.reddit.com" || h == L"new.reddit.com" || h == L"sh.reddit.com") return L"reddit.com";
+    if (h == L"twitter.com") return L"x.com";
+    return h;
+}
+
 } // namespace
+
+std::vector<SiteSearchContext> GetBuiltInSiteSearchList() {
+    return {
+        { L"Google", L"google.com", L"https://www.google.com/search?q=%s" },
+        { L"Bing", L"bing.com", L"https://www.bing.com/search?q=%s" },
+        { L"YouTube", L"youtube.com", L"https://www.youtube.com/results?search_query=%s" },
+        { L"YouTube Music", L"music.youtube.com", L"https://music.youtube.com/search?q=%s" },
+        { L"Facebook", L"facebook.com", L"https://www.facebook.com/search/top/?q=%s" },
+        { L"Reddit", L"reddit.com", L"https://www.reddit.com/search/?q=%s" },
+        { L"Ryuugames", L"ryuugames.com", L"https://www.ryuugames.com/?s=%s" },
+        { L"GitHub", L"github.com", L"https://github.com/search?q=%s" },
+        { L"Wikipedia", L"wikipedia.org", L"https://en.wikipedia.org/w/index.php?search=%s" },
+        { L"DuckDuckGo", L"duckduckgo.com", L"https://duckduckgo.com/?q=%s" },
+        { L"X", L"x.com", L"https://x.com/search?q=%s" },
+        { L"Twitch", L"twitch.tv", L"https://www.twitch.tv/search?term=%s" },
+        { L"Amazon", L"amazon.com", L"https://www.amazon.com/s?k=%s" },
+        { L"MyAnimeList", L"myanimelist.net", L"https://myanimelist.net/search/all?q=%s" },
+        { L"VNDB", L"vndb.org", L"https://vndb.org/v?sq=%s" },
+        { L"AniList", L"anilist.co", L"https://anilist.co/search/anime?search=%s" },
+        { L"Steam", L"store.steampowered.com", L"https://store.steampowered.com/search/?term=%s" },
+        { L"MDN", L"developer.mozilla.org", L"https://developer.mozilla.org/en-US/search?q=%s" },
+        { L"Stack Overflow", L"stackoverflow.com", L"https://stackoverflow.com/search?q=%s" },
+        { L"Nyaa", L"nyaa.si", L"https://nyaa.si/?f=0&c=0_0&q=%s" },
+        { L"Fandom", L"fandom.com", L"https://community.fandom.com/wiki/Special:Search?query=%s" },
+        { L"Shopee", L"shopee.com", L"https://shopee.ph/search?keyword=%s" },
+        { L"Lazada", L"lazada.com", L"https://www.lazada.com.ph/catalog/?q=%s" }
+    };
+}
 
 std::wstring BuildSiteSearchUrl(const std::wstring& urlTemplate, const std::wstring& query) {
     std::wstring tpl = urlTemplate;
@@ -1593,19 +1642,49 @@ void SaveLearnedSiteSearch(const std::wstring& host, const std::wstring& siteNam
     }
 }
 
+bool DeleteLearnedSiteSearch(const std::wstring& host) {
+    std::wstring cleanHost = ToLowerW(host);
+    if (cleanHost.rfind(L"www.", 0) == 0) cleanHost = cleanHost.substr(4);
+    if (cleanHost.empty()) return false;
+    auto list = LoadLearnedSiteSearches();
+    size_t origSize = list.size();
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const SiteSearchContext& e) {
+        return e.host == cleanHost;
+    }), list.end());
+    if (list.size() == origSize) return false;
+    std::ofstream ofs(LearnedSiteSearchPath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    for (const auto& e : list) {
+        ofs << WideToUtf8(SanitizeTsv(e.host)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.siteName)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.urlTemplate)) << "\n";
+    }
+    return true;
+}
+
+std::vector<std::wstring> LoadIgnoredSiteSearchPromptHosts() {
+    std::vector<std::wstring> out;
+    std::ifstream ifs(IgnoredSiteSearchPromptPath(), std::ios::binary);
+    if (!ifs) return out;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        std::wstring w = ToLowerW(Utf8ToWide(line));
+        if (w.rfind(L"www.", 0) == 0) w = w.substr(4);
+        if (!w.empty() && std::find(out.begin(), out.end(), w) == out.end()) {
+            out.push_back(std::move(w));
+        }
+    }
+    return out;
+}
+
 bool IsSiteSearchPromptIgnored(const std::wstring& host) {
     std::wstring cleanHost = ToLowerW(host);
     if (cleanHost.rfind(L"www.", 0) == 0) cleanHost = cleanHost.substr(4);
     if (cleanHost.empty()) return true;
-    std::ifstream ifs(IgnoredSiteSearchPromptPath(), std::ios::binary);
-    if (!ifs) return false;
-    std::string line;
-    std::string needle = WideToUtf8(cleanHost);
-    while (std::getline(ifs, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line == needle) return true;
-    }
-    return false;
+    auto list = LoadIgnoredSiteSearchPromptHosts();
+    return std::find(list.begin(), list.end(), cleanHost) != list.end();
 }
 
 void SaveIgnoredSiteSearchPromptHost(const std::wstring& host) {
@@ -1615,6 +1694,62 @@ void SaveIgnoredSiteSearchPromptHost(const std::wstring& host) {
     std::ofstream ofs(IgnoredSiteSearchPromptPath(), std::ios::binary | std::ios::app);
     if (ofs) {
         ofs << WideToUtf8(SanitizeTsv(cleanHost)) << "\n";
+    }
+}
+
+bool RemoveIgnoredSiteSearchPromptHost(const std::wstring& host) {
+    std::wstring cleanHost = ToLowerW(host);
+    if (cleanHost.rfind(L"www.", 0) == 0) cleanHost = cleanHost.substr(4);
+    if (cleanHost.empty()) return false;
+    auto list = LoadIgnoredSiteSearchPromptHosts();
+    size_t origSize = list.size();
+    list.erase(std::remove(list.begin(), list.end(), cleanHost), list.end());
+    if (list.size() == origSize) return false;
+    std::ofstream ofs(IgnoredSiteSearchPromptPath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    for (const auto& h : list) {
+        ofs << WideToUtf8(SanitizeTsv(h)) << "\n";
+    }
+    return true;
+}
+
+std::vector<std::wstring> LoadDisabledSiteSearchHosts() {
+    std::vector<std::wstring> out;
+    std::ifstream ifs(DisabledSiteSearchHostsPath(), std::ios::binary);
+    if (!ifs) return out;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        std::wstring key = CanonicalSiteSearchHostKey(Utf8ToWide(line));
+        if (!key.empty() && std::find(out.begin(), out.end(), key) == out.end()) {
+            out.push_back(std::move(key));
+        }
+    }
+    return out;
+}
+
+bool IsSiteSearchDisabledForHost(const std::wstring& host) {
+    std::wstring key = CanonicalSiteSearchHostKey(host);
+    if (key.empty()) return false;
+    auto list = LoadDisabledSiteSearchHosts();
+    return std::find(list.begin(), list.end(), key) != list.end();
+}
+
+void SetSiteSearchDisabledForHost(const std::wstring& host, bool disabled) {
+    std::wstring key = CanonicalSiteSearchHostKey(host);
+    if (key.empty()) return;
+    auto list = LoadDisabledSiteSearchHosts();
+    auto it = std::find(list.begin(), list.end(), key);
+    if (disabled) {
+        if (it == list.end()) list.push_back(key);
+    } else {
+        if (it != list.end()) list.erase(it);
+    }
+    std::ofstream ofs(DisabledSiteSearchHostsPath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return;
+    for (const auto& h : list) {
+        ofs << WideToUtf8(SanitizeTsv(h)) << "\n";
     }
 }
 

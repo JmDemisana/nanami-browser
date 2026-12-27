@@ -5597,6 +5597,7 @@ html:not(.nanami-has-kg) #rhs {
         if (!m_adaptiveSiteSearchEnabled || m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return {};
         std::wstring curHost = NormalizeHostForSiteSearch(m_currentUrl);
         if (curHost.empty()) return {};
+        if (IsSiteSearchDisabledForHost(curHost)) return {};
 
         SiteSearchContext ctx = FindLearnedOrCustomSiteSearch(m_currentUrl);
         if (!ctx.valid()) {
@@ -5616,7 +5617,7 @@ html:not(.nanami-has-kg) #rhs {
         if (m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return;
         if (SiteAlreadyHasConfiguredSearch(m_currentUrl)) return;
         if (SiteMatchesActiveDefaultEngine(cand)) return;
-        if (IsSiteSearchPromptIgnored(cand.host)) return;
+        if (IsSiteSearchPromptIgnored(cand.host) || IsSiteSearchDisabledForHost(cand.host)) return;
         if (m_notNowSearchPromptHosts.count(cand.host) > 0) return;
         if (m_prompt->IsVisible()) return;
 
