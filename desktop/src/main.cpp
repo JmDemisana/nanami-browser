@@ -6737,9 +6737,11 @@ html:not(.nanami-has-kg) #rhs {
                         } else if (res->available) {
                             std::wstring url = res->downloadUrl;
                             std::wstring label = res->remoteLabel;
+                            std::wstring curLbl = GetInstalledBuildLabel();
+                            bool curIsRot = curLbl.size() >= 7 && _wcsnicmp(curLbl.c_str(), L"Rotator", 7) == 0;
                             std::wstring title = res->isRotator
-                                ? L"Rotator update available"
-                                : (res->remoteBuildCode < GetInstalledBuildCode() ? L"Install stable release?" : L"Stable update available");
+                                ? (!curIsRot ? L"Install latest rotator?" : L"Rotator update available")
+                                : (curIsRot ? L"Install latest stable release?" : L"Stable update available");
                             std::wstring body = label + L" is ready. Installs in-place without closing your windows.";
                             m_prompt->Show(
                                 RailWidth(),

@@ -2168,11 +2168,14 @@ UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel) {
     };
     const bool curIsRotator = isRotatorLabel(curLabel);
     if (rotatorChannel) {
-        res.available = (remoteCode > curCode) ||
-            (remoteCode == curCode && (!curIsRotator || rotatorSeq(res.remoteLabel) > rotatorSeq(curLabel)));
+        // Switching from Stable -> Rotator always pulls the latest rotator build;
+        // on Rotator -> Rotator, update when remote buildCode or sequence is newer.
+        res.available = !curIsRotator || (remoteCode > curCode) ||
+            (remoteCode == curCode && rotatorSeq(res.remoteLabel) > rotatorSeq(curLabel));
     } else {
-        // Stable update: available if remote stable is newer, or if currently on a same-code rotator build and switching back to stable
-        res.available = (remoteCode > curCode) || (remoteCode == curCode && curIsRotator);
+        // Switching from Rotator -> Stable always pulls the latest stable release;
+        // on Stable -> Stable, update when remote buildCode is newer.
+        res.available = curIsRotator || (remoteCode > curCode);
     }
     return res;
 }

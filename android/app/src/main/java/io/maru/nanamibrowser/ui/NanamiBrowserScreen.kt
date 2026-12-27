@@ -3149,22 +3149,23 @@ fun NanamiBrowserScreen(
                     label.substringAfterLast('-', "").trim().toIntOrNull() ?: 0
                 val canInstall = if (rotator) {
                     apkUrl.isNotBlank() && (
-                        remoteCode > BuildConfig.VERSION_CODE ||
-                            (remoteCode == BuildConfig.VERSION_CODE &&
-                                (!onRotatorBuild || rotatorSeq(remoteLabel) > rotatorSeq(BuildConfig.BUILD_LABEL)))
+                        !onRotatorBuild ||
+                            remoteCode > BuildConfig.VERSION_CODE ||
+                            (remoteCode == BuildConfig.VERSION_CODE && rotatorSeq(remoteLabel) > rotatorSeq(BuildConfig.BUILD_LABEL))
                         )
                 } else {
-                    remoteCode > 0 && apkUrl.isNotBlank() &&
-                        (remoteCode > BuildConfig.VERSION_CODE ||
-                            (remoteCode == BuildConfig.VERSION_CODE && onRotatorBuild))
+                    remoteCode > 0 && apkUrl.isNotBlank() && (
+                        onRotatorBuild || remoteCode > BuildConfig.VERSION_CODE
+                        )
                 }
                 if (canInstall) {
+                    val olderNote = if (remoteCode < BuildConfig.VERSION_CODE) " (reinstall if older)" else ""
                     if (rotator) {
                         pendingRotatorUrl = apkUrl
-                        rotatorStatus = "Tap to install $remoteLabel"
+                        rotatorStatus = "Tap to install $remoteLabel$olderNote"
                     } else {
                         pendingStableUrl = apkUrl
-                        stableStatus = "Tap to install $remoteLabel"
+                        stableStatus = "Tap to install $remoteLabel$olderNote"
                     }
                 } else {
                     if (rotator) rotatorStatus = "Up to date (${BuildConfig.BUILD_LABEL})"
