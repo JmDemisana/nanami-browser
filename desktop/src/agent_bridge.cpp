@@ -141,7 +141,7 @@ void AgentBridge::Start() {
     if (sock == INVALID_SOCKET) return;
 
     int chosenPort = 0;
-    for (int port = 47292; port <= 47320; ++port) {
+    for (int port = 47292; port <= 47390; ++port) {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(static_cast<u_short>(port));
@@ -339,8 +339,16 @@ void AgentBridge::ServerLoop() {
         size_t firstLineEnd = headerBlock.find("\r\n");
         std::string reqLine = (firstLineEnd == std::string::npos) ? headerBlock : headerBlock.substr(0, firstLineEnd);
         std::istringstream rl(reqLine);
-        std::string method, path;
-        rl >> method >> path;
+        std::string method, rawTarget;
+        rl >> method >> rawTarget;
+
+        std::string path = rawTarget;
+        std::string query;
+        size_t qPos = rawTarget.find('?');
+        if (qPos != std::string::npos) {
+            path = rawTarget.substr(0, qPos);
+            query = rawTarget.substr(qPos + 1);
+        }
 
         // Parse headers (strictly reject browser Origin header & enforce X-Nanami-Token)
         bool hasOrigin = false;
@@ -374,6 +382,7 @@ void AgentBridge::ServerLoop() {
         auto cmd = std::make_shared<AgentBridgeCommand>();
         cmd->method = method;
         cmd->path = path;
+        cmd->query = query;
         cmd->body = body;
         cmd->doneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 

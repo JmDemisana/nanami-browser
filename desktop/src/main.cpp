@@ -15,9 +15,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <iomanip>
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -252,18 +256,26 @@ struct RailItem {
     RECT rect{};
 };
 
-void SpawnNewBrowserWindow(const std::wstring& url) {
+DWORD SpawnNewBrowserWindow(const std::wstring& url) {
     wchar_t exePath[MAX_PATH]{};
     DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    if (len == 0 || len >= MAX_PATH) return;
+    if (len == 0 || len >= MAX_PATH) return 0;
 
     std::wstring cmd = L"\"";
     cmd.append(exePath, len);
     cmd.push_back(L'"');
     if (!url.empty()) {
-        cmd.append(L" \"");
-        cmd.append(url);
-        cmd.push_back(L'"');
+        std::wstring cleanUrl;
+        cleanUrl.reserve(url.size());
+        for (wchar_t ch : url) {
+            if (ch == L'"' || ch == L'\r' || ch == L'\n') continue;
+            cleanUrl.push_back(ch);
+        }
+        if (!cleanUrl.empty()) {
+            cmd.append(L" \"");
+            cmd.append(cleanUrl);
+            cmd.push_back(L'"');
+        }
     }
 
     STARTUPINFOW si{};
@@ -272,9 +284,12 @@ void SpawnNewBrowserWindow(const std::wstring& url) {
     std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
     mutableCmd.push_back(L'\0');
     if (CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        DWORD pid = pi.dwProcessId;
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        return pid;
     }
+    return 0;
 }
 
 std::wstring GetProfileDataFolder() {
@@ -350,6 +365,263 @@ std::string JsonEscapeUtf8(const std::string& s) {
         }
     }
     return out;
+}
+
+std::string TrimUtf8(std::string s) {
+    auto isWs = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!s.empty() && isWs(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+    while (!s.empty() && isWs(static_cast<unsigned char>(s.back()))) s.pop_back();
+    return s;
+}
+
+std::string UrlDecodeQueryUtf8(std::string_view in) {
+    std::string out;
+    out.reserve(in.size());
+    auto hexVal = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '+') {
+            out.push_back(' ');
+        } else if (in[i] == '%' && i + 2 < in.size()) {
+            int hi = hexVal(in[i + 1]);
+            int lo = hexVal(in[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+            out.push_back(in[i]);
+        } else {
+            out.push_back(in[i]);
+        }
+    }
+    return out;
+}
+
+std::string GetQueryParamUtf8(const std::string& query, const std::string& key) {
+    size_t pos = 0;
+    while (pos < query.size()) {
+        size_t amp = query.find('&', pos);
+        size_t end = (amp == std::string::npos) ? query.size() : amp;
+        std::string_view pair(query.data() + pos, end - pos);
+        size_t eq = pair.find('=');
+        std::string_view k = (eq == std::string_view::npos) ? pair : pair.substr(0, eq);
+        if (UrlDecodeQueryUtf8(k) == key) {
+            return (eq == std::string_view::npos) ? std::string() : UrlDecodeQueryUtf8(pair.substr(eq + 1));
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    return {};
+}
+
+bool ContainsCaseInsensitiveW(const std::wstring& hay, const std::wstring& needle) {
+    if (needle.empty()) return true;
+    std::wstring h = hay;
+    std::wstring n = needle;
+    for (auto& ch : h) ch = static_cast<wchar_t>(towlower(ch));
+    for (auto& ch : n) ch = static_cast<wchar_t>(towlower(ch));
+    return h.find(n) != std::wstring::npos;
+}
+
+std::string FormatJsonDouble(double v) {
+    if (!std::isfinite(v)) return "0";
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2) << v;
+    return oss.str();
+}
+
+const char* DownloadStatusLabel(DownloadStatus s) {
+    switch (s) {
+        case DownloadStatus::Connecting: return "connecting";
+        case DownloadStatus::Downloading: return "downloading";
+        case DownloadStatus::Paused: return "paused";
+        case DownloadStatus::Completed: return "completed";
+        case DownloadStatus::Failed: return "failed";
+        case DownloadStatus::Canceled: return "canceled";
+        default: return "unknown";
+    }
+}
+
+void AppendUtf8CodePoint(std::string& out, unsigned int cp) {
+    if (cp <= 0x7F) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+bool ParseJsonStringAt(const std::string& json, size_t pos, std::string& out, size_t& nextPos) {
+    if (pos >= json.size() || json[pos] != '"') return false;
+    out.clear();
+    size_t i = pos + 1;
+    while (i < json.size()) {
+        char c = json[i++];
+        if (c == '"') {
+            nextPos = i;
+            return true;
+        }
+        if (c == '\\' && i < json.size()) {
+            char esc = json[i++];
+            switch (esc) {
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'u':
+                    if (i + 4 <= json.size()) {
+                        unsigned int cp = 0;
+                        bool okHex = true;
+                        for (int k = 0; k < 4; ++k) {
+                            char h = json[i + k];
+                            unsigned int d = 0;
+                            if (h >= '0' && h <= '9') d = static_cast<unsigned int>(h - '0');
+                            else if (h >= 'a' && h <= 'f') d = static_cast<unsigned int>(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') d = static_cast<unsigned int>(h - 'A' + 10);
+                            else { okHex = false; break; }
+                            cp = (cp << 4) | d;
+                        }
+                        if (okHex) {
+                            AppendUtf8CodePoint(out, cp);
+                            i += 4;
+                        }
+                    }
+                    break;
+                default: out.push_back(esc); break;
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return false;
+}
+
+size_t SkipJsonValueAt(const std::string& json, size_t pos) {
+    auto skipWs = [&](size_t& idx) {
+        while (idx < json.size() && (json[idx] == ' ' || json[idx] == '\t' || json[idx] == '\r' || json[idx] == '\n')) ++idx;
+    };
+    skipWs(pos);
+    if (pos >= json.size()) return json.size();
+    char c = json[pos];
+    if (c == '"') {
+        std::string dummy;
+        size_t nextPos = json.size();
+        return ParseJsonStringAt(json, pos, dummy, nextPos) ? nextPos : json.size();
+    }
+    if (c == '{' || c == '[') {
+        int depth = 0;
+        size_t i = pos;
+        while (i < json.size()) {
+            if (json[i] == '"') {
+                std::string dummy;
+                size_t nextPos = json.size();
+                if (!ParseJsonStringAt(json, i, dummy, nextPos)) return json.size();
+                i = nextPos;
+                continue;
+            }
+            if (json[i] == '{' || json[i] == '[') ++depth;
+            else if (json[i] == '}' || json[i] == ']') {
+                --depth;
+                if (depth == 0) return i + 1;
+            }
+            ++i;
+        }
+        return json.size();
+    }
+    size_t i = pos;
+    while (i < json.size() && json[i] != ',' && json[i] != '}' && json[i] != ']' &&
+           json[i] != ' ' && json[i] != '\t' && json[i] != '\r' && json[i] != '\n') {
+        ++i;
+    }
+    return i;
+}
+
+size_t FindTopLevelJsonValuePos(const std::string& json, const std::string& key) {
+    auto skipWs = [&](size_t& idx) {
+        while (idx < json.size() && (json[idx] == ' ' || json[idx] == '\t' || json[idx] == '\r' || json[idx] == '\n')) ++idx;
+    };
+    size_t i = 0;
+    skipWs(i);
+    if (i >= json.size() || json[i] != '{') return std::string::npos;
+    ++i;
+    while (i < json.size()) {
+        skipWs(i);
+        if (i >= json.size() || json[i] == '}') return std::string::npos;
+        if (json[i] == ',') { ++i; continue; }
+        if (json[i] != '"') return std::string::npos;
+        std::string curKey;
+        size_t afterKey = 0;
+        if (!ParseJsonStringAt(json, i, curKey, afterKey)) return std::string::npos;
+        i = afterKey;
+        skipWs(i);
+        if (i >= json.size() || json[i] != ':') return std::string::npos;
+        ++i;
+        skipWs(i);
+        if (curKey == key) return i;
+        i = SkipJsonValueAt(json, i);
+    }
+    return std::string::npos;
+}
+
+bool TryJsonString(const std::string& json, const std::string& key, std::string& out) {
+    size_t pos = FindTopLevelJsonValuePos(json, key);
+    if (pos == std::string::npos || pos >= json.size() || json[pos] != '"') return false;
+    size_t nextPos = 0;
+    return ParseJsonStringAt(json, pos, out, nextPos);
+}
+
+bool TryJsonBool(const std::string& json, const std::string& key, bool& out) {
+    size_t pos = FindTopLevelJsonValuePos(json, key);
+    if (pos == std::string::npos) return false;
+    auto isDelim = [&](size_t idx) {
+        if (idx >= json.size()) return true;
+        char c = json[idx];
+        return c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
+    if (json.compare(pos, 4, "true") == 0 && isDelim(pos + 4)) {
+        out = true;
+        return true;
+    }
+    if (json.compare(pos, 5, "false") == 0 && isDelim(pos + 5)) {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+bool TryJsonInt(const std::string& json, const std::string& key, int& out) {
+    size_t pos = FindTopLevelJsonValuePos(json, key);
+    if (pos == std::string::npos || pos >= json.size()) return false;
+    const char* start = json.c_str() + pos;
+    char* end = nullptr;
+    long val = std::strtol(start, &end, 10);
+    if (!end || end == start) return false;
+    out = static_cast<int>(val);
+    return true;
+}
+
+bool TryJsonDouble(const std::string& json, const std::string& key, double& out) {
+    size_t pos = FindTopLevelJsonValuePos(json, key);
+    if (pos == std::string::npos || pos >= json.size()) return false;
+    const char* start = json.c_str() + pos;
+    char* end = nullptr;
+    double val = std::strtod(start, &end);
+    if (!end || end == start || !std::isfinite(val)) return false;
+    out = val;
+    return true;
 }
 
 std::wstring EscapeJsString(const std::wstring& s) {
@@ -1535,25 +1807,73 @@ private:
         auto finish = [&cmd](std::string json) {
             cmd->Complete(std::move(json));
         };
+        auto jstr = [](const std::wstring& w) -> std::string {
+            return "\"" + JsonEscapeUtf8(WideToUtf8(w)) + "\"";
+        };
+        auto jstr8 = [](const std::string& s) -> std::string {
+            return "\"" + JsonEscapeUtf8(s) + "\"";
+        };
+        auto windowStateStr = [this]() -> const char* {
+            if (!m_hwnd) return "normal";
+            if (IsIconic(m_hwnd)) return "minimized";
+            if (IsZoomed(m_hwnd)) return "maximized";
+            return "normal";
+        };
 
         if (cmd->path == "/status") {
-            std::string url = JsonEscapeUtf8(WideToUtf8(m_currentUrl));
-            std::string title = JsonEscapeUtf8(WideToUtf8(m_currentTitle));
-            finish(
-                std::string("{\"ok\":true,\"url\":\"") + url +
-                "\",\"title\":\"" + title +
-                "\",\"loading\":" + (m_isLoading ? "true" : "false") +
-                ",\"canGoBack\":" + (m_canGoBack ? "true" : "false") +
-                ",\"canGoForward\":" + (m_canGoForward ? "true" : "false") +
-                ",\"blockedOnPage\":" + std::to_string(m_blockedOnPage) + "}"
-            );
+            RECT rc{};
+            if (m_hwnd) GetWindowRect(m_hwnd, &rc);
+            double zoomFactor = 1.0;
+            if (m_controller) m_controller->get_ZoomFactor(&zoomFactor);
+            std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+            bool shieldPaused = !host.empty() && m_core.AdblockIsSitePaused(host);
+            int activeDownloads = 0;
+            if (m_downloadManager) {
+                for (const auto& d : m_downloadManager->GetSnapshots()) {
+                    if (d.status == DownloadStatus::Connecting || d.status == DownloadStatus::Downloading) {
+                        ++activeDownloads;
+                    }
+                }
+            }
+            std::ostringstream oss;
+            oss << "{\"ok\":true"
+                << ",\"pid\":" << GetCurrentProcessId()
+                << ",\"url\":" << jstr(m_currentUrl)
+                << ",\"title\":" << jstr(m_currentTitle)
+                << ",\"loading\":" << (m_isLoading ? "true" : "false")
+                << ",\"canGoBack\":" << (m_canGoBack ? "true" : "false")
+                << ",\"canGoForward\":" << (m_canGoForward ? "true" : "false")
+                << ",\"blockedOnPage\":" << m_blockedOnPage
+                << ",\"isStartPage\":" << (m_isStartPage ? "true" : "false")
+                << ",\"isFullscreen\":" << (m_isFullscreen ? "true" : "false")
+                << ",\"windowState\":\"" << windowStateStr() << "\""
+                << ",\"focused\":" << ((m_hwnd && GetForegroundWindow() == m_hwnd) ? "true" : "false")
+                << ",\"bounds\":{\"x\":" << rc.left << ",\"y\":" << rc.top
+                << ",\"width\":" << (rc.right - rc.left) << ",\"height\":" << (rc.bottom - rc.top) << "}"
+                << ",\"zoomFactor\":" << FormatJsonDouble(zoomFactor)
+                << ",\"shieldPaused\":" << (shieldPaused ? "true" : "false")
+                << ",\"translated\":" << (m_isTranslated ? "true" : "false")
+                << ",\"translateTargetLang\":" << jstr(m_translateTargetLang)
+                << ",\"activeDownloads\":" << activeDownloads
+                << "}";
+            finish(oss.str());
             return;
         }
+
         if (cmd->path == "/navigate") {
-            std::wstring raw = Utf8ToWide(cmd->body);
+            std::string rawUtf8;
+            if (!TryJsonString(cmd->body, "url", rawUtf8)) {
+                rawUtf8 = TrimUtf8(cmd->body);
+            }
+            std::wstring raw = Utf8ToWide(rawUtf8);
             ResolvedNav nav = m_core.ResolveInput(raw);
             NavigateTo(nav.url);
-            finish("{\"ok\":true,\"url\":\"" + JsonEscapeUtf8(WideToUtf8(nav.url)) + "\"}");
+            finish("{\"ok\":true,\"url\":" + jstr(nav.url) + "}");
+            return;
+        }
+        if (cmd->path == "/home") {
+            NavigateToStartPage();
+            finish("{\"ok\":true}");
             return;
         }
         if (cmd->path == "/back") {
@@ -1571,6 +1891,771 @@ private:
             finish("{\"ok\":true}");
             return;
         }
+
+        if (cmd->path == "/window/new") {
+            std::string rawUtf8;
+            if (!TryJsonString(cmd->body, "url", rawUtf8) && !TryJsonString(cmd->body, "query", rawUtf8)) {
+                rawUtf8 = TrimUtf8(cmd->body);
+            }
+            std::wstring targetUrl;
+            if (!rawUtf8.empty()) {
+                ResolvedNav nav = m_core.ResolveInput(Utf8ToWide(rawUtf8));
+                targetUrl = nav.url;
+            }
+            DWORD childPid = SpawnNewBrowserWindow(targetUrl);
+            if (childPid == 0) {
+                finish("{\"ok\":false,\"error\":\"spawn_failed\"}");
+                return;
+            }
+            finish("{\"ok\":true,\"pid\":" + std::to_string(childPid) + ",\"url\":" + jstr(targetUrl) + "}");
+            return;
+        }
+
+        if (cmd->path == "/window/focus") {
+            if (m_hwnd) {
+                if (IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
+                else ShowWindow(m_hwnd, SW_SHOW);
+                SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                SetForegroundWindow(m_hwnd);
+                BringWindowToTop(m_hwnd);
+                FocusWebView();
+                if (m_agentBridge) m_agentBridge->UpdateWindowMeta(m_currentUrl, m_currentTitle, true);
+            }
+            finish("{\"ok\":true,\"pid\":" + std::to_string(GetCurrentProcessId()) + "}");
+            return;
+        }
+
+        if (cmd->path == "/window/close") {
+            finish("{\"ok\":true,\"closing\":true,\"pid\":" + std::to_string(GetCurrentProcessId()) + "}");
+            if (m_hwnd) PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+            return;
+        }
+
+        if (cmd->path == "/window/bounds") {
+            bool fsVal = false;
+            if (TryJsonBool(cmd->body, "fullscreen", fsVal)) {
+                SetWindowFullscreen(fsVal);
+            }
+            std::string stateReq;
+            if (TryJsonString(cmd->body, "state", stateReq) && m_hwnd) {
+                if (m_isFullscreen) SetWindowFullscreen(false);
+                if (stateReq == "maximized") ShowWindow(m_hwnd, SW_MAXIMIZE);
+                else if (stateReq == "minimized") ShowWindow(m_hwnd, SW_MINIMIZE);
+                else if (stateReq == "normal") ShowWindow(m_hwnd, SW_RESTORE);
+            }
+            int bx = 0, by = 0, bw = 0, bh = 0;
+            bool hasX = TryJsonInt(cmd->body, "x", bx);
+            bool hasY = TryJsonInt(cmd->body, "y", by);
+            bool hasW = TryJsonInt(cmd->body, "width", bw);
+            bool hasH = TryJsonInt(cmd->body, "height", bh);
+            if ((hasX || hasY || hasW || hasH) && m_hwnd) {
+                if (m_isFullscreen) SetWindowFullscreen(false);
+                if (IsZoomed(m_hwnd) || IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
+                RECT cur{};
+                GetWindowRect(m_hwnd, &cur);
+                int nx = hasX ? bx : static_cast<int>(cur.left);
+                int ny = hasY ? by : static_cast<int>(cur.top);
+                int nw = hasW ? (std::max)(360, bw) : static_cast<int>(cur.right - cur.left);
+                int nh = hasH ? (std::max)(300, bh) : static_cast<int>(cur.bottom - cur.top);
+                SetWindowPos(m_hwnd, nullptr, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+                SaveWindowState(m_hwnd);
+            }
+            double zoomReq = 0.0;
+            if (TryJsonDouble(cmd->body, "zoom", zoomReq) && m_controller) {
+                double clamped = (std::max)(0.25, (std::min)(5.0, zoomReq));
+                m_controller->put_ZoomFactor(clamped);
+            }
+            RECT rc{};
+            if (m_hwnd) GetWindowRect(m_hwnd, &rc);
+            double curZoom = 1.0;
+            if (m_controller) m_controller->get_ZoomFactor(&curZoom);
+            std::ostringstream oss;
+            oss << "{\"ok\":true"
+                << ",\"windowState\":\"" << windowStateStr() << "\""
+                << ",\"isFullscreen\":" << (m_isFullscreen ? "true" : "false")
+                << ",\"bounds\":{\"x\":" << rc.left << ",\"y\":" << rc.top
+                << ",\"width\":" << (rc.right - rc.left) << ",\"height\":" << (rc.bottom - rc.top) << "}"
+                << ",\"zoomFactor\":" << FormatJsonDouble(curZoom)
+                << "}";
+            finish(oss.str());
+            return;
+        }
+
+        if (cmd->path == "/settings" && cmd->method == "GET") {
+            std::wstring host = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+            bool shieldPaused = !host.empty() && m_core.AdblockIsSitePaused(host);
+            bool autoTr = !host.empty() && IsAutoTranslateSite(host);
+            bool seedNonMetered = m_downloadManager
+                ? m_downloadManager->IsSeedTorrentsOnWifiEnabled()
+                : LoadSeedTorrentsOnWifiEnabled();
+            SearchEngineEntry activeEng = GetActiveSearchEngine();
+            auto engines = LoadSearchEngines();
+            auto learned = LoadLearnedSiteSearches();
+            auto disabledHosts = LoadDisabledSiteSearchHosts();
+            auto ignoredHosts = LoadIgnoredSiteSearchPromptHosts();
+            auto builtIns = GetBuiltInSiteSearchList();
+            auto peers = m_core.SyncGetPeers();
+
+            std::ostringstream oss;
+            oss << "{\"ok\":true"
+                << ",\"build\":{\"label\":" << jstr(GetInstalledBuildLabel()) << ",\"code\":" << GetInstalledBuildCode() << "}"
+                << ",\"appearance\":{"
+                << "\"sidebarOnRight\":" << (m_sidebarOnRight ? "true" : "false")
+                << ",\"mobileSite\":" << (m_mobileSiteMode ? "true" : "false")
+                << ",\"devicePresetIndex\":" << m_devicePresetIndex
+                << ",\"devicePresetName\":" << jstr(GetDevicePresetName(m_devicePresetIndex))
+                << ",\"devicePresets\":[";
+            for (int i = 0; i < GetDevicePresetCount(); ++i) {
+                if (i > 0) oss << ",";
+                oss << jstr(GetDevicePresetName(i));
+            }
+            oss << "],\"browserPresetIndex\":" << m_browserPresetIndex
+                << ",\"browserPresetName\":" << jstr(GetBrowserPresetName(m_browserPresetIndex))
+                << ",\"browserPresets\":[";
+            for (int i = 0; i < GetBrowserPresetCount(); ++i) {
+                if (i > 0) oss << ",";
+                oss << jstr(GetBrowserPresetName(i));
+            }
+            oss << "]}"
+                << ",\"behavior\":{"
+                << "\"alwaysFocus\":" << (m_alwaysFocusEnabled ? "true" : "false")
+                << ",\"globalSpotlight\":" << (m_globalSpotlightEnabled ? "true" : "false")
+                << ",\"adaptiveSiteSearch\":" << (m_adaptiveSiteSearchEnabled ? "true" : "false")
+                << ",\"useOsAutofill\":" << (m_useOsAutofill ? "true" : "false")
+                << ",\"lanSync\":" << (m_lanSyncEnabled ? "true" : "false")
+                << ",\"seedTorrentsOnNonMetered\":" << (seedNonMetered ? "true" : "false")
+                << ",\"agentBridge\":" << (m_agentBridgeEnabled ? "true" : "false")
+                << "}"
+                << ",\"shield\":{"
+                << "\"ruleCount\":" << m_core.AdblockRuleCount()
+                << ",\"youtubeAdblock\":" << (m_youtubeAdblockEnabled ? "true" : "false")
+                << ",\"antiAdblockStealth\":" << (m_antiAdblockStealthEnabled ? "true" : "false")
+                << ",\"skipTimers\":" << (m_skipTimersEnabled ? "true" : "false")
+                << ",\"currentHost\":" << jstr(host)
+                << ",\"sitePaused\":" << (shieldPaused ? "true" : "false")
+                << "}"
+                << ",\"translate\":{"
+                << "\"targetLang\":" << jstr(m_translateTargetLang)
+                << ",\"pageTranslated\":" << (m_isTranslated ? "true" : "false")
+                << ",\"autoTranslateCurrentSite\":" << (autoTr ? "true" : "false")
+                << "}"
+                << ",\"search\":{"
+                << "\"activeEngineId\":" << jstr(activeEng.id)
+                << ",\"activeEngine\":{\"id\":" << jstr(activeEng.id)
+                << ",\"name\":" << jstr(activeEng.name)
+                << ",\"urlTemplate\":" << jstr(activeEng.urlTemplate)
+                << ",\"autocompleteSource\":" << jstr(activeEng.autocompleteSource)
+                << ",\"isBuiltIn\":" << (activeEng.isBuiltIn ? "true" : "false") << "}"
+                << ",\"engines\":[";
+            for (size_t i = 0; i < engines.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << "{\"id\":" << jstr(engines[i].id)
+                    << ",\"name\":" << jstr(engines[i].name)
+                    << ",\"urlTemplate\":" << jstr(engines[i].urlTemplate)
+                    << ",\"autocompleteSource\":" << jstr(engines[i].autocompleteSource)
+                    << ",\"isBuiltIn\":" << (engines[i].isBuiltIn ? "true" : "false") << "}";
+            }
+            oss << "]}"
+                << ",\"dynamicSearch\":{"
+                << "\"enabled\":" << (m_adaptiveSiteSearchEnabled ? "true" : "false")
+                << ",\"builtInCount\":" << builtIns.size()
+                << ",\"learnedSites\":[";
+            for (size_t i = 0; i < learned.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << "{\"host\":" << jstr(learned[i].host)
+                    << ",\"name\":" << jstr(learned[i].siteName)
+                    << ",\"urlTemplate\":" << jstr(learned[i].urlTemplate)
+                    << ",\"enabled\":" << (!IsSiteSearchDisabledForHost(learned[i].host) ? "true" : "false") << "}";
+            }
+            oss << "],\"disabledHosts\":[";
+            for (size_t i = 0; i < disabledHosts.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << jstr(disabledHosts[i]);
+            }
+            oss << "],\"ignoredHosts\":[";
+            for (size_t i = 0; i < ignoredHosts.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << jstr(ignoredHosts[i]);
+            }
+            oss << "]}"
+                << ",\"lanPeers\":[";
+            for (size_t i = 0; i < peers.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << "{\"deviceName\":" << jstr(peers[i].deviceName)
+                    << ",\"platform\":" << jstr(peers[i].platform)
+                    << ",\"title\":" << jstr(peers[i].title)
+                    << ",\"url\":" << jstr(peers[i].url) << "}";
+            }
+            oss << "]}";
+            finish(oss.str());
+            return;
+        }
+
+        if (cmd->path == "/settings" && cmd->method == "POST") {
+            bool wantReload = true;
+            TryJsonBool(cmd->body, "reload", wantReload);
+            std::vector<std::string> applied;
+            bool needUaReload = false;
+            bool needShieldReload = false;
+
+            int iv = 0;
+            bool bv = false;
+            std::string sv;
+
+            if (TryJsonInt(cmd->body, "devicePresetIndex", iv) && iv >= 0 && iv < GetDevicePresetCount()) {
+                m_mobileSiteMode = false;
+                m_devicePresetIndex = iv;
+                SaveDevicePresetIndex(iv);
+                ApplyUserAgentToWebView();
+                needUaReload = true;
+                applied.push_back("devicePresetIndex");
+            }
+            if (TryJsonInt(cmd->body, "browserPresetIndex", iv) && iv >= 0 && iv < GetBrowserPresetCount()) {
+                m_browserPresetIndex = iv;
+                SaveBrowserPresetIndex(iv);
+                ApplyUserAgentToWebView();
+                needUaReload = true;
+                applied.push_back("browserPresetIndex");
+            }
+            if (TryJsonBool(cmd->body, "mobileSite", bv)) {
+                if (bv != m_mobileSiteMode) {
+                    m_mobileSiteMode = bv;
+                    ApplyUserAgentToWebView();
+                    needUaReload = true;
+                }
+                applied.push_back("mobileSite");
+            }
+            if (TryJsonBool(cmd->body, "sidebarOnRight", bv)) {
+                if (bv != m_sidebarOnRight) ToggleSidebarSide();
+                applied.push_back("sidebarOnRight");
+            }
+            if (TryJsonBool(cmd->body, "alwaysFocus", bv)) {
+                if (bv != m_alwaysFocusEnabled) ToggleAlwaysFocus();
+                applied.push_back("alwaysFocus");
+            }
+            if (TryJsonBool(cmd->body, "globalSpotlight", bv)) {
+                if (bv != m_globalSpotlightEnabled) ToggleGlobalSpotlight();
+                applied.push_back("globalSpotlight");
+            }
+            if (TryJsonBool(cmd->body, "adaptiveSiteSearch", bv)) {
+                if (bv != m_adaptiveSiteSearchEnabled) ToggleAdaptiveSiteSearch();
+                applied.push_back("adaptiveSiteSearch");
+            }
+            if (TryJsonBool(cmd->body, "useOsAutofill", bv)) {
+                if (bv != m_useOsAutofill) {
+                    m_useOsAutofill = bv;
+                    SaveOsAutofillEnabled(bv);
+                    ApplyAutofillSettingsToWebView();
+                    RegisterAutofillInitScript();
+                    PushAutofillAccountsForCurrentPage();
+                }
+                applied.push_back("useOsAutofill");
+            }
+            if (TryJsonBool(cmd->body, "lanSync", bv)) {
+                m_lanSyncEnabled = bv;
+                SaveLanSyncEnabled(bv);
+                m_core.SyncSetEnabled(bv);
+                if (bv && !m_isStartPage && !m_currentUrl.empty()) {
+                    m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
+                }
+                applied.push_back("lanSync");
+            }
+            if (TryJsonBool(cmd->body, "seedTorrentsOnNonMetered", bv)) {
+                SaveSeedTorrentsOnWifiEnabled(bv);
+                if (m_downloadManager) m_downloadManager->SetSeedTorrentsOnWifi(bv);
+                if (m_downloads) m_downloads->SetSeedTorrentsOnWifi(bv);
+                applied.push_back("seedTorrentsOnNonMetered");
+            }
+            if (TryJsonBool(cmd->body, "youtubeAdblock", bv)) {
+                if (bv != m_youtubeAdblockEnabled) {
+                    m_youtubeAdblockEnabled = bv;
+                    SaveYouTubeAdblockEnabled(bv);
+                    SyncYouTubeAdblockFlagToPage();
+                    if (IsYouTubeUrl(m_currentUrl)) needShieldReload = true;
+                }
+                applied.push_back("youtubeAdblock");
+            }
+            if (TryJsonBool(cmd->body, "antiAdblockStealth", bv)) {
+                if (bv != m_antiAdblockStealthEnabled) {
+                    m_antiAdblockStealthEnabled = bv;
+                    SaveAntiAdblockStealthEnabled(bv);
+                    RegisterStealthFlagsInitScript();
+                    SyncStealthAndFocusFlagsToPage();
+                    needShieldReload = true;
+                }
+                applied.push_back("antiAdblockStealth");
+            }
+            if (TryJsonBool(cmd->body, "skipTimers", bv)) {
+                if (bv != m_skipTimersEnabled) {
+                    m_skipTimersEnabled = bv;
+                    SaveSkipTimersEnabled(bv);
+                    RegisterStealthFlagsInitScript();
+                    SyncStealthAndFocusFlagsToPage();
+                    needShieldReload = true;
+                }
+                applied.push_back("skipTimers");
+            }
+
+            std::wstring curHost = m_isStartPage ? L"" : m_core.FormatHost(m_currentUrl);
+            std::wstring overrideHost;
+            if (TryJsonString(cmd->body, "host", sv) && !sv.empty()) {
+                overrideHost = Utf8ToWide(sv);
+            }
+            std::wstring targetHost = overrideHost.empty() ? curHost : overrideHost;
+
+            if (TryJsonBool(cmd->body, "siteShieldPaused", bv) && !targetHost.empty()) {
+                m_core.AdblockSetSitePaused(targetHost, bv);
+                SavePausedDomainToggle(targetHost, bv);
+                InvalidateRailOnly();
+                if (targetHost == curHost) needShieldReload = true;
+                applied.push_back("siteShieldPaused");
+            }
+            if (TryJsonString(cmd->body, "translateTargetLang", sv) && !sv.empty()) {
+                m_translateTargetLang = Utf8ToWide(sv);
+                SaveTranslateTargetLang(m_translateTargetLang);
+                if (m_isTranslated) {
+                    SetPageTranslateEnabled(false);
+                    SetPageTranslateEnabled(true);
+                }
+                applied.push_back("translateTargetLang");
+            }
+            if (TryJsonBool(cmd->body, "autoTranslateSite", bv) && !targetHost.empty()) {
+                SetAutoTranslateSite(targetHost, bv);
+                if (bv && targetHost == curHost && !m_isTranslated) {
+                    SetPageTranslateEnabled(true);
+                }
+                applied.push_back("autoTranslateSite");
+            }
+            if (TryJsonBool(cmd->body, "pageTranslated", bv)) {
+                SetPageTranslateEnabled(bv);
+                applied.push_back("pageTranslated");
+            }
+            if (TryJsonString(cmd->body, "activeSearchEngineId", sv) && !sv.empty()) {
+                std::wstring reqId = Utf8ToWide(sv);
+                for (const auto& eng : LoadSearchEngines()) {
+                    if (eng.id == reqId) {
+                        SaveActiveSearchEngineId(reqId);
+                        ApplyActiveSearchEngine();
+                        applied.push_back("activeSearchEngineId");
+                        break;
+                    }
+                }
+            }
+
+            SyncSettingsPanelState();
+            if (m_shield) {
+                m_shield->UpdateState(
+                    curHost,
+                    !curHost.empty() && m_core.AdblockIsSitePaused(curHost),
+                    m_youtubeAdblockEnabled,
+                    m_antiAdblockStealthEnabled,
+                    m_skipTimersEnabled,
+                    m_blockedOnPage,
+                    m_core.AdblockRuleCount(),
+                    m_updatingFilters
+                );
+            }
+            if (wantReload && (needUaReload || needShieldReload) && m_webview && !m_isStartPage) {
+                if (m_isShowingErrorPage && !m_lastFailedUrl.empty()) NavigateTo(m_lastFailedUrl);
+                else m_webview->Reload();
+            }
+
+            std::ostringstream oss;
+            oss << "{\"ok\":true,\"applied\":[";
+            for (size_t i = 0; i < applied.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << jstr8(applied[i]);
+            }
+            oss << "]}";
+            finish(oss.str());
+            return;
+        }
+
+        if (cmd->path == "/search-engines") {
+            std::string action;
+            TryJsonString(cmd->body, "action", action);
+            if (action == "add") {
+                std::string name, tpl, ac;
+                TryJsonString(cmd->body, "name", name);
+                TryJsonString(cmd->body, "urlTemplate", tpl);
+                TryJsonString(cmd->body, "autocomplete", ac);
+                if (name.empty() || tpl.empty()) {
+                    finish("{\"ok\":false,\"error\":\"missing_name_or_urlTemplate\"}");
+                    return;
+                }
+                std::wstring id = AddCustomSearchEngine(
+                    Utf8ToWide(name),
+                    Utf8ToWide(tpl),
+                    ac == "google" ? L"google" : L"bing"
+                );
+                bool setActive = false;
+                if (TryJsonBool(cmd->body, "setActive", setActive) && setActive && !id.empty()) {
+                    SaveActiveSearchEngineId(id);
+                }
+                ApplyActiveSearchEngine();
+                SyncSettingsPanelState();
+                finish("{\"ok\":true,\"id\":" + jstr(id) + "}");
+                return;
+            }
+            if (action == "delete") {
+                std::string id;
+                TryJsonString(cmd->body, "id", id);
+                bool removed = !id.empty() && DeleteCustomSearchEngine(Utf8ToWide(id));
+                ApplyActiveSearchEngine();
+                SyncSettingsPanelState();
+                finish(std::string("{\"ok\":") + (removed ? "true" : "false") + "}");
+                return;
+            }
+            if (action == "select") {
+                std::string id;
+                TryJsonString(cmd->body, "id", id);
+                std::wstring reqId = Utf8ToWide(id);
+                bool found = false;
+                for (const auto& eng : LoadSearchEngines()) {
+                    if (eng.id == reqId) {
+                        SaveActiveSearchEngineId(reqId);
+                        ApplyActiveSearchEngine();
+                        SyncSettingsPanelState();
+                        found = true;
+                        break;
+                    }
+                }
+                finish(std::string("{\"ok\":") + (found ? "true" : "false") + "}");
+                return;
+            }
+            finish("{\"ok\":false,\"error\":\"invalid_action\"}");
+            return;
+        }
+
+        if (cmd->path == "/dynamic-search") {
+            std::string action, hostStr, nameStr, tplStr;
+            TryJsonString(cmd->body, "action", action);
+            TryJsonString(cmd->body, "host", hostStr);
+            TryJsonString(cmd->body, "name", nameStr);
+            TryJsonString(cmd->body, "urlTemplate", tplStr);
+            std::wstring host = hostStr.empty() ? NormalizeHostForSiteSearch(m_currentUrl) : Utf8ToWide(hostStr);
+            if (host.find(L"://") != std::wstring::npos) {
+                host = NormalizeHostForSiteSearch(host);
+            }
+            if (host.empty()) {
+                finish("{\"ok\":false,\"error\":\"missing_host\"}");
+                return;
+            }
+            if (action == "enable") {
+                SetSiteSearchDisabledForHost(host, false);
+                SyncSettingsPanelState();
+                finish("{\"ok\":true,\"host\":" + jstr(host) + ",\"enabled\":true}");
+                return;
+            }
+            if (action == "disable") {
+                SetSiteSearchDisabledForHost(host, true);
+                SyncSettingsPanelState();
+                finish("{\"ok\":true,\"host\":" + jstr(host) + ",\"enabled\":false}");
+                return;
+            }
+            if (action == "learn") {
+                if (tplStr.empty()) {
+                    finish("{\"ok\":false,\"error\":\"missing_urlTemplate\"}");
+                    return;
+                }
+                std::wstring siteName = nameStr.empty() ? host : Utf8ToWide(nameStr);
+                SaveLearnedSiteSearch(host, siteName, Utf8ToWide(tplStr));
+                SetSiteSearchDisabledForHost(host, false);
+                RemoveIgnoredSiteSearchPromptHost(host);
+                SyncSettingsPanelState();
+                finish("{\"ok\":true,\"host\":" + jstr(host) + "}");
+                return;
+            }
+            if (action == "forget") {
+                bool removed = DeleteLearnedSiteSearch(host);
+                SyncSettingsPanelState();
+                finish(std::string("{\"ok\":") + (removed ? "true" : "false") + ",\"host\":" + jstr(host) + "}");
+                return;
+            }
+            if (action == "ignore") {
+                SaveIgnoredSiteSearchPromptHost(host);
+                SyncSettingsPanelState();
+                finish("{\"ok\":true,\"host\":" + jstr(host) + "}");
+                return;
+            }
+            if (action == "unignore") {
+                bool removed = RemoveIgnoredSiteSearchPromptHost(host);
+                SyncSettingsPanelState();
+                finish(std::string("{\"ok\":") + (removed ? "true" : "false") + ",\"host\":" + jstr(host) + "}");
+                return;
+            }
+            finish("{\"ok\":false,\"error\":\"invalid_action\"}");
+            return;
+        }
+
+        if (cmd->path == "/history" && cmd->method == "GET") {
+            int limit = 100;
+            std::string limStr = GetQueryParamUtf8(cmd->query, "limit");
+            if (!limStr.empty()) {
+                int parsed = std::atoi(limStr.c_str());
+                if (parsed > 0) limit = (std::min)(500, parsed);
+            }
+            std::wstring qFilter = Utf8ToWide(GetQueryParamUtf8(cmd->query, "q"));
+            auto all = LoadHistoryEntries(500);
+            std::vector<HistoryEntry> filtered;
+            for (const auto& h : all) {
+                if (!qFilter.empty() && !ContainsCaseInsensitiveW(h.title, qFilter) && !ContainsCaseInsensitiveW(h.url, qFilter)) {
+                    continue;
+                }
+                filtered.push_back(h);
+                if (static_cast<int>(filtered.size()) >= limit) break;
+            }
+            std::ostringstream oss;
+            oss << "{\"ok\":true,\"count\":" << filtered.size() << ",\"items\":[";
+            for (size_t i = 0; i < filtered.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << "{\"title\":" << jstr(filtered[i].title)
+                    << ",\"url\":" << jstr(filtered[i].url)
+                    << ",\"timeLabel\":" << jstr(filtered[i].timeLabel) << "}";
+            }
+            oss << "],\"sessionIndex\":" << m_sessionIndex << ",\"sessionHistory\":[";
+            for (size_t i = 0; i < m_sessionHistory.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << "{\"title\":" << jstr(m_sessionHistory[i].title)
+                    << ",\"url\":" << jstr(m_sessionHistory[i].url) << "}";
+            }
+            oss << "]}";
+            finish(oss.str());
+            return;
+        }
+
+        if (cmd->path == "/history/clear") {
+            ClearHistoryEntries();
+            finish("{\"ok\":true}");
+            return;
+        }
+
+        if (cmd->path == "/bookmarks" && cmd->method == "GET") {
+            int limit = 200;
+            std::string limStr = GetQueryParamUtf8(cmd->query, "limit");
+            if (!limStr.empty()) {
+                int parsed = std::atoi(limStr.c_str());
+                if (parsed > 0) limit = (std::min)(500, parsed);
+            }
+            std::wstring qFilter = Utf8ToWide(GetQueryParamUtf8(cmd->query, "q"));
+            auto all = LoadBookmarkEntries(500);
+            std::vector<BookmarkEntry> filtered;
+            for (const auto& b : all) {
+                if (!qFilter.empty() && !ContainsCaseInsensitiveW(b.title, qFilter) && !ContainsCaseInsensitiveW(b.url, qFilter)) {
+                    continue;
+                }
+                filtered.push_back(b);
+                if (static_cast<int>(filtered.size()) >= limit) break;
+            }
+            std::ostringstream oss;
+            oss << "{\"ok\":true,\"count\":" << filtered.size() << ",\"items\":[";
+            for (size_t i = 0; i < filtered.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << "{\"title\":" << jstr(filtered[i].title)
+                    << ",\"url\":" << jstr(filtered[i].url) << "}";
+            }
+            oss << "]}";
+            finish(oss.str());
+            return;
+        }
+
+        if (cmd->path == "/bookmarks" && cmd->method == "POST") {
+            std::string action, urlStr, titleStr;
+            TryJsonString(cmd->body, "action", action);
+            TryJsonString(cmd->body, "url", urlStr);
+            TryJsonString(cmd->body, "title", titleStr);
+            if (action.empty() || action == "add") {
+                std::wstring targetUrl = urlStr.empty() ? (m_isStartPage ? L"" : m_currentUrl) : Utf8ToWide(urlStr);
+                std::wstring targetTitle = titleStr.empty() ? (urlStr.empty() ? m_currentTitle : targetUrl) : Utf8ToWide(titleStr);
+                bool ok = AddBookmarkEntry(targetTitle, targetUrl);
+                finish(std::string("{\"ok\":") + (ok ? "true" : "false") + ",\"url\":" + jstr(targetUrl) + "}");
+                return;
+            }
+            if (action == "delete") {
+                std::wstring targetUrl = urlStr.empty() ? (m_isStartPage ? L"" : m_currentUrl) : Utf8ToWide(urlStr);
+                bool ok = DeleteBookmarkEntry(targetUrl);
+                finish(std::string("{\"ok\":") + (ok ? "true" : "false") + ",\"url\":" + jstr(targetUrl) + "}");
+                return;
+            }
+            finish("{\"ok\":false,\"error\":\"invalid_action\"}");
+            return;
+        }
+
+        if (cmd->path == "/downloads" && cmd->method == "GET") {
+            if (!m_downloadManager) {
+                finish("{\"ok\":false,\"error\":\"no_download_manager\"}");
+                return;
+            }
+            auto snaps = m_downloadManager->GetSnapshots();
+            std::ostringstream oss;
+            oss << "{\"ok\":true"
+                << ",\"downloadsFolder\":" << jstr(m_downloadManager->GetDownloadsFolder())
+                << ",\"seedOnNonMetered\":" << (m_downloadManager->IsSeedTorrentsOnWifiEnabled() ? "true" : "false")
+                << ",\"unmeteredNetwork\":" << (m_downloadManager->IsWifiUnmeteredForSeeding() ? "true" : "false")
+                << ",\"count\":" << snaps.size()
+                << ",\"items\":[";
+            for (size_t i = 0; i < snaps.size(); ++i) {
+                const auto& d = snaps[i];
+                if (i > 0) oss << ",";
+                oss << "{\"id\":" << d.id
+                    << ",\"filename\":" << jstr(d.filename)
+                    << ",\"url\":" << jstr(d.url)
+                    << ",\"savePath\":" << jstr(d.savePath)
+                    << ",\"status\":\"" << DownloadStatusLabel(d.status) << "\""
+                    << ",\"downloadedBytes\":" << d.downloadedBytes
+                    << ",\"totalBytes\":" << d.totalBytes
+                    << ",\"speedBytesPerSec\":" << FormatJsonDouble(d.speedBytesPerSec)
+                    << ",\"uploadSpeedBytesPerSec\":" << FormatJsonDouble(d.uploadSpeedBytesPerSec)
+                    << ",\"peers\":" << d.peerCount
+                    << ",\"isTorrent\":" << (d.isTorrent ? "true" : "false")
+                    << ",\"isSeeding\":" << (d.isSeeding ? "true" : "false")
+                    << ",\"fileMissing\":" << (d.fileMissing ? "true" : "false")
+                    << ",\"statusDetail\":" << jstr(d.statusDetail)
+                    << ",\"errorMessage\":" << jstr(d.errorMessage)
+                    << "}";
+            }
+            oss << "]}";
+            finish(oss.str());
+            return;
+        }
+
+        if (cmd->path == "/downloads/start") {
+            if (!m_downloadManager) {
+                finish("{\"ok\":false,\"error\":\"no_download_manager\"}");
+                return;
+            }
+            std::string torrentSrc, ytUrl, httpUrl, filename, format, title;
+            if (TryJsonString(cmd->body, "torrent", torrentSrc) && !torrentSrc.empty()) {
+                int id = m_downloadManager->StartTorrentDownload(Utf8ToWide(torrentSrc));
+                finish(id > 0
+                    ? ("{\"ok\":true,\"kind\":\"torrent\",\"id\":" + std::to_string(id) + "}")
+                    : "{\"ok\":false,\"error\":\"torrent_start_failed\"}");
+                return;
+            }
+            if (TryJsonString(cmd->body, "youtubeUrl", ytUrl) && !ytUrl.empty()) {
+                TryJsonString(cmd->body, "format", format);
+                TryJsonString(cmd->body, "title", title);
+                std::wstring fmt = format.empty() ? L"mp4" : Utf8ToWide(format);
+                int id = m_downloadManager->StartYouTubeDownload(Utf8ToWide(ytUrl), Utf8ToWide(title), fmt);
+                finish(id > 0
+                    ? ("{\"ok\":true,\"kind\":\"youtube\",\"id\":" + std::to_string(id) + "}")
+                    : "{\"ok\":false,\"error\":\"youtube_start_failed\"}");
+                return;
+            }
+            if (!TryJsonString(cmd->body, "url", httpUrl)) {
+                httpUrl = TrimUtf8(cmd->body);
+            }
+            if (httpUrl.empty()) {
+                finish("{\"ok\":false,\"error\":\"missing_url\"}");
+                return;
+            }
+            TryJsonString(cmd->body, "filename", filename);
+            int effDevice = m_mobileSiteMode ? 4 : m_devicePresetIndex;
+            std::wstring ua = ComposeUserAgent(effDevice, m_browserPresetIndex);
+            int id = m_downloadManager->StartDownload(Utf8ToWide(httpUrl), Utf8ToWide(filename), ua, L"");
+            finish(id > 0
+                ? ("{\"ok\":true,\"kind\":\"http\",\"id\":" + std::to_string(id) + "}")
+                : "{\"ok\":false,\"error\":\"download_start_failed\"}");
+            return;
+        }
+
+        if (cmd->path == "/downloads/action") {
+            if (!m_downloadManager) {
+                finish("{\"ok\":false,\"error\":\"no_download_manager\"}");
+                return;
+            }
+            std::string action;
+            int id = 0;
+            TryJsonString(cmd->body, "action", action);
+            TryJsonInt(cmd->body, "id", id);
+            if (action == "clear_finished") {
+                m_downloadManager->ClearFinished();
+                finish("{\"ok\":true}");
+                return;
+            }
+            if (id <= 0) {
+                finish("{\"ok\":false,\"error\":\"missing_id\"}");
+                return;
+            }
+            if (action == "pause") m_downloadManager->PauseDownload(id);
+            else if (action == "resume") m_downloadManager->ResumeDownload(id);
+            else if (action == "cancel") m_downloadManager->CancelDownload(id);
+            else if (action == "retry") m_downloadManager->RetryDownload(id);
+            else if (action == "remove") m_downloadManager->RemoveDownload(id);
+            else {
+                finish("{\"ok\":false,\"error\":\"invalid_action\"}");
+                return;
+            }
+            finish("{\"ok\":true,\"id\":" + std::to_string(id) + ",\"action\":" + jstr8(action) + "}");
+            return;
+        }
+
+        if (cmd->path == "/find") {
+            std::string action, queryStr;
+            TryJsonString(cmd->body, "action", action);
+            if (action == "next") {
+                StepFindInPage(true);
+                finish("{\"ok\":true,\"action\":\"next\"}");
+                return;
+            }
+            if (action == "prev") {
+                StepFindInPage(false);
+                finish("{\"ok\":true,\"action\":\"prev\"}");
+                return;
+            }
+            if (action == "clear") {
+                ClearFindInPage();
+                if (m_findBar && m_findBar->IsVisible()) m_findBar->Hide();
+                finish("{\"ok\":true,\"action\":\"clear\"}");
+                return;
+            }
+            if (!TryJsonString(cmd->body, "query", queryStr)) {
+                queryStr = TrimUtf8(cmd->body);
+            }
+            RunFindInPage(Utf8ToWide(queryStr));
+            finish("{\"ok\":true,\"query\":" + jstr8(queryStr) + "}");
+            return;
+        }
+
+        if (cmd->path == "/scripts" && cmd->method == "GET") {
+            auto scripts = LoadUserScripts();
+            std::wstring url = m_isStartPage ? L"" : m_currentUrl;
+            std::ostringstream oss;
+            oss << "{\"ok\":true,\"count\":" << scripts.size() << ",\"items\":[";
+            for (size_t i = 0; i < scripts.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << "{\"id\":" << jstr(scripts[i].id)
+                    << ",\"name\":" << jstr(scripts[i].name)
+                    << ",\"isCss\":" << (scripts[i].isCss ? "true" : "false")
+                    << ",\"enabled\":" << (scripts[i].enabled ? "true" : "false")
+                    << ",\"matchLabel\":" << jstr(scripts[i].matchLabel)
+                    << ",\"matchesCurrentPage\":" << (!url.empty() && DoesScriptMatchUrl(scripts[i], url) ? "true" : "false")
+                    << "}";
+            }
+            oss << "]}";
+            finish(oss.str());
+            return;
+        }
+
+        if (cmd->path == "/scripts/toggle") {
+            std::string id;
+            bool enabled = false;
+            if (!TryJsonString(cmd->body, "id", id) || id.empty() || !TryJsonBool(cmd->body, "enabled", enabled)) {
+                finish("{\"ok\":false,\"error\":\"missing_id_or_enabled\"}");
+                return;
+            }
+            HandleScriptToggle(Utf8ToWide(id), enabled);
+            finish("{\"ok\":true,\"id\":" + jstr8(id) + ",\"enabled\":" + (enabled ? "true" : "false") + "}");
+            return;
+        }
+
+        if (cmd->path == "/shield/update-filters") {
+            StartFilterListUpdate();
+            finish("{\"ok\":true,\"started\":true}");
+            return;
+        }
+
         if (cmd->path == "/eval") {
             if (!m_webview) {
                 finish("{\"ok\":false,\"error\":\"no_webview\"}");

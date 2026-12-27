@@ -1204,34 +1204,60 @@ bool InstallAntigravitySkillForUser() {
         "---\n"
         "name: nanami-browser\n"
         "description: >-\n"
-        "  Control the user's live Nanami Browser window on Windows when asked to browse,\n"
-        "  navigate, read, click, fill, or inspect webpages in Nanami Browser via its\n"
-        "  opt-in local loopback bridge.\n"
+        "  Control live Nanami Browser windows on Windows: summon/focus/close/resize windows,\n"
+        "  navigate, read/click/fill via JS, screenshot, inspect and change settings, history,\n"
+        "  bookmarks, downloads/torrents, dynamic search, and userscripts via its local bridge.\n"
         "---\n\n"
         "# Nanami Browser Local Control Skill\n\n"
-        "Use this skill whenever the user asks you to control, read, or inspect a live webpage inside **Nanami Browser**.\n\n"
+        "Use this skill whenever the user asks you to inspect or control **Nanami Browser** on Windows.\n\n"
         "## How to Connect\n"
-        "1. Nanami Browser must be open with **Settings -> Allow Antigravity control** turned on.\n"
-        "2. Read `$env:LOCALAPPDATA\\NanamiBrowser\\bridge.json` to get `port` and `token`.\n"
-        "3. Send requests to `http://127.0.0.1:<port>/<endpoint>` with header `X-Nanami-Token: <token>`.\n\n"
-        "## PowerShell Helper Pattern\n"
+        "1. At least one Nanami Browser window must be open with **Settings -> Allow Antigravity control** turned on.\n"
+        "2. Active window metadata lives in `$env:LOCALAPPDATA\\NanamiBrowser\\bridge.json`; every open window (including background windows) has `$env:LOCALAPPDATA\\NanamiBrowser\\bridges\\win-<pid>.json` (`127.0.0.1:47292..47390`).\n"
+        "3. Send requests to `http://127.0.0.1:<port>/<endpoint>` with header `X-Nanami-Token: <token>` (never send a browser `Origin` header).\n\n"
+        "## PowerShell Quick Pattern\n"
         "```powershell\n"
         "$b = Get-Content \"$env:LOCALAPPDATA\\NanamiBrowser\\bridge.json\" | ConvertFrom-Json\n"
         "$h = @{ 'X-Nanami-Token' = $b.token }\n"
+        "Invoke-RestMethod -Uri \"http://127.0.0.1:$($b.port)/windows\" -Headers $h\n"
         "Invoke-RestMethod -Uri \"http://127.0.0.1:$($b.port)/status\" -Headers $h\n"
-        "Invoke-RestMethod -Method Post -Uri \"http://127.0.0.1:$($b.port)/navigate\" -Headers $h -Body 'https://example.com'\n"
-        "Invoke-RestMethod -Method Post -Uri \"http://127.0.0.1:$($b.port)/eval\" -Headers $h -Body 'document.title'\n"
-        "Invoke-RestMethod -Uri \"http://127.0.0.1:$($b.port)/screenshot\" -Headers $h\n"
+        "Invoke-RestMethod -Method Post -Uri \"http://127.0.0.1:$($b.port)/window/new\" -Headers $h -Body '{\"url\":\"https://example.com\"}'\n"
+        "Invoke-RestMethod -Uri \"http://127.0.0.1:$($b.port)/settings\" -Headers $h\n"
+        "Invoke-RestMethod -Method Post -Uri \"http://127.0.0.1:$($b.port)/settings\" -Headers $h -Body '{\"skipTimers\":true,\"sidebarOnRight\":false}'\n"
+        "Invoke-RestMethod -Uri \"http://127.0.0.1:$($b.port)/history?limit=50\" -Headers $h\n"
         "```\n\n"
         "## Available Endpoints\n"
-        "- `GET /status` - active URL, title, loading state, blocked count\n"
-        "- `POST /navigate` - open a URL or search query (raw text body)\n"
-        "- `POST /eval` - run JavaScript on the active page (raw JS body)\n"
+        "### Windows\n"
+        "- `GET /windows` - list all live Nanami Browser windows (pid, port, focused, title, url)\n"
+        "- `POST /window/new` - summon a new visible window (`\"https://...\"`, `{\"url\":\"...\"}`, or empty for Start Page); returns `pid`\n"
+        "- `POST /window/focus` - bring target window to foreground and focus its WebView\n"
+        "- `POST /window/close` - cleanly close target window\n"
+        "- `POST /window/bounds` - set `x`, `y`, `width`, `height`, `state` (`normal|maximized|minimized`), `fullscreen` (bool), or `zoom` (0.25..5.0)\n"
+        "### Page & Navigation\n"
+        "- `GET /status` - url, title, pid, loading, canGoBack/Forward, blockedOnPage, bounds, zoomFactor, shieldPaused, translated, activeDownloads\n"
+        "- `POST /navigate` - open URL or search query (raw text or `{\"url\":\"...\"}`)\n"
+        "- `POST /back`, `POST /forward`, `POST /reload`, `POST /home`\n"
+        "- `POST /eval` - run JavaScript in the active page (raw JS body)\n"
         "- `GET /screenshot` - capture PNG to `%LOCALAPPDATA%\\NanamiBrowser\\last_capture.png`\n"
-        "- `POST /back`, `POST /forward`, `POST /reload`\n\n"
-        "## Safety\n"
-        "- Only act on pages the user explicitly asked you to control.\n"
-        "- Never bypass CAPTCHAs, bot checks, or login/payment gates; ask the user to complete them directly.\n";
+        "- `POST /find` - `{\"query\":\"...\"}`, `{\"action\":\"next|prev|clear\"}`\n"
+        "### Settings, Search & Shield\n"
+        "- `GET /settings` - read all browser settings, presets, Shield toggles, translate state, search engines, dynamic search config, and LAN peers\n"
+        "- `POST /settings` - update any subset of settings JSON (`mobileSite`, `devicePresetIndex`, `browserPresetIndex`, `sidebarOnRight`, `alwaysFocus`, `globalSpotlight`, `adaptiveSiteSearch`, `useOsAutofill`, `lanSync`, `seedTorrentsOnNonMetered`, `youtubeAdblock`, `antiAdblockStealth`, `skipTimers`, `siteShieldPaused`, `host`, `translateTargetLang`, `pageTranslated`, `autoTranslateSite`, `activeSearchEngineId`, optional `reload`: false)\n"
+        "- `POST /search-engines` - `{\"action\":\"add|delete|select\", ...}`\n"
+        "- `POST /dynamic-search` - `{\"action\":\"enable|disable|learn|forget|ignore|unignore\",\"host\":\"...\",\"name\":\"...\",\"urlTemplate\":\"...\"}`\n"
+        "- `POST /shield/update-filters` - refresh official uBlock/EasyList filter lists\n"
+        "- `GET /scripts`, `POST /scripts/toggle` (`{\"id\":\"...\",\"enabled\":true|false}`)\n"
+        "### History, Bookmarks & Downloads\n"
+        "- `GET /history?limit=100&q=filter` - read browsing history + current window session back/forward stack\n"
+        "- `POST /history/clear` - clear saved browsing history\n"
+        "- `GET /bookmarks?limit=200&q=filter`, `POST /bookmarks` (`{\"action\":\"add|delete\",\"title\":\"...\",\"url\":\"...\"}`)\n"
+        "- `GET /downloads` - inspect active/recent HTTP, YouTube, and BitTorrent downloads\n"
+        "- `POST /downloads/start` - start HTTP (`url`), YouTube (`youtubeUrl`, `format`), or BitTorrent (`torrent`)\n"
+        "- `POST /downloads/action` - `{\"action\":\"pause|resume|cancel|retry|remove|clear_finished\",\"id\":123}`\n\n"
+        "## Safety & Boundaries\n"
+        "- Passwords/vault credentials and cookies are never exposed over the bridge.\n"
+        "- Only act on pages and settings requested by the user.\n"
+        "- Never bypass CAPTCHAs, bot checks, or login/payment gates; ask the user to complete them directly.\n"
+        "- To open a new window, ALWAYS use `POST /window/new` on an existing bridge instead of launching `NanamiBrowser.exe` from a sandboxed shell.\n";
 
     const wchar_t* roots[] = {
         L"\\.agents\\skills\\nanami-browser",
@@ -1273,6 +1299,66 @@ std::vector<BookmarkEntry> LoadBookmarkEntries(size_t maxCount) {
         if (!b.url.empty()) out.push_back(std::move(b));
     }
     return out;
+}
+
+bool AddBookmarkEntry(const std::wstring& title, const std::wstring& url) {
+    auto cleanField = [](std::wstring s) {
+        for (auto& ch : s) {
+            if (ch == L'\t' || ch == L'\r' || ch == L'\n') ch = L' ';
+        }
+        while (!s.empty() && iswspace(s.front())) s.erase(s.begin());
+        while (!s.empty() && iswspace(s.back())) s.pop_back();
+        return s;
+    };
+    std::wstring cleanUrl = cleanField(url);
+    if (cleanUrl.empty()) return false;
+    std::wstring cleanTitle = cleanField(title);
+    if (cleanTitle.empty()) cleanTitle = cleanUrl;
+
+    auto existing = LoadBookmarkEntries(500);
+    std::vector<BookmarkEntry> updated;
+    updated.reserve(existing.size() + 1);
+    updated.push_back({ cleanTitle, cleanUrl });
+    for (const auto& item : existing) {
+        if (item.url == cleanUrl) continue;
+        updated.push_back(item);
+        if (updated.size() >= 500) break;
+    }
+
+    std::ofstream ofs(BookmarksFilePath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    for (const auto& item : updated) {
+        std::string line = WideToUtf8(item.title) + "\t" + WideToUtf8(item.url) + "\n";
+        ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
+    }
+    return ofs.good();
+}
+
+bool DeleteBookmarkEntry(const std::wstring& url) {
+    std::wstring target = url;
+    while (!target.empty() && iswspace(target.front())) target.erase(target.begin());
+    while (!target.empty() && iswspace(target.back())) target.pop_back();
+    if (target.empty()) return false;
+
+    auto existing = LoadBookmarkEntries(500);
+    std::vector<BookmarkEntry> kept;
+    bool removed = false;
+    for (const auto& item : existing) {
+        if (item.url == target) {
+            removed = true;
+            continue;
+        }
+        kept.push_back(item);
+    }
+    if (!removed) return false;
+
+    std::ofstream ofs(BookmarksFilePath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    for (const auto& item : kept) {
+        std::string line = WideToUtf8(item.title) + "\t" + WideToUtf8(item.url) + "\n";
+        ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
+    }
+    return ofs.good();
 }
 
 static std::wstring StripHostFromUrlForAuto(const std::wstring& url) {

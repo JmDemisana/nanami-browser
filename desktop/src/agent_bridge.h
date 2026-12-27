@@ -10,7 +10,8 @@
 
 struct AgentBridgeCommand {
     std::string method;   // "GET" or "POST"
-    std::string path;     // "/status", "/navigate", "/eval", "/screenshot", "/back", "/forward", "/reload"
+    std::string path;     // e.g. "/status", "/navigate", "/settings", "/history", "/window/new"
+    std::string query;    // raw query string after '?' (without '?'), e.g. "limit=50&q=youtube"
     std::string body;     // raw UTF-8 body
     std::mutex mtx;
     std::string response; // JSON response filled by UI thread

@@ -104,6 +104,8 @@ void SaveSeedTorrentsOnWifiEnabled(bool enabled);
 void RecordHistoryVisit(const std::wstring& title, const std::wstring& url);
 std::vector<HistoryEntry> LoadHistoryEntries(size_t maxCount = 60);
 std::vector<BookmarkEntry> LoadBookmarkEntries(size_t maxCount = 200);
+bool AddBookmarkEntry(const std::wstring& title, const std::wstring& url);
+bool DeleteBookmarkEntry(const std::wstring& url);
 void ClearHistoryEntries();
 
 // Adaptive Site Search & Learned Search Pages (Desktop Spotlight Ctrl+Space)
