@@ -55,6 +55,8 @@ bool LoadAlwaysFocusEnabled();
 void SaveAlwaysFocusEnabled(bool enabled);
 bool LoadGlobalSpotlightEnabled();
 void SaveGlobalSpotlightEnabled(bool enabled);
+bool LoadAdaptiveSiteSearchEnabled();
+void SaveAdaptiveSiteSearchEnabled(bool enabled);
 void SetGlobalSpotlightStartupRegistered(bool enable);
 bool InstallAntigravitySkillForUser();
 
@@ -104,10 +106,28 @@ std::vector<HistoryEntry> LoadHistoryEntries(size_t maxCount = 60);
 std::vector<BookmarkEntry> LoadBookmarkEntries(size_t maxCount = 200);
 void ClearHistoryEntries();
 
+// Adaptive Site Search & Learned Search Pages (Desktop Spotlight Ctrl+Space)
+struct SiteSearchContext {
+    std::wstring siteName;
+    std::wstring host;
+    std::wstring urlTemplate; // uses %s for encoded query
+    bool valid() const { return !siteName.empty() && !urlTemplate.empty(); }
+};
+SiteSearchContext ResolveBuiltInSiteSearch(const std::wstring& pageUrl);
+SiteSearchContext FindLearnedOrCustomSiteSearch(const std::wstring& pageUrl);
+SiteSearchContext DetectSearchPageFromUrl(const std::wstring& pageUrl);
+bool SiteMatchesActiveDefaultEngine(const SiteSearchContext& ctx);
+bool SiteAlreadyHasConfiguredSearch(const std::wstring& pageUrl);
+std::wstring BuildSiteSearchUrl(const std::wstring& urlTemplate, const std::wstring& query);
+std::vector<SiteSearchContext> LoadLearnedSiteSearches();
+void SaveLearnedSiteSearch(const std::wstring& host, const std::wstring& siteName, const std::wstring& urlTemplate);
+bool IsSiteSearchPromptIgnored(const std::wstring& host);
+void SaveIgnoredSiteSearchPromptHost(const std::wstring& host);
+
 // Spotlight Suggestions (local bookmarks/history + live Bing autocomplete)
 std::vector<SpotlightSuggestion> QueryLocalSiteSuggestions(const std::wstring& query, size_t maxCount = 3);
 std::vector<SpotlightSuggestion> FetchBingSuggestions(const std::wstring& query, size_t maxCount = 4);
-std::wstring ExtractSearchQueryFromUrl(const std::wstring& url);
+std::wstring ExtractSearchQueryFromUrl(const std::wstring& url, const SiteSearchContext* siteSearch = nullptr);
 std::wstring FindBestDomainAutocomplete(const std::wstring& typed);
 
 // Password Manager (DPAPI encrypted at rest in %LOCALAPPDATA%\NanamiBrowser\vault.dat)

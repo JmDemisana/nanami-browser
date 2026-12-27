@@ -19,6 +19,8 @@ constexpr COLORREF kAnswerBg = RGB(0x1B, 0x22, 0x31);
 constexpr COLORREF kAnswerHover = RGB(0x21, 0x2A, 0x3D);
 constexpr COLORREF kAccent = RGB(0x3E, 0x91, 0xFF);
 constexpr COLORREF kPillBg = RGB(0x18, 0x27, 0x42);
+constexpr COLORREF kSitePillBg = RGB(0x14, 0x33, 0x29);
+constexpr COLORREF kSitePillHover = RGB(0x1B, 0x44, 0x37);
 constexpr COLORREF kCopiedGreen = RGB(0x34, 0xD3, 0x99);
 constexpr COLORREF kRowHover = RGB(0x22, 0x25, 0x2F);
 constexpr COLORREF kDivider = RGB(0x25, 0x28, 0x33);
@@ -286,11 +288,17 @@ void SpotlightWindow::Reposition() {
     ResizeForSuggestions();
 }
 
-void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll, const std::wstring& pageUrl) {
+void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll, const std::wstring& pageUrl, const SiteSearchContext& siteSearch) {
     if (!m_hwnd || !m_edit) return;
     m_isHiding = false;
     m_trackingMouse = false;
     m_pageUrl = pageUrl;
+    m_siteSearch = m_standaloneMode ? SiteSearchContext{} : siteSearch;
+    m_useSiteSearch = m_siteSearch.valid();
+    m_defaultEngineName = GetActiveSearchEngine().name;
+    if (m_defaultEngineName.empty()) m_defaultEngineName = L"Bing";
+    m_modePillRect = {};
+    m_modePillHover = false;
     m_copyHover = false;
     m_copiedFeedback = false;
     m_instantAnswer = {};
@@ -307,7 +315,7 @@ void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll, const
     if (text == L"about:blank" || text.rfind(L"data:", 0) == 0) {
         text.clear();
     } else {
-        std::wstring searchQ = ExtractSearchQueryFromUrl(text);
+        std::wstring searchQ = ExtractSearchQueryFromUrl(text, m_siteSearch.valid() ? &m_siteSearch : nullptr);
         if (!searchQ.empty()) {
             text = searchQ;
         }
@@ -403,7 +411,13 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
     m_instantAnswer = {};
 
     if (buf.empty()) {
-        m_previewLabel = L"Enter address or search";
+        if (m_useSiteSearch && m_siteSearch.valid()) {
+            m_previewLabel = L"Search " + m_siteSearch.siteName;
+        } else if (m_siteSearch.valid()) {
+            m_previewLabel = L"Search " + m_defaultEngineName;
+        } else {
+            m_previewLabel = L"Enter address or search";
+        }
         m_previewKind = static_cast<int>(NavKind::Search);
         m_localSugs.clear();
         m_webSugs.clear();
@@ -412,14 +426,20 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
     } else {
         m_instantAnswer = nanami::TryEvaluateInstantMath(buf);
         ResolvedNav nav = m_core.ResolveInput(buf);
-        m_previewLabel = m_instantAnswer.valid ? (L"= " + m_instantAnswer.title + L"  (Enter to copy)") : nav.label;
-        m_previewKind = static_cast<int>(nav.kind);
-        if (!m_instantAnswer.valid && nav.kind == NavKind::Search) {
-            std::wstring autoHost = FindBestDomainAutocomplete(buf);
-            if (!autoHost.empty()) {
-                m_autoDomainUrl = L"https://" + autoHost;
-                m_previewKind = static_cast<int>(NavKind::Url);
-                m_previewLabel = L"Open " + autoHost;
+        bool siteSearchApplies = m_useSiteSearch && m_siteSearch.valid() && !m_instantAnswer.valid && nav.kind == NavKind::Search;
+        if (siteSearchApplies) {
+            m_previewLabel = L"Search " + m_siteSearch.siteName;
+            m_previewKind = static_cast<int>(NavKind::Search);
+        } else {
+            m_previewLabel = m_instantAnswer.valid ? (L"= " + m_instantAnswer.title + L"  (Enter to copy)") : nav.label;
+            m_previewKind = static_cast<int>(nav.kind);
+            if (!m_instantAnswer.valid && nav.kind == NavKind::Search) {
+                std::wstring autoHost = FindBestDomainAutocomplete(buf);
+                if (!autoHost.empty()) {
+                    m_autoDomainUrl = L"https://" + autoHost;
+                    m_previewKind = static_cast<int>(NavKind::Url);
+                    m_previewLabel = L"Open " + autoHost;
+                }
             }
         }
         m_localSugs = m_instantAnswer.valid ? std::vector<SpotlightSuggestion>{} : QueryLocalSiteSuggestions(buf, 3);
@@ -441,12 +461,24 @@ void SpotlightWindow::SubmitSelection(bool openInNewWindow) {
         return;
     }
     std::wstring chosen;
+    bool selectedIsSite = false;
     if (m_selectedIndex >= 0 && static_cast<size_t>(m_selectedIndex) < m_mergedSugs.size()) {
         chosen = m_mergedSugs[static_cast<size_t>(m_selectedIndex)].value;
+        selectedIsSite = m_mergedSugs[static_cast<size_t>(m_selectedIndex)].isSite;
     } else if (!m_autoDomainUrl.empty()) {
         chosen = m_autoDomainUrl;
+        selectedIsSite = true;
     } else {
         chosen = m_currentQuery;
+    }
+    if (!selectedIsSite && m_useSiteSearch && m_siteSearch.valid() && !chosen.empty()) {
+        ResolvedNav checkNav = m_core.ResolveInput(chosen);
+        if (checkNav.kind == NavKind::Search) {
+            std::wstring siteUrl = BuildSiteSearchUrl(m_siteSearch.urlTemplate, chosen);
+            if (!siteUrl.empty()) {
+                chosen = std::move(siteUrl);
+            }
+        }
     }
     Hide();
     if (m_onSubmit) {
@@ -493,29 +525,55 @@ void SpotlightWindow::Paint(HDC screenDc) {
         DrawTextW(hdc, m_copiedFeedback ? L"Copied!" : L"Copy link", -1, &cpTxtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
 
-    const wchar_t* badgeText = L"GO";
-    if (m_previewKind == static_cast<int>(NavKind::Search)) badgeText = L"SEARCH";
-    else if (m_previewKind == static_cast<int>(NavKind::Bang)) badgeText = L"BANG";
-    else if (m_previewKind == static_cast<int>(NavKind::Command)) badgeText = L"CMD";
-
-    RECT pillRc{ Scale(14), Scale(62), Scale(68), Scale(82) };
-    SelectObject(hdc, GetStockObject(NULL_PEN));
-    SelectObject(hdc, m_pillBrush);
-    RoundRect(hdc, pillRc.left, pillRc.top, pillRc.right, pillRc.bottom, Scale(6), Scale(6));
+    bool showingSiteSearch = m_useSiteSearch && m_siteSearch.valid() &&
+        (m_currentQuery.empty() || (!m_instantAnswer.valid && m_previewKind == static_cast<int>(NavKind::Search)));
+    std::wstring badgeText = L"GO";
+    if (showingSiteSearch) {
+        badgeText = m_siteSearch.siteName;
+        for (auto& ch : badgeText) ch = static_cast<wchar_t>(towupper(ch));
+        if (badgeText.size() > 14) badgeText = badgeText.substr(0, 13) + L"\u2026";
+    } else if (m_previewKind == static_cast<int>(NavKind::Search)) {
+        badgeText = L"SEARCH";
+    } else if (m_previewKind == static_cast<int>(NavKind::Bang)) {
+        badgeText = L"BANG";
+    } else if (m_previewKind == static_cast<int>(NavKind::Command)) {
+        badgeText = L"CMD";
+    }
 
     SelectObject(hdc, m_badgeFont);
-    SetTextColor(hdc, kAccent);
-    DrawTextW(hdc, badgeText, -1, &pillRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SIZE badgeSz{};
+    GetTextExtentPoint32W(hdc, badgeText.c_str(), static_cast<int>(badgeText.size()), &badgeSz);
+    int pillW = (std::clamp)(static_cast<int>(badgeSz.cx) + Scale(16), Scale(54), Scale(124));
+    RECT pillRc{ Scale(14), Scale(62), Scale(14) + pillW, Scale(82) };
+    m_modePillRect = m_siteSearch.valid() ? pillRc : RECT{};
+    COLORREF pillFill = showingSiteSearch
+        ? (m_modePillHover ? kSitePillHover : kSitePillBg)
+        : (m_modePillHover && m_siteSearch.valid() ? kRowHover : kPillBg);
+    FillSmoothRoundRect(hdc, pillRc, static_cast<float>(Scale(6)), pillFill);
 
-    RECT labelRc{ Scale(76), Scale(60), (std::max)(Scale(120), w - Scale(196)), Scale(84) };
+    SetTextColor(hdc, showingSiteSearch ? kCopiedGreen : kAccent);
+    DrawTextW(hdc, badgeText.c_str(), -1, &pillRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    std::wstring hintText = L"Enter  |  Shift+Enter New";
+    if (m_siteSearch.valid()) {
+        std::wstring altTarget = m_useSiteSearch ? m_defaultEngineName : m_siteSearch.siteName;
+        if (altTarget.size() > 14) altTarget = altTarget.substr(0, 13) + L"\u2026";
+        hintText = L"Tab: " + altTarget + L"  |  Shift+Enter New";
+    }
+    SelectObject(hdc, m_hintFont);
+    SIZE hintSz{};
+    GetTextExtentPoint32W(hdc, hintText.c_str(), static_cast<int>(hintText.size()), &hintSz);
+    int hintW = (std::min)(Scale(240), static_cast<int>(hintSz.cx) + Scale(8));
+
+    RECT labelRc{ pillRc.right + Scale(10), Scale(60), (std::max)(pillRc.right + Scale(50), w - Scale(20) - hintW), Scale(84) };
     SelectObject(hdc, m_labelFont);
-    SetTextColor(hdc, kTextSecondary);
+    SetTextColor(hdc, showingSiteSearch ? kCopiedGreen : kTextSecondary);
     DrawTextW(hdc, m_previewLabel.c_str(), -1, &labelRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    RECT hintRc{ w - Scale(190), Scale(60), w - Scale(14), Scale(84) };
+    RECT hintRc{ w - Scale(14) - hintW, Scale(60), w - Scale(14), Scale(84) };
     SelectObject(hdc, m_hintFont);
     SetTextColor(hdc, kTextMuted);
-    DrawTextW(hdc, L"Enter  |  Shift+Enter New", -1, &hintRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(hdc, hintText.c_str(), -1, &hintRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     // Instant Answer card (Math / Unit conversion / Definition / Quick Answer)
     if (m_instantAnswer.valid && !IsRectEmpty(&m_answerRect)) {
@@ -627,12 +685,19 @@ LRESULT CALLBACK SpotlightWindow::EditSubclassProc(
             InvalidateRect(self->m_hwnd, nullptr, FALSE);
             return 0;
         }
+        if (wParam == VK_TAB) {
+            if (self->m_siteSearch.valid()) {
+                self->m_useSiteSearch = !self->m_useSiteSearch;
+                self->UpdatePreviewAndSuggestions();
+            }
+            return 0;
+        }
         if (wParam == VK_RETURN) {
             bool newWindow = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             self->SubmitSelection(newWindow);
             return 0;
         }
-    } else if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
+    } else if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE || wParam == VK_TAB)) {
         return 0;
     } else if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, EditSubclassProc, uIdSubclass);
@@ -703,6 +768,9 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             bool newCopyHov = HasCopyablePageUrl() &&
                 x >= m_copyBtnRect.left && x <= m_copyBtnRect.right &&
                 y >= m_copyBtnRect.top && y <= m_copyBtnRect.bottom;
+            bool newPillHov = m_siteSearch.valid() && !IsRectEmpty(&m_modePillRect) &&
+                x >= m_modePillRect.left && x <= m_modePillRect.right &&
+                y >= m_modePillRect.top && y <= m_modePillRect.bottom;
             bool newAnsHov = m_instantAnswer.valid &&
                 x >= m_answerRect.left && x <= m_answerRect.right &&
                 y >= m_answerRect.top && y <= m_answerRect.bottom;
@@ -714,9 +782,10 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     break;
                 }
             }
-            if (newSel != m_selectedIndex || newCopyHov != m_copyHover || newAnsHov != m_answerHover) {
+            if (newSel != m_selectedIndex || newCopyHov != m_copyHover || newPillHov != m_modePillHover || newAnsHov != m_answerHover) {
                 m_selectedIndex = newSel;
                 m_copyHover = newCopyHov;
+                m_modePillHover = newPillHov;
                 m_answerHover = newAnsHov;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -730,8 +799,9 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_MOUSELEAVE:
             m_trackingMouse = false;
-            if (m_copyHover || m_answerHover || m_selectedIndex != -1) {
+            if (m_copyHover || m_modePillHover || m_answerHover || m_selectedIndex != -1) {
                 m_copyHover = false;
+                m_modePillHover = false;
                 m_answerHover = false;
                 m_selectedIndex = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -741,6 +811,14 @@ LRESULT SpotlightWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_LBUTTONUP: {
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
+            if (m_siteSearch.valid() && !IsRectEmpty(&m_modePillRect) &&
+                x >= m_modePillRect.left && x <= m_modePillRect.right &&
+                y >= m_modePillRect.top && y <= m_modePillRect.bottom) {
+                m_useSiteSearch = !m_useSiteSearch;
+                UpdatePreviewAndSuggestions();
+                if (m_edit) SetFocus(m_edit);
+                return 0;
+            }
             if (HasCopyablePageUrl() &&
                 x >= m_copyBtnRect.left && x <= m_copyBtnRect.right &&
                 y >= m_copyBtnRect.top && y <= m_copyBtnRect.bottom) {

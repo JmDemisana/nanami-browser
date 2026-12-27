@@ -23,7 +23,7 @@ public:
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetStandaloneMode(bool standalone) { m_standaloneMode = standalone; }
-    void Show(const std::wstring& initialUrl, bool selectAll = true, const std::wstring& pageUrl = L"");
+    void Show(const std::wstring& initialUrl, bool selectAll = true, const std::wstring& pageUrl = L"", const SiteSearchContext& siteSearch = {});
     void AppendTypedText(const std::wstring& typed);
     void Hide();
     bool IsVisible() const;
@@ -74,6 +74,11 @@ private:
     GdiDoubleBuffer m_buf;
 
     bool m_standaloneMode = false;
+    SiteSearchContext m_siteSearch;
+    bool m_useSiteSearch = false;
+    std::wstring m_defaultEngineName = L"Bing";
+    RECT m_modePillRect{};
+    bool m_modePillHover = false;
     std::wstring m_currentQuery;
     std::wstring m_pageUrl;
     std::wstring m_autoDomainUrl;

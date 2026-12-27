@@ -419,8 +419,9 @@ void SettingsPanel::ComputeLayout() {
     }
 
     int contentTop = Scale(66);
-    int g0Top = contentTop - m_scrollY;
+    int curY = contentTop - m_scrollY;
     m_rows.clear();
+    m_groups.clear();
 
     // Measure wrapped title + subtitle height dynamically so long titles/descriptions never clip or truncate
     auto measureRowLayout = [&](const std::wstring& title, const std::wstring& sub, bool isSwitch, int& outTitleH) -> int {
@@ -452,49 +453,76 @@ void SettingsPanel::ComputeLayout() {
         return (std::max)(rowH, Scale(8) + titleH + Scale(2) + subH + Scale(8));
     };
 
-    // Group 0: Identity (Mobile Site toggle + Device User Agent + Broadcast Browser As)
-    int curY = g0Top;
     auto pushRow = [&](int groupIdx, SettingsItemId id, std::wstring title, std::wstring sub, bool accent, bool isSwitch, bool isFirst, bool isLast) {
         int tH = Scale(18);
         int hRow = measureRowLayout(title, sub, isSwitch, tH);
         m_rows.push_back({ id, std::move(title), std::move(sub), accent, groupIdx, isFirst, isLast, { pad, curY, w - pad, curY + hRow }, tH });
         curY += hRow;
     };
-    pushRow(0, SettingsItemId::ToggleMobileSite, L"Mobile site", m_mobileSiteMode ? L"Requesting mobile pages" : L"Requesting desktop pages", m_mobileSiteMode, true, true, false);
-    pushRow(0, SettingsItemId::CycleDeviceUa, L"Change user agent", m_deviceName, true, false, false, false);
-    pushRow(0, SettingsItemId::CycleBrowserAs, L"Broadcast browser as", m_browserName, true, false, false, true);
-    m_group0Rect = { pad, g0Top, w - pad, curY };
 
-    // Group 1: General (Search engine + Sidebar position + Global Spotlight + Always in focus + Default Browser + Antigravity + Updates + Rotator + Referral + New Window)
-    int g1Top = m_group0Rect.bottom + Scale(24);
-    curY = g1Top;
+    auto beginGroup = [&](std::wstring groupTitle) -> int {
+        if (!m_groups.empty()) curY += Scale(24);
+        int idx = static_cast<int>(m_groups.size());
+        m_groups.push_back({ std::move(groupTitle), { pad, curY, w - pad, curY } });
+        return idx;
+    };
+    auto endGroup = [&](int idx) {
+        m_groups[static_cast<size_t>(idx)].rect.bottom = curY;
+    };
+
+    std::wstring adaptiveSub = m_adaptiveSiteSearchEnabled
+        ? L"Ctrl+Space searches inside supported or learned sites automatically. Press Tab for default search."
+        : L"Off: Ctrl+Space always searches with your default search engine.";
     std::wstring alwaysFocusSub = L"Do not broadcast to the website that this window is out of focus or minimized.";
     std::wstring referralSub = L"Consider signing up to Microsoft with our Rewards referral. This allows us to have rewards when you search as well. This is not a requirement.";
-    pushRow(1, SettingsItemId::OpenSearchEngines, L"Search engine", m_activeEngineName, true, false, true, false);
-    pushRow(1, SettingsItemId::OpenSitePermissions, L"Site permissions", L"Manage saved Allow / Block choices", false, false, false, false);
-    pushRow(1, SettingsItemId::ToggleSidebarSide, L"Sidebar position", m_sidebarOnRight ? L"Right side" : L"Left side", true, false, false, false);
-    pushRow(1, SettingsItemId::ToggleGlobalSpotlight, L"Allow Ctrl+Space trigger globally", m_globalSpotlightEnabled ? L"Summon Spotlight anywhere on Windows" : L"Off (only inside browser windows)", m_globalSpotlightEnabled, true, false, false);
-    pushRow(1, SettingsItemId::ToggleAlwaysFocus, L"Make site always in focus", alwaysFocusSub, m_alwaysFocusEnabled, true, false, false);
-    pushRow(1, SettingsItemId::SetDefaultBrowser, L"Default browser", L"Set Nanami as your Windows default", false, false, false, false);
-    pushRow(1, SettingsItemId::ToggleAgentBridge, L"Allow Antigravity control", m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off", m_agentBridgeEnabled, true, false, false);
-    pushRow(1, SettingsItemId::CheckUpdates, L"Check for updates", L"Install latest stable release", false, false, false, false);
-    pushRow(1, SettingsItemId::InstallRotator, L"Install latest rotator", L"Install latest testing build", true, false, false, false);
-    pushRow(1, SettingsItemId::OpenMicrosoftReferral, L"Our Microsoft Referral", referralSub, false, false, false, false);
-    pushRow(1, SettingsItemId::NewWindow, L"New window", L"Open a separate browser window (Ctrl+N)", false, false, false, true);
-    m_group1Rect = { pad, g1Top, w - pad, curY };
 
-    int contentBottom = (m_group1Rect.bottom + m_scrollY) + Scale(44);
+    // Group 0: Search & Spotlight
+    int g0 = beginGroup(L"Search & Spotlight");
+    pushRow(g0, SettingsItemId::OpenSearchEngines, L"Search engine", m_activeEngineName, true, false, true, false);
+    pushRow(g0, SettingsItemId::ToggleAdaptiveSiteSearch, L"Adaptive site search", adaptiveSub, m_adaptiveSiteSearchEnabled, true, false, false);
+    pushRow(g0, SettingsItemId::ToggleGlobalSpotlight, L"Allow Ctrl+Space trigger globally", m_globalSpotlightEnabled ? L"Summon Spotlight anywhere on Windows" : L"Off (only inside browser windows)", m_globalSpotlightEnabled, true, false, true);
+    endGroup(g0);
+
+    // Group 1: Appearance & Behavior
+    int g1 = beginGroup(L"Appearance & Behavior");
+    pushRow(g1, SettingsItemId::ToggleSidebarSide, L"Sidebar position", m_sidebarOnRight ? L"Right side" : L"Left side", true, false, true, false);
+    pushRow(g1, SettingsItemId::ToggleAlwaysFocus, L"Make site always in focus", alwaysFocusSub, m_alwaysFocusEnabled, true, false, false);
+    pushRow(g1, SettingsItemId::NewWindow, L"New window", L"Open a separate browser window (Ctrl+N)", false, false, false, true);
+    endGroup(g1);
+
+    // Group 2: Browser Identity
+    int g2 = beginGroup(L"Browser Identity");
+    pushRow(g2, SettingsItemId::ToggleMobileSite, L"Mobile site", m_mobileSiteMode ? L"Requesting mobile pages" : L"Requesting desktop pages", m_mobileSiteMode, true, true, false);
+    pushRow(g2, SettingsItemId::CycleDeviceUa, L"Change user agent", m_deviceName, true, false, false, false);
+    pushRow(g2, SettingsItemId::CycleBrowserAs, L"Broadcast browser as", m_browserName, true, false, false, true);
+    endGroup(g2);
+
+    // Group 3: Privacy & Control
+    int g3 = beginGroup(L"Privacy & Control");
+    pushRow(g3, SettingsItemId::OpenSitePermissions, L"Site permissions", L"Manage saved Allow / Block choices", false, false, true, false);
+    pushRow(g3, SettingsItemId::SetDefaultBrowser, L"Default browser", L"Set Nanami as your Windows default", false, false, false, false);
+    pushRow(g3, SettingsItemId::ToggleAgentBridge, L"Allow Antigravity control", m_agentBridgeEnabled ? L"Ready: just ask Antigravity in chat" : L"Turned off", m_agentBridgeEnabled, true, false, true);
+    endGroup(g3);
+
+    // Group 4: Updates & Support
+    int g4 = beginGroup(L"Updates & Support");
+    pushRow(g4, SettingsItemId::CheckUpdates, L"Check for updates", L"Install latest stable release", false, false, true, false);
+    pushRow(g4, SettingsItemId::InstallRotator, L"Install latest rotator", L"Install latest testing build", true, false, false, false);
+    pushRow(g4, SettingsItemId::OpenMicrosoftReferral, L"Our Microsoft Referral", referralSub, false, false, false, true);
+    endGroup(g4);
+
+    int lastBottom = m_groups.empty() ? contentTop : m_groups.back().rect.bottom;
+    int contentBottom = (lastBottom + m_scrollY) + Scale(44);
     m_maxScrollY = (std::max)(0, contentBottom - h);
     if (m_scrollY > m_maxScrollY) {
         int dy = m_scrollY - m_maxScrollY;
         m_scrollY = m_maxScrollY;
-        OffsetRect(&m_group0Rect, 0, dy);
-        OffsetRect(&m_group1Rect, 0, dy);
+        for (auto& g : m_groups) OffsetRect(&g.rect, 0, dy);
         for (auto& r : m_rows) OffsetRect(&r.rect, 0, dy);
     }
 }
 
-void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, const std::wstring& buildLabel) {
+void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, bool adaptiveSiteSearchEnabled, const std::wstring& buildLabel) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
         Hide();
@@ -507,6 +535,7 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     m_sidebarOnRight = sidebarOnRight;
     m_alwaysFocusEnabled = alwaysFocusEnabled;
     m_globalSpotlightEnabled = globalSpotlightEnabled;
+    m_adaptiveSiteSearchEnabled = adaptiveSiteSearchEnabled;
     m_rightSide = sidebarOnRight;
     m_buildLabel = buildLabel;
     m_searchEngineMode = false;
@@ -531,7 +560,7 @@ void SettingsPanel::Show(int railWidthPx, const std::wstring& deviceName, const 
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled) {
+void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, bool adaptiveSiteSearchEnabled) {
     m_deviceName = deviceName;
     m_browserName = browserName;
     m_mobileSiteMode = mobileSiteMode;
@@ -539,6 +568,7 @@ void SettingsPanel::UpdateState(const std::wstring& deviceName, const std::wstri
     m_sidebarOnRight = sidebarOnRight;
     m_alwaysFocusEnabled = alwaysFocusEnabled;
     m_globalSpotlightEnabled = globalSpotlightEnabled;
+    m_adaptiveSiteSearchEnabled = adaptiveSiteSearchEnabled;
     m_rightSide = sidebarOnRight;
     ReloadEngines();
     if (IsVisible()) {
@@ -584,16 +614,14 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, 0, headerH, w, h);
 
-    SelectObject(hdc, m_sectionFont);
-    SetTextColor(hdc, kTextMuted);
-    RECT sec0{ Scale(22), m_group0Rect.top - Scale(18), w - Scale(16), m_group0Rect.top - Scale(3) };
-    DrawTextW(hdc, L"Identity", -1, &sec0, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    RECT sec1{ Scale(22), m_group1Rect.top - Scale(18), w - Scale(16), m_group1Rect.top - Scale(3) };
-    DrawTextW(hdc, L"General", -1, &sec1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
     float cardR = static_cast<float>(Scale(16));
-    FillSmoothRoundRect(hdc, m_group0Rect, cardR, kCardBg);
-    FillSmoothRoundRect(hdc, m_group1Rect, cardR, kCardBg);
+    for (const auto& grp : m_groups) {
+        SelectObject(hdc, m_sectionFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT secRc{ Scale(22), grp.rect.top - Scale(18), w - Scale(16), grp.rect.top - Scale(3) };
+        DrawTextW(hdc, grp.title.c_str(), -1, &secRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        FillSmoothRoundRect(hdc, grp.rect, cardR, kCardBg);
+    }
 
     for (const auto& row : m_rows) {
         bool hov = (m_hovered == row.id);
@@ -617,7 +645,7 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
             FillRect(hdc, &div, m_divBrush);
         }
 
-        bool isSwitch = (row.id == SettingsItemId::ToggleAgentBridge || row.id == SettingsItemId::ToggleMobileSite || row.id == SettingsItemId::ToggleAlwaysFocus || row.id == SettingsItemId::ToggleGlobalSpotlight);
+        bool isSwitch = (row.id == SettingsItemId::ToggleAgentBridge || row.id == SettingsItemId::ToggleMobileSite || row.id == SettingsItemId::ToggleAlwaysFocus || row.id == SettingsItemId::ToggleGlobalSpotlight || row.id == SettingsItemId::ToggleAdaptiveSiteSearch);
         int rightPad = isSwitch ? Scale(62) : Scale(34);
         int tH = (row.titleH > 0) ? row.titleH : Scale(18);
         RECT rTitle{ row.rect.left + Scale(16), row.rect.top + Scale(8), row.rect.right - rightPad, row.rect.top + Scale(8) + tH };
@@ -631,11 +659,12 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
         DrawTextW(hdc, row.subtitle.c_str(), -1, &rSub, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
 
         if (isSwitch) {
-            bool onState = (row.id == SettingsItemId::ToggleMobileSite)
-                ? m_mobileSiteMode
-                : (row.id == SettingsItemId::ToggleAlwaysFocus
-                    ? m_alwaysFocusEnabled
-                    : (row.id == SettingsItemId::ToggleGlobalSpotlight ? m_globalSpotlightEnabled : m_agentBridgeEnabled));
+            bool onState = false;
+            if (row.id == SettingsItemId::ToggleMobileSite) onState = m_mobileSiteMode;
+            else if (row.id == SettingsItemId::ToggleAlwaysFocus) onState = m_alwaysFocusEnabled;
+            else if (row.id == SettingsItemId::ToggleGlobalSpotlight) onState = m_globalSpotlightEnabled;
+            else if (row.id == SettingsItemId::ToggleAdaptiveSiteSearch) onState = m_adaptiveSiteSearchEnabled;
+            else onState = m_agentBridgeEnabled;
             int swW = Scale(38);
             int swH = Scale(22);
             int swX = row.rect.right - Scale(14) - swW;
@@ -653,7 +682,8 @@ void SettingsPanel::PaintMainSettings(HDC hdc, int w, int h) {
     std::wstring verFooter = L"Nanami Browser  \u2022  " + m_buildLabel + L" (" + std::to_wstring(NANAMI_BUILD_CODE) + L")";
     SelectObject(hdc, m_subFont);
     SetTextColor(hdc, kTextMuted);
-    int footY = (std::max)(static_cast<int>(m_group1Rect.bottom) + Scale(12), h - Scale(34));
+    int lastGrpBot = m_groups.empty() ? Scale(66) : static_cast<int>(m_groups.back().rect.bottom);
+    int footY = (std::max)(lastGrpBot + Scale(12), h - Scale(34));
     RECT footRc{ Scale(14), footY, w - Scale(14), footY + Scale(22) };
     DrawTextW(hdc, verFooter.c_str(), -1, &footRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
@@ -1327,6 +1357,7 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                        hit == SettingsItemId::ToggleAgentBridge ||
                        hit == SettingsItemId::ToggleSidebarSide ||
                        hit == SettingsItemId::ToggleGlobalSpotlight ||
+                       hit == SettingsItemId::ToggleAdaptiveSiteSearch ||
                        hit == SettingsItemId::ToggleAlwaysFocus) {
                 if (m_onAction) m_onAction(hit);
             } else if (hit != SettingsItemId::None) {

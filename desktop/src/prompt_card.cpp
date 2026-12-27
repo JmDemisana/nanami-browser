@@ -124,8 +124,16 @@ void PromptCard::Reposition(int railWidthPx) {
     int cw = client.right - client.left;
     int ch = client.bottom - client.top;
 
-    int cardW = (std::min)(Scale(360), (std::max)(Scale(250), cw - railWidthPx - Scale(32)));
-    int cardH = Scale(136);
+    int maxCardW = m_choiceMode ? Scale(396) : Scale(360);
+    int cardW = (std::min)(maxCardW, (std::max)(Scale(250), cw - railWidthPx - Scale(32)));
+    int btnAreaH = Scale(58);
+    if (m_choiceMode) {
+        int rows = (static_cast<int>(m_choiceLabels.size()) + 1) / 2;
+        if (rows < 1) rows = 1;
+        btnAreaH = rows * Scale(30) + (rows - 1) * Scale(8) + Scale(24);
+    }
+    int minH = Scale(80) + btnAreaH;
+    int cardH = minH;
     if (m_hwnd && m_bodyFont && !m_body.empty()) {
         HDC hdc = GetDC(m_hwnd);
         if (hdc) {
@@ -134,8 +142,8 @@ void PromptCard::Reposition(int railWidthPx) {
             DrawTextW(hdc, m_body.c_str(), -1, &calc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
             SelectObject(hdc, oldF);
             ReleaseDC(m_hwnd, hdc);
-            int neededH = Scale(36) + (calc.bottom - calc.top) + Scale(58);
-            cardH = (std::clamp)(neededH, Scale(136), Scale(220));
+            int neededH = Scale(38) + (calc.bottom - calc.top) + btnAreaH;
+            cardH = (std::clamp)(neededH, minH, Scale(260));
         }
     }
 
@@ -155,6 +163,34 @@ void PromptCard::ComputeLayout() {
     int pad = Scale(14);
     int btnH = Scale(30);
     int btnY = h - pad - btnH;
+
+    m_choiceRects.clear();
+    if (m_choiceMode) {
+        m_primaryRect = { 0, 0, 0, 0 };
+        m_secondaryRect = { 0, 0, 0, 0 };
+        size_t n = m_choiceLabels.size();
+        if (n == 0) return;
+        int gap = Scale(8);
+        int rows = (static_cast<int>(n) + 1) / 2;
+        int totalBtnH = rows * btnH + (rows - 1) * gap;
+        int startY = h - pad - totalBtnH;
+        int innerW = w - pad * 2;
+        for (size_t i = 0; i < n; ++i) {
+            int row = static_cast<int>(i / 2);
+            int col = static_cast<int>(i % 2);
+            bool singleInRow = (col == 0 && i + 1 == n);
+            int yTop = startY + row * (btnH + gap);
+            if (singleInRow) {
+                m_choiceRects.push_back({ pad, yTop, w - pad, yTop + btnH });
+            } else {
+                int halfW = (innerW - gap) / 2;
+                int xLeft = (col == 0) ? pad : (pad + halfW + gap);
+                int xRight = (col == 0) ? (pad + halfW) : (w - pad);
+                m_choiceRects.push_back({ xLeft, yTop, xRight, yTop + btnH });
+            }
+        }
+        return;
+    }
 
     auto measureBtn = [&](const std::wstring& txt, int minW, int maxW) -> int {
         int out = minW;
@@ -204,7 +240,16 @@ void PromptCard::Show(
         m_onDecision = nullptr;
         prev(false);
     }
+    if (m_onChoice) {
+        m_wasDismissed = true;
+        auto prev = std::move(m_onChoice);
+        m_onChoice = nullptr;
+        prev(-1);
+    }
 
+    m_choiceMode = false;
+    m_choiceLabels.clear();
+    m_choiceRects.clear();
     m_title = title;
     m_body = body;
     m_primaryLabel = primaryBtn;
@@ -223,14 +268,67 @@ void PromptCard::Show(
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
+void PromptCard::ShowChoices(
+    int railWidthPx,
+    const std::wstring& title,
+    const std::wstring& body,
+    const std::vector<std::wstring>& buttons,
+    ChoiceCallback onChoice,
+    int primaryIndex,
+    bool stealFocus
+) {
+    if (m_onDecision) {
+        m_wasDismissed = true;
+        auto prev = std::move(m_onDecision);
+        m_onDecision = nullptr;
+        prev(false);
+    }
+    if (m_onChoice) {
+        m_wasDismissed = true;
+        auto prev = std::move(m_onChoice);
+        m_onChoice = nullptr;
+        prev(-1);
+    }
+
+    m_choiceMode = true;
+    m_choiceLabels = buttons;
+    m_choicePrimaryIndex = primaryIndex;
+    m_onChoice = std::move(onChoice);
+    m_title = title;
+    m_body = body;
+    m_primaryLabel.clear();
+    m_secondaryLabel.clear();
+    m_destructive = false;
+    m_wasDismissed = false;
+    m_isResolving = false;
+    m_hoveredBtn = 0;
+
+    Reposition(railWidthPx);
+    if (stealFocus) {
+        AnimateWindow(m_hwnd, 115, AW_SLIDE | AW_VER_NEGATIVE);
+        if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
+        SetForegroundWindow(m_hwnd);
+        SetFocus(m_hwnd);
+    } else {
+        ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+    }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
 void PromptCard::DismissCancel() {
     if (IsVisible()) {
-        Resolve(false, true);
+        if (m_choiceMode) ResolveChoice(-1, true);
+        else Resolve(false, true);
     } else if (m_onDecision) {
         m_wasDismissed = true;
         auto cb = std::move(m_onDecision);
         m_onDecision = nullptr;
         cb(false);
+    } else if (m_onChoice) {
+        m_wasDismissed = true;
+        auto cb = std::move(m_onChoice);
+        m_onChoice = nullptr;
+        cb(-1);
     }
 }
 
@@ -247,6 +345,21 @@ void PromptCard::Resolve(bool accepted, bool dismissed) {
     m_isResolving = false;
     if (cb) {
         cb(accepted);
+    }
+}
+
+void PromptCard::ResolveChoice(int choiceIndex, bool dismissed) {
+    if (m_isResolving) return;
+    m_isResolving = true;
+    m_wasDismissed = dismissed;
+    if (m_hwnd && IsWindowVisible(m_hwnd)) {
+        ShowWindow(m_hwnd, SW_HIDE);
+    }
+    auto cb = std::move(m_onChoice);
+    m_onChoice = nullptr;
+    m_isResolving = false;
+    if (cb) {
+        cb(choiceIndex);
     }
 }
 
@@ -277,7 +390,10 @@ void PromptCard::Paint(HDC screenDc) {
     SetTextColor(hdc, kTextPrimary);
     DrawTextW(hdc, m_title.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    RECT bodyRc{ pad, Scale(36), w - pad, h - Scale(52) };
+    int bodyBottom = m_choiceMode && !m_choiceRects.empty()
+        ? (m_choiceRects[0].top - Scale(10))
+        : (h - Scale(52));
+    RECT bodyRc{ pad, Scale(36), w - pad, bodyBottom };
     SelectObject(hdc, m_bodyFont);
     SetTextColor(hdc, kTextMuted);
     DrawTextW(hdc, m_body.c_str(), -1, &bodyRc, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -285,26 +401,44 @@ void PromptCard::Paint(HDC screenDc) {
     SelectObject(hdc, GetStockObject(NULL_PEN));
     SelectObject(hdc, m_btnFont);
 
-    if (!m_secondaryLabel.empty()) {
-        SelectObject(hdc, m_hoveredBtn == 2 ? m_secondaryHoverBrush : m_secondaryBrush);
-        RoundRect(hdc, m_secondaryRect.left, m_secondaryRect.top, m_secondaryRect.right, m_secondaryRect.bottom, Scale(7), Scale(7));
-        SetTextColor(hdc, kTextPrimary);
-        RECT secCopy = m_secondaryRect;
-        secCopy.left += Scale(6);
-        secCopy.right -= Scale(6);
-        DrawTextW(hdc, m_secondaryLabel.c_str(), -1, &secCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    }
+    if (m_choiceMode) {
+        for (size_t i = 0; i < m_choiceLabels.size() && i < m_choiceRects.size(); ++i) {
+            bool isPri = (static_cast<int>(i) == m_choicePrimaryIndex);
+            bool hov = (m_hoveredBtn == static_cast<int>(i) + 1);
+            HBRUSH br = isPri
+                ? (hov ? m_primaryHoverBrush : m_primaryBrush)
+                : (hov ? m_secondaryHoverBrush : m_secondaryBrush);
+            SelectObject(hdc, br);
+            const RECT& r = m_choiceRects[i];
+            RoundRect(hdc, r.left, r.top, r.right, r.bottom, Scale(7), Scale(7));
+            SetTextColor(hdc, kTextPrimary);
+            RECT txtRc = r;
+            txtRc.left += Scale(6);
+            txtRc.right -= Scale(6);
+            DrawTextW(hdc, m_choiceLabels[i].c_str(), -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+    } else {
+        if (!m_secondaryLabel.empty()) {
+            SelectObject(hdc, m_hoveredBtn == 2 ? m_secondaryHoverBrush : m_secondaryBrush);
+            RoundRect(hdc, m_secondaryRect.left, m_secondaryRect.top, m_secondaryRect.right, m_secondaryRect.bottom, Scale(7), Scale(7));
+            SetTextColor(hdc, kTextPrimary);
+            RECT secCopy = m_secondaryRect;
+            secCopy.left += Scale(6);
+            secCopy.right -= Scale(6);
+            DrawTextW(hdc, m_secondaryLabel.c_str(), -1, &secCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
 
-    HBRUSH priBrush = m_destructive
-        ? (m_hoveredBtn == 1 ? m_dangerHoverBrush : m_dangerBrush)
-        : (m_hoveredBtn == 1 ? m_primaryHoverBrush : m_primaryBrush);
-    SelectObject(hdc, priBrush);
-    RoundRect(hdc, m_primaryRect.left, m_primaryRect.top, m_primaryRect.right, m_primaryRect.bottom, Scale(7), Scale(7));
-    SetTextColor(hdc, kTextPrimary);
-    RECT priCopy = m_primaryRect;
-    priCopy.left += Scale(6);
-    priCopy.right -= Scale(6);
-    DrawTextW(hdc, m_primaryLabel.c_str(), -1, &priCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        HBRUSH priBrush = m_destructive
+            ? (m_hoveredBtn == 1 ? m_dangerHoverBrush : m_dangerBrush)
+            : (m_hoveredBtn == 1 ? m_primaryHoverBrush : m_primaryBrush);
+        SelectObject(hdc, priBrush);
+        RoundRect(hdc, m_primaryRect.left, m_primaryRect.top, m_primaryRect.right, m_primaryRect.bottom, Scale(7), Scale(7));
+        SetTextColor(hdc, kTextPrimary);
+        RECT priCopy = m_primaryRect;
+        priCopy.left += Scale(6);
+        priCopy.right -= Scale(6);
+        DrawTextW(hdc, m_primaryLabel.c_str(), -1, &priCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldBr);
@@ -329,11 +463,13 @@ LRESULT PromptCard::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     switch (msg) {
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                Resolve(false, true);
+                if (m_choiceMode) ResolveChoice(-1, true);
+                else Resolve(false, true);
                 return 0;
             }
             if (wParam == VK_RETURN) {
-                Resolve(true);
+                if (m_choiceMode) ResolveChoice(m_choicePrimaryIndex, false);
+                else Resolve(true);
                 return 0;
             }
             break;
@@ -343,8 +479,17 @@ LRESULT PromptCard::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             int y = static_cast<short>(HIWORD(lParam));
             auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
             int hov = 0;
-            if (inRect(m_primaryRect)) hov = 1;
-            else if (!m_secondaryLabel.empty() && inRect(m_secondaryRect)) hov = 2;
+            if (m_choiceMode) {
+                for (size_t i = 0; i < m_choiceRects.size(); ++i) {
+                    if (inRect(m_choiceRects[i])) {
+                        hov = static_cast<int>(i) + 1;
+                        break;
+                    }
+                }
+            } else {
+                if (inRect(m_primaryRect)) hov = 1;
+                else if (!m_secondaryLabel.empty() && inRect(m_secondaryRect)) hov = 2;
+            }
             if (hov != m_hoveredBtn) {
                 m_hoveredBtn = hov;
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -369,10 +514,19 @@ LRESULT PromptCard::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
             auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
-            if (inRect(m_primaryRect)) {
-                Resolve(true);
-            } else if (!m_secondaryLabel.empty() && inRect(m_secondaryRect)) {
-                Resolve(false);
+            if (m_choiceMode) {
+                for (size_t i = 0; i < m_choiceRects.size(); ++i) {
+                    if (inRect(m_choiceRects[i])) {
+                        ResolveChoice(static_cast<int>(i), false);
+                        break;
+                    }
+                }
+            } else {
+                if (inRect(m_primaryRect)) {
+                    Resolve(true);
+                } else if (!m_secondaryLabel.empty() && inRect(m_secondaryRect)) {
+                    Resolve(false);
+                }
             }
             return 0;
         }

@@ -17,6 +17,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -460,6 +461,7 @@ public:
         m_skipTimersEnabled = LoadSkipTimersEnabled();
         m_alwaysFocusEnabled = LoadAlwaysFocusEnabled();
         m_globalSpotlightEnabled = LoadGlobalSpotlightEnabled();
+        m_adaptiveSiteSearchEnabled = LoadAdaptiveSiteSearchEnabled();
         m_translateTargetLang = LoadTranslateTargetLang();
         m_sidebarOnRight = LoadSidebarOnRight();
         m_useOsAutofill = LoadOsAutofillEnabled();
@@ -541,6 +543,8 @@ public:
                     ToggleAlwaysFocus();
                 } else if (item == SettingsItemId::ToggleGlobalSpotlight) {
                     ToggleGlobalSpotlight();
+                } else if (item == SettingsItemId::ToggleAdaptiveSiteSearch) {
+                    ToggleAdaptiveSiteSearch();
                 } else if (item == SettingsItemId::ToggleAgentBridge) {
                     ToggleAgentBridge();
                 } else if (item == SettingsItemId::CheckUpdates) {
@@ -1403,15 +1407,28 @@ private:
         if (m_navHistoryPopup) m_navHistoryPopup->SetRightSide(m_sidebarOnRight);
     }
 
+    void SyncSettingsPanelState() {
+        if (m_settings) {
+            m_settings->UpdateState(
+                GetDevicePresetName(m_devicePresetIndex),
+                GetBrowserPresetName(m_browserPresetIndex),
+                m_mobileSiteMode,
+                m_agentBridgeEnabled,
+                m_sidebarOnRight,
+                m_alwaysFocusEnabled,
+                m_globalSpotlightEnabled,
+                m_adaptiveSiteSearchEnabled
+            );
+        }
+    }
+
     void ToggleSidebarSide() {
         m_sidebarOnRight = !m_sidebarOnRight;
         SaveSidebarOnRight(m_sidebarOnRight);
         ApplySidebarSideToPanels();
         ResizeWebView();
         InvalidateRect(m_hwnd, nullptr, FALSE);
-        if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
-        }
+        SyncSettingsPanelState();
     }
 
     void ToggleAlwaysFocus() {
@@ -1419,9 +1436,7 @@ private:
         SaveAlwaysFocusEnabled(m_alwaysFocusEnabled);
         RegisterStealthFlagsInitScript();
         SyncStealthAndFocusFlagsToPage();
-        if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
-        }
+        SyncSettingsPanelState();
     }
 
     void ToggleGlobalSpotlight() {
@@ -1433,17 +1448,23 @@ private:
         } else {
             StopSpotlightDaemon();
         }
-        if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
+        SyncSettingsPanelState();
+    }
+
+    void ToggleAdaptiveSiteSearch() {
+        m_adaptiveSiteSearchEnabled = !m_adaptiveSiteSearchEnabled;
+        SaveAdaptiveSiteSearchEnabled(m_adaptiveSiteSearchEnabled);
+        if (!m_adaptiveSiteSearchEnabled && m_showingSearchLearnPrompt && m_prompt && m_prompt->IsVisible()) {
+            m_showingSearchLearnPrompt = false;
+            m_prompt->DismissCancel();
         }
+        SyncSettingsPanelState();
     }
 
     void ToggleMobileSiteMode() {
         m_mobileSiteMode = !m_mobileSiteMode;
         ApplyUserAgentToWebView();
-        if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
-        }
+        SyncSettingsPanelState();
         if (!m_isStartPage && m_webview) {
             if (m_isShowingErrorPage && !m_lastFailedUrl.empty()) NavigateTo(m_lastFailedUrl);
             else m_webview->Reload();
@@ -1455,9 +1476,7 @@ private:
         m_devicePresetIndex = (m_devicePresetIndex + 1) % GetDevicePresetCount();
         SaveDevicePresetIndex(m_devicePresetIndex);
         ApplyUserAgentToWebView();
-        if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
-        }
+        SyncSettingsPanelState();
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
 
@@ -1465,9 +1484,7 @@ private:
         m_browserPresetIndex = (m_browserPresetIndex + 1) % GetBrowserPresetCount();
         SaveBrowserPresetIndex(m_browserPresetIndex);
         ApplyUserAgentToWebView();
-        if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
-        }
+        SyncSettingsPanelState();
         if (!m_isStartPage && m_webview) m_webview->Reload();
     }
 
@@ -1482,9 +1499,7 @@ private:
                 m_agentBridge->Stop();
             }
         }
-        if (m_settings) {
-            m_settings->UpdateState(GetDevicePresetName(m_devicePresetIndex), GetBrowserPresetName(m_browserPresetIndex), m_mobileSiteMode, m_agentBridgeEnabled, m_sidebarOnRight, m_alwaysFocusEnabled, m_globalSpotlightEnabled);
-        }
+        SyncSettingsPanelState();
         if (m_agentBridgeEnabled && m_prompt) {
             if (m_settings && m_settings->IsVisible()) m_settings->Hide();
             m_prompt->Show(
@@ -4651,6 +4666,7 @@ html:not(.nanami-has-kg) #rhs {
                 if (!host.empty() && IsAutoTranslateSite(host) && !m_isTranslated) {
                     SetPageTranslateEnabled(true);
                 }
+                ProbeSiteSearchOnPage();
             }
             InvalidateRailOnly();
             return S_OK;
@@ -4670,6 +4686,7 @@ html:not(.nanami-has-kg) #rhs {
             }
             PushAutofillAccountsForCurrentPage();
             PushElementModsForCurrentPage();
+            ProbeSiteSearchOnPage();
             InvalidateRailOnly();
             return S_OK;
         });
@@ -4885,6 +4902,8 @@ html:not(.nanami-has-kg) #rhs {
                     }
                 } else if (msg.rfind(L"WHATS_NEW_DISMISS:", 0) == 0) {
                     SaveDismissedWhatsNewBuildCode(GetInstalledBuildCode());
+                } else if (msg.rfind(L"SITE_SEARCH:", 0) == 0) {
+                    HandleSiteSearchDetectedMessage(msg.substr(12));
                 } else if (msg.rfind(L"FIND_RESULT:", 0) == 0) {
                     size_t sep = msg.find(L':', 12);
                     if (sep != std::wstring::npos && m_findBar) {
@@ -5558,11 +5577,261 @@ html:not(.nanami-has-kg) #rhs {
         SetWindowFullscreen(!m_isFullscreen);
     }
 
+    static std::wstring NormalizeHostForSiteSearch(const std::wstring& url) {
+        std::wstring low = url;
+        for (auto& ch : low) ch = static_cast<wchar_t>(towlower(ch));
+        size_t scheme = low.find(L"://");
+        if (scheme == std::wstring::npos) return {};
+        std::wstring rest = low.substr(scheme + 3);
+        size_t cut = rest.find_first_of(L"/?#");
+        std::wstring auth = (cut == std::wstring::npos) ? rest : rest.substr(0, cut);
+        size_t at = auth.rfind(L'@');
+        if (at != std::wstring::npos) auth = auth.substr(at + 1);
+        size_t colon = auth.find(L':');
+        if (colon != std::wstring::npos) auth = auth.substr(0, colon);
+        if (auth.rfind(L"www.", 0) == 0) auth = auth.substr(4);
+        return auth;
+    }
+
+    SiteSearchContext GetEffectiveSiteSearchContext() const {
+        if (!m_adaptiveSiteSearchEnabled || m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return {};
+        std::wstring curHost = NormalizeHostForSiteSearch(m_currentUrl);
+        if (curHost.empty()) return {};
+
+        SiteSearchContext ctx = FindLearnedOrCustomSiteSearch(m_currentUrl);
+        if (!ctx.valid()) {
+            ctx = ResolveBuiltInSiteSearch(m_currentUrl);
+        }
+        if (!ctx.valid() && m_detectedSiteSearch.valid() && m_detectedSiteSearch.host == curHost && !IsSiteSearchPromptIgnored(curHost)) {
+            ctx = m_detectedSiteSearch;
+        }
+        if (ctx.valid() && !SiteMatchesActiveDefaultEngine(ctx)) {
+            return ctx;
+        }
+        return {};
+    }
+
+    void MaybePromptLearnSiteSearch(const SiteSearchContext& cand) {
+        if (!m_adaptiveSiteSearchEnabled || !cand.valid() || !m_prompt) return;
+        if (m_isStartPage || m_isShowingErrorPage || m_currentUrl.empty()) return;
+        if (SiteAlreadyHasConfiguredSearch(m_currentUrl)) return;
+        if (SiteMatchesActiveDefaultEngine(cand)) return;
+        if (IsSiteSearchPromptIgnored(cand.host)) return;
+        if (m_notNowSearchPromptHosts.count(cand.host) > 0) return;
+        if (m_prompt->IsVisible()) return;
+
+        m_showingSearchLearnPrompt = true;
+        m_searchLearnPromptHost = cand.host;
+        std::wstring body =
+            L"Want to enable dynamic searching whenever on " + cand.siteName +
+            L"? Dynamic searching lets Ctrl+Space search directly inside this site (press Tab anytime to use your default search engine).";
+        std::vector<std::wstring> choices = {
+            L"Add to search engines",
+            L"Use for dynamic searching",
+            L"Not now",
+            L"Don't ask again"
+        };
+        m_prompt->ShowChoices(
+            RailWidth(),
+            L"This looks like a search page",
+            body,
+            choices,
+            [this, cand](int choice) {
+                m_showingSearchLearnPrompt = false;
+                m_searchLearnPromptHost.clear();
+                if (choice == 0) {
+                    AddCustomSearchEngine(cand.siteName, cand.urlTemplate, L"bing");
+                    SaveLearnedSiteSearch(cand.host, cand.siteName, cand.urlTemplate);
+                    m_detectedSiteSearch = cand;
+                    SyncSettingsPanelState();
+                } else if (choice == 1) {
+                    SaveLearnedSiteSearch(cand.host, cand.siteName, cand.urlTemplate);
+                    m_detectedSiteSearch = cand;
+                } else if (choice == 3) {
+                    SaveIgnoredSiteSearchPromptHost(cand.host);
+                } else {
+                    m_notNowSearchPromptHosts.insert(cand.host);
+                }
+                FocusWebView();
+            },
+            1,
+            false
+        );
+    }
+
+    void HandleSiteSearchDetectedMessage(const std::wstring& payload) {
+        size_t t1 = payload.find(L'\t');
+        if (t1 == std::wstring::npos) return;
+        size_t t2 = payload.find(L'\t', t1 + 1);
+        if (t2 == std::wstring::npos) return;
+        size_t t3 = payload.find(L'\t', t2 + 1);
+        if (t3 == std::wstring::npos) return;
+
+        bool isSearchPage = (payload.substr(0, t1) == L"1");
+        std::wstring host = payload.substr(t1 + 1, t2 - t1 - 1);
+        std::wstring name = payload.substr(t2 + 1, t3 - t2 - 1);
+        std::wstring tpl = payload.substr(t3 + 1);
+
+        for (auto& ch : host) ch = static_cast<wchar_t>(towlower(ch));
+        if (host.rfind(L"www.", 0) == 0) host = host.substr(4);
+        if (host.empty() || tpl.empty()) return;
+        if (tpl.rfind(L"http://", 0) != 0 && tpl.rfind(L"https://", 0) != 0) return;
+        if (tpl.find(L"%s") == std::wstring::npos && tpl.find(L"%S") == std::wstring::npos) return;
+
+        std::wstring curHost = NormalizeHostForSiteSearch(m_currentUrl);
+        if (curHost.empty() || curHost != host) return;
+
+        if (name.empty()) name = host;
+        if (name.size() > 28) name.resize(28);
+        m_detectedSiteSearch = { name, host, tpl };
+        if (isSearchPage) {
+            MaybePromptLearnSiteSearch(m_detectedSiteSearch);
+        }
+    }
+
+    void ProbeSiteSearchOnPage() {
+        std::wstring curHost = NormalizeHostForSiteSearch(m_currentUrl);
+        if (m_detectedSiteSearch.valid() && m_detectedSiteSearch.host != curHost) {
+            m_detectedSiteSearch = {};
+        }
+        if (m_showingSearchLearnPrompt && m_searchLearnPromptHost != curHost && m_prompt && m_prompt->IsVisible()) {
+            m_showingSearchLearnPrompt = false;
+            m_searchLearnPromptHost.clear();
+            m_prompt->DismissCancel();
+        }
+        if (!m_adaptiveSiteSearchEnabled || m_isStartPage || m_isShowingErrorPage || !m_webview || curHost.empty()) return;
+        if (ResolveBuiltInSiteSearch(m_currentUrl).valid()) return;
+
+        SiteSearchContext urlCand = DetectSearchPageFromUrl(m_currentUrl);
+        if (urlCand.valid()) {
+            m_detectedSiteSearch = urlCand;
+            MaybePromptLearnSiteSearch(urlCand);
+        }
+
+        static const wchar_t* kProbeSiteSearchJs = LR"JS((() => {
+            try {
+                if (!window.chrome || !window.chrome.webview) return;
+                const host = (location.hostname || '').toLowerCase().replace(/^www\./, '');
+                if (!host) return;
+                const metaName = (document.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || '').trim();
+                const cleanName = (metaName && metaName.length >= 2 && metaName.length <= 24) ? metaName : host;
+                const post = (isSearchPage, tpl) => {
+                    if (!tpl || (!tpl.startsWith('http://') && !tpl.startsWith('https://')) || !tpl.includes('%s')) return;
+                    const safeName = cleanName.replace(/[\t\r\n]+/g, ' ').trim();
+                    const safeTpl = tpl.replace(/[\t\r\n]+/g, '').trim();
+                    window.chrome.webview.postMessage('SITE_SEARCH:' + (isSearchPage ? '1' : '0') + '\t' + host + '\t' + safeName + '\t' + safeTpl);
+                };
+
+                // 1. Check if current page has an active search input whose value appears in the URL (learns custom param/path search pages!)
+                const searchInputs = [...document.querySelectorAll('input[type="search"], input[type="text"], input:not([type])')].filter(inp => {
+                    if (inp.disabled) return false;
+                    const nm = (inp.name || '').toLowerCase();
+                    const ph = (inp.placeholder || '').toLowerCase();
+                    const al = (inp.getAttribute('aria-label') || '').toLowerCase();
+                    const role = (inp.closest('form')?.getAttribute('role') || '').toLowerCase();
+                    return inp.type === 'search' || role === 'search' || /^(s|q|query|search|search_query|keyword|keywords|term|k|sq|find|wd|searchword|searchtext)$/i.test(nm) || ph.includes('search') || al.includes('search');
+                });
+                const curUrl = new URL(location.href);
+                const skipParams = new Set(['page','paged','offset','start','ref','source','utm_source','utm_medium','utm_campaign','fbclid','gclid']);
+                for (const inp of searchInputs) {
+                    const val = (inp.value || '').trim();
+                    if (val.length < 2 || val.length > 100) continue;
+                    const valLow = val.toLowerCase();
+                    for (const [k, v] of curUrl.searchParams.entries()) {
+                        if (v.trim().toLowerCase() === valLow) {
+                            const u = new URL(curUrl.origin + curUrl.pathname);
+                            for (const [k2, v2] of curUrl.searchParams.entries()) {
+                                if (k2 === k) u.searchParams.set(k2, '__NANAMI_Q__');
+                                else if (!skipParams.has(k2.toLowerCase())) u.searchParams.set(k2, v2);
+                            }
+                            post(true, u.toString().replace('__NANAMI_Q__', '%s'));
+                            return;
+                        }
+                    }
+                    const pathDec = decodeURIComponent(curUrl.pathname || '');
+                    const pathLow = pathDec.toLowerCase();
+                    const marker = '/search/';
+                    const idx = pathLow.indexOf(marker);
+                    if (idx >= 0) {
+                        const seg = pathDec.slice(idx + marker.length).split('/')[0];
+                        if (seg.trim().toLowerCase() === valLow) {
+                            const tpl = curUrl.origin + pathDec.slice(0, idx + marker.length) + '%s';
+                            post(true, tpl);
+                            return;
+                        }
+                    }
+                }
+
+                // 2. Discover standard GET search <form> on the page for instant adaptive Ctrl+Space search
+                const forms = [...document.querySelectorAll('form')];
+                const nameRe = /^(s|q|query|search|search_query|keyword|keywords|term|k|sq|find|wd|searchword|searchtext|text|str)$/i;
+                let bestTpl = '';
+                let bestScore = 0;
+                for (const form of forms) {
+                    const method = (form.getAttribute('method') || 'get').toLowerCase();
+                    if (method === 'post') continue;
+                    if (form.querySelector('input[type="password"], input[type="email"]')) continue;
+                    const inputs = [...form.querySelectorAll('input')].filter(i => !i.disabled && i.name);
+                    let qInput = null;
+                    let score = 0;
+                    const isRoleSearch = (form.getAttribute('role') || '').toLowerCase() === 'search';
+                    const actionRaw = form.getAttribute('action') || '/';
+                    for (const inp of inputs) {
+                        const tp = (inp.type || 'text').toLowerCase();
+                        if (tp !== 'search' && tp !== 'text') continue;
+                        let sc = 0;
+                        if (tp === 'search') sc += 4;
+                        if (isRoleSearch) sc += 3;
+                        if (nameRe.test(inp.name)) sc += 3;
+                        if (/search|find|query/i.test(actionRaw)) sc += 2;
+                        const ph = ((inp.placeholder || '') + ' ' + (inp.getAttribute('aria-label') || '')).toLowerCase();
+                        if (ph.includes('search')) sc += 2;
+                        if (sc > score) { score = sc; qInput = inp; }
+                    }
+                    if (!qInput || score < 3) continue;
+                    let u;
+                    try { u = new URL(actionRaw, location.href); } catch { continue; }
+                    if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+                    for (const hid of form.querySelectorAll('input[type="hidden"][name]')) {
+                        if (hid.name && hid.value && !/csrf|token|nonce/i.test(hid.name)) {
+                            u.searchParams.set(hid.name, hid.value);
+                        }
+                    }
+                    u.searchParams.set(qInput.name, '__NANAMI_Q__');
+                    const tpl = u.toString().replace('__NANAMI_Q__', '%s');
+                    if (score > bestScore) { bestScore = score; bestTpl = tpl; }
+                }
+                if (bestTpl) {
+                    post(false, bestTpl);
+                    return;
+                }
+
+                // 3. Same-origin OpenSearch XML <link rel="search"> fallback
+                const osLink = document.querySelector('link[rel="search"][type*="opensearchdescription" i][href]');
+                if (osLink) {
+                    const osUrl = new URL(osLink.getAttribute('href'), location.href);
+                    if (osUrl.origin === location.origin) {
+                        fetch(osUrl.toString(), { credentials: 'omit' }).then(r => r.ok ? r.text() : '').then(xml => {
+                            if (!xml) return;
+                            const m = xml.match(/<Url[^>]*type=["']text\/html["'][^>]*template=["']([^"']+)["']/i)
+                                || xml.match(/<Url[^>]*template=["']([^"']+)["'][^>]*type=["']text\/html["']/i);
+                            if (m && m[1]) {
+                                const rawTpl = m[1].replace(/&amp;/g, '&').replace(/\{searchTerms\??\}/gi, '%s');
+                                post(false, rawTpl);
+                            }
+                        }).catch(() => {});
+                    }
+                }
+            } catch {}
+        })();)JS";
+        m_webview->ExecuteScript(kProbeSiteSearchJs, nullptr);
+    }
+
     void OpenSpotlight() {
         HideAllOverlays();
         if (m_spotlight) {
             std::wstring cur = m_isStartPage ? L"" : m_currentUrl;
-            m_spotlight->Show(cur, true, cur);
+            m_spotlight->Show(cur, true, cur, GetEffectiveSiteSearchContext());
         }
     }
 
@@ -5573,7 +5842,7 @@ html:not(.nanami-has-kg) #rhs {
             return;
         }
         HideAllOverlays();
-        m_spotlight->Show(typed, false, m_isStartPage ? L"" : m_currentUrl);
+        m_spotlight->Show(typed, false, m_isStartPage ? L"" : m_currentUrl, GetEffectiveSiteSearchContext());
     }
 
     void OpenFindBar() {
@@ -6023,6 +6292,7 @@ html:not(.nanami-has-kg) #rhs {
                         m_sidebarOnRight,
                         m_alwaysFocusEnabled,
                         m_globalSpotlightEnabled,
+                        m_adaptiveSiteSearchEnabled,
                         GetInstalledBuildLabel()
                     );
                 }
@@ -6758,6 +7028,11 @@ html:not(.nanami-has-kg) #rhs {
     bool m_skipTimersEnabled = false;
     bool m_alwaysFocusEnabled = false;
     bool m_globalSpotlightEnabled = false;
+    bool m_adaptiveSiteSearchEnabled = true;
+    SiteSearchContext m_detectedSiteSearch;
+    std::set<std::wstring> m_notNowSearchPromptHosts;
+    bool m_showingSearchLearnPrompt = false;
+    std::wstring m_searchLearnPromptHost;
     std::wstring m_stealthFlagsInitScriptId;
     uint64_t m_stealthFlagsGen = 0;
     bool m_sidebarOnRight = false;

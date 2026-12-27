@@ -24,7 +24,8 @@ enum class SettingsItemId {
     ToggleAlwaysFocus = 11,
     ToggleGlobalSpotlight = 12,
     OpenMicrosoftReferral = 13,
-    OpenSitePermissions = 14
+    OpenSitePermissions = 14,
+    ToggleAdaptiveSiteSearch = 15
 };
 
 struct SitePermissionEntry {
@@ -51,8 +52,8 @@ public:
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
     void SetPermissionChangeCallback(PermissionChangeCallback cb) { m_onPermissionChange = std::move(cb); }
     void UpdateSitePermissions(std::vector<SitePermissionEntry> perms);
-    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, const std::wstring& buildLabel);
-    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled);
+    void Show(int railWidthPx, const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, bool adaptiveSiteSearchEnabled, const std::wstring& buildLabel);
+    void UpdateState(const std::wstring& deviceName, const std::wstring& browserName, bool mobileSiteMode, bool agentBridgeEnabled, bool sidebarOnRight, bool alwaysFocusEnabled, bool globalSpotlightEnabled, bool adaptiveSiteSearchEnabled);
     void Hide();
     bool IsVisible() const;
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
@@ -159,6 +160,7 @@ private:
     bool m_sidebarOnRight = false;
     bool m_alwaysFocusEnabled = false;
     bool m_globalSpotlightEnabled = false;
+    bool m_adaptiveSiteSearchEnabled = true;
     bool m_rightSide = false;
 
     HFONT m_headerFont = nullptr;
@@ -188,7 +190,10 @@ private:
     RECT m_newAcBingRect{};
     RECT m_newAcGoogleRect{};
     RECT m_addBtnRect{};
-    RECT m_group0Rect{};
-    RECT m_group1Rect{};
+    struct SettingsGroup {
+        std::wstring title;
+        RECT rect{};
+    };
+    std::vector<SettingsGroup> m_groups;
     std::vector<RowItem> m_rows;
 };

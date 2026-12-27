@@ -297,6 +297,14 @@ void SaveGlobalSpotlightEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Browser", L"GlobalSpotlight", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool LoadAdaptiveSiteSearchEnabled() {
+    return GetPrivateProfileIntW(L"Browser", L"AdaptiveSiteSearch", 1, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveAdaptiveSiteSearchEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Browser", L"AdaptiveSiteSearch", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
 void SetGlobalSpotlightStartupRegistered(bool enable) {
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS || !hKey) {
@@ -1308,7 +1316,7 @@ static std::string UrlDecodeUtf8(const std::string& in) {
     return out;
 }
 
-std::wstring ExtractSearchQueryFromUrl(const std::wstring& url) {
+std::wstring ExtractSearchQueryFromUrl(const std::wstring& url, const SiteSearchContext* siteSearch) {
     if (url.empty()) return {};
     std::wstring low = ToLowerW(url);
     size_t qPos = url.find(L'?');
@@ -1330,13 +1338,35 @@ std::wstring ExtractSearchQueryFromUrl(const std::wstring& url) {
             }
         }
     }
-    if (!isBing && !isGoogle && !isDdg && !isYahoo && !isCustom) return {};
+    std::vector<std::string> paramKeys;
+    if (isYahoo) {
+        paramKeys = { "p=" };
+    } else if (isBing || isGoogle || isDdg) {
+        paramKeys = { "q=" };
+    } else if (isCustom) {
+        paramKeys = { "q=", "query=", "search=", "p=", "text=", "wd=", "s=", "search_query=", "keyword=", "term=", "k=", "sq=" };
+    } else if (siteSearch && siteSearch->valid()) {
+        size_t tplQ = siteSearch->urlTemplate.find(L'?');
+        if (tplQ != std::wstring::npos) {
+            std::string tplQs = WideToUtf8(siteSearch->urlTemplate.substr(tplQ + 1));
+            size_t p = 0;
+            while (p < tplQs.size()) {
+                size_t amp = tplQs.find('&', p);
+                std::string pair = (amp == std::string::npos) ? tplQs.substr(p) : tplQs.substr(p, amp - p);
+                size_t eq = pair.find('=');
+                if (eq != std::string::npos) {
+                    std::string val = pair.substr(eq + 1);
+                    if (val == "%s" || val == "%S") {
+                        paramKeys.push_back(pair.substr(0, eq + 1));
+                    }
+                }
+                if (amp == std::string::npos) break;
+                p = amp + 1;
+            }
+        }
+    }
+    if (paramKeys.empty()) return {};
 
-    std::vector<std::string> paramKeys = isYahoo
-        ? std::vector<std::string>{ "p=" }
-        : (isCustom
-            ? std::vector<std::string>{ "q=", "query=", "search=", "p=", "text=", "wd=" }
-            : std::vector<std::string>{ "q=" });
     std::string qs = WideToUtf8(url.substr(qPos + 1));
     size_t hashPos = qs.find('#');
     if (hashPos != std::string::npos) qs = qs.substr(0, hashPos);
@@ -1355,6 +1385,378 @@ std::wstring ExtractSearchQueryFromUrl(const std::wstring& url) {
         pos = amp + 1;
     }
     return {};
+}
+
+namespace {
+
+std::wstring LearnedSiteSearchPath() {
+    return EnsureSubdir(L"") + L"\\learned_site_searches.tsv";
+}
+
+std::wstring IgnoredSiteSearchPromptPath() {
+    return EnsureSubdir(L"") + L"\\learned_site_search_ignored.txt";
+}
+
+std::wstring ExtractRawHostLower(const std::wstring& url) {
+    std::wstring low = ToLowerW(url);
+    size_t scheme = low.find(L"://");
+    if (scheme == std::wstring::npos) return {};
+    std::wstring rest = low.substr(scheme + 3);
+    size_t cut = rest.find_first_of(L"/?#");
+    std::wstring auth = (cut == std::wstring::npos) ? rest : rest.substr(0, cut);
+    size_t at = auth.rfind(L'@');
+    if (at != std::wstring::npos) auth = auth.substr(at + 1);
+    size_t colon = auth.find(L':');
+    if (colon != std::wstring::npos) auth = auth.substr(0, colon);
+    return auth;
+}
+
+std::wstring PrettySiteNameFromHost(const std::wstring& cleanHost) {
+    if (cleanHost.empty()) return L"Site";
+    size_t dot = cleanHost.find(L'.');
+    std::wstring base = (dot == std::wstring::npos) ? cleanHost : cleanHost.substr(0, dot);
+    if (base.size() >= 2 && base.size() <= 18) {
+        base[0] = static_cast<wchar_t>(towupper(base[0]));
+        return base;
+    }
+    return cleanHost;
+}
+
+bool HostMatchesGoogleSearch(const std::wstring& rawHost) {
+    std::wstring h = rawHost;
+    if (h.rfind(L"www.", 0) == 0) h = h.substr(4);
+    if (h.rfind(L"m.", 0) == 0) h = h.substr(2);
+    return h.rfind(L"google.", 0) == 0 && h.size() > 7;
+}
+
+bool HostMatchesAmazon(const std::wstring& rawHost) {
+    std::wstring h = rawHost;
+    if (h.rfind(L"www.", 0) == 0) h = h.substr(4);
+    return h.rfind(L"amazon.", 0) == 0 && h.size() > 7;
+}
+
+bool HostMatchesShopee(const std::wstring& rawHost) {
+    std::wstring h = rawHost;
+    if (h.rfind(L"www.", 0) == 0) h = h.substr(4);
+    return h.rfind(L"shopee.", 0) == 0 && h.size() > 7;
+}
+
+bool HostMatchesLazada(const std::wstring& rawHost) {
+    std::wstring h = rawHost;
+    if (h.rfind(L"www.", 0) == 0) h = h.substr(4);
+    return h.rfind(L"lazada.", 0) == 0 && h.size() > 7;
+}
+
+} // namespace
+
+std::wstring BuildSiteSearchUrl(const std::wstring& urlTemplate, const std::wstring& query) {
+    std::wstring tpl = urlTemplate;
+    while (!tpl.empty() && iswspace(tpl.front())) tpl.erase(tpl.begin());
+    while (!tpl.empty() && iswspace(tpl.back())) tpl.pop_back();
+    if (tpl.empty()) return {};
+    std::wstring enc = Utf8ToWide(UrlEncodeUtf8(WideToUtf8(query)));
+    size_t pos = tpl.find(L"%s");
+    if (pos == std::wstring::npos) pos = tpl.find(L"%S");
+    if (pos != std::wstring::npos) {
+        tpl.replace(pos, 2, enc);
+        return tpl;
+    }
+    return tpl + enc;
+}
+
+SiteSearchContext ResolveBuiltInSiteSearch(const std::wstring& pageUrl) {
+    if (pageUrl.rfind(L"http://", 0) != 0 && pageUrl.rfind(L"https://", 0) != 0) return {};
+    std::wstring rawHost = ExtractRawHostLower(pageUrl);
+    if (rawHost.empty()) return {};
+    std::wstring cleanHost = rawHost;
+    if (cleanHost.rfind(L"www.", 0) == 0) cleanHost = cleanHost.substr(4);
+
+    if (HostMatchesGoogleSearch(rawHost)) {
+        return { L"Google", cleanHost, L"https://" + rawHost + L"/search?q=%s" };
+    }
+    if (cleanHost == L"bing.com") {
+        return { L"Bing", cleanHost, L"https://www.bing.com/search?q=%s" };
+    }
+    if (rawHost == L"music.youtube.com") {
+        return { L"YouTube Music", rawHost, L"https://music.youtube.com/search?q=%s" };
+    }
+    if (cleanHost == L"youtube.com" || cleanHost == L"m.youtube.com") {
+        return { L"YouTube", L"youtube.com", L"https://www.youtube.com/results?search_query=%s" };
+    }
+    if (cleanHost == L"facebook.com" || cleanHost == L"m.facebook.com" || cleanHost == L"web.facebook.com") {
+        return { L"Facebook", L"facebook.com", L"https://www.facebook.com/search/top/?q=%s" };
+    }
+    if (cleanHost == L"reddit.com" || cleanHost == L"old.reddit.com" || cleanHost == L"new.reddit.com" || cleanHost == L"sh.reddit.com") {
+        return { L"Reddit", L"reddit.com", L"https://www.reddit.com/search/?q=%s" };
+    }
+    if (cleanHost == L"ryuugames.com") {
+        return { L"Ryuugames", L"ryuugames.com", L"https://www.ryuugames.com/?s=%s" };
+    }
+    if (cleanHost == L"github.com") {
+        return { L"GitHub", cleanHost, L"https://github.com/search?q=%s" };
+    }
+    if (cleanHost == L"wikipedia.org" || cleanHost.ends_with(L".wikipedia.org")) {
+        return { L"Wikipedia", cleanHost, L"https://" + rawHost + L"/w/index.php?search=%s" };
+    }
+    if (cleanHost == L"duckduckgo.com") {
+        return { L"DuckDuckGo", cleanHost, L"https://duckduckgo.com/?q=%s" };
+    }
+    if (cleanHost == L"x.com" || cleanHost == L"twitter.com") {
+        return { L"X", cleanHost, L"https://x.com/search?q=%s" };
+    }
+    if (cleanHost == L"twitch.tv") {
+        return { L"Twitch", cleanHost, L"https://www.twitch.tv/search?term=%s" };
+    }
+    if (HostMatchesAmazon(rawHost)) {
+        return { L"Amazon", cleanHost, L"https://" + rawHost + L"/s?k=%s" };
+    }
+    if (cleanHost == L"myanimelist.net") {
+        return { L"MyAnimeList", cleanHost, L"https://myanimelist.net/search/all?q=%s" };
+    }
+    if (cleanHost == L"vndb.org") {
+        return { L"VNDB", cleanHost, L"https://vndb.org/v?sq=%s" };
+    }
+    if (cleanHost == L"anilist.co") {
+        return { L"AniList", cleanHost, L"https://anilist.co/search/anime?search=%s" };
+    }
+    if (rawHost == L"store.steampowered.com") {
+        return { L"Steam", rawHost, L"https://store.steampowered.com/search/?term=%s" };
+    }
+    if (rawHost == L"developer.mozilla.org") {
+        return { L"MDN", rawHost, L"https://developer.mozilla.org/en-US/search?q=%s" };
+    }
+    if (cleanHost == L"stackoverflow.com") {
+        return { L"Stack Overflow", cleanHost, L"https://stackoverflow.com/search?q=%s" };
+    }
+    if (cleanHost == L"nyaa.si") {
+        return { L"Nyaa", cleanHost, L"https://nyaa.si/?f=0&c=0_0&q=%s" };
+    }
+    if (cleanHost.ends_with(L".fandom.com") && cleanHost.size() > 11) {
+        return { L"Fandom", cleanHost, L"https://" + rawHost + L"/wiki/Special:Search?query=%s" };
+    }
+    if (HostMatchesShopee(rawHost)) {
+        return { L"Shopee", cleanHost, L"https://" + rawHost + L"/search?keyword=%s" };
+    }
+    if (HostMatchesLazada(rawHost)) {
+        return { L"Lazada", cleanHost, L"https://" + rawHost + L"/catalog/?q=%s" };
+    }
+    return {};
+}
+
+std::vector<SiteSearchContext> LoadLearnedSiteSearches() {
+    std::vector<SiteSearchContext> out;
+    std::ifstream ifs(LearnedSiteSearchPath(), std::ios::binary);
+    if (!ifs) return out;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t t1 = line.find('\t');
+        if (t1 == std::string::npos) continue;
+        size_t t2 = line.find('\t', t1 + 1);
+        if (t2 == std::string::npos) continue;
+        SiteSearchContext ctx;
+        ctx.host = ToLowerW(Utf8ToWide(line.substr(0, t1)));
+        ctx.siteName = Utf8ToWide(line.substr(t1 + 1, t2 - t1 - 1));
+        ctx.urlTemplate = Utf8ToWide(line.substr(t2 + 1));
+        if (!ctx.host.empty() && ctx.valid()) {
+            out.push_back(std::move(ctx));
+        }
+    }
+    return out;
+}
+
+void SaveLearnedSiteSearch(const std::wstring& host, const std::wstring& siteName, const std::wstring& urlTemplate) {
+    std::wstring cleanHost = ToLowerW(host);
+    if (cleanHost.rfind(L"www.", 0) == 0) cleanHost = cleanHost.substr(4);
+    if (cleanHost.empty() || urlTemplate.empty()) return;
+    std::wstring cleanName = siteName.empty() ? PrettySiteNameFromHost(cleanHost) : siteName;
+
+    auto list = LoadLearnedSiteSearches();
+    bool updated = false;
+    for (auto& e : list) {
+        if (e.host == cleanHost) {
+            e.siteName = cleanName;
+            e.urlTemplate = urlTemplate;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        list.push_back({ cleanName, cleanHost, urlTemplate });
+    }
+    std::ofstream ofs(LearnedSiteSearchPath(), std::ios::binary | std::ios::trunc);
+    if (!ofs) return;
+    for (const auto& e : list) {
+        ofs << WideToUtf8(SanitizeTsv(e.host)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.siteName)) << "\t"
+            << WideToUtf8(SanitizeTsv(e.urlTemplate)) << "\n";
+    }
+}
+
+bool IsSiteSearchPromptIgnored(const std::wstring& host) {
+    std::wstring cleanHost = ToLowerW(host);
+    if (cleanHost.rfind(L"www.", 0) == 0) cleanHost = cleanHost.substr(4);
+    if (cleanHost.empty()) return true;
+    std::ifstream ifs(IgnoredSiteSearchPromptPath(), std::ios::binary);
+    if (!ifs) return false;
+    std::string line;
+    std::string needle = WideToUtf8(cleanHost);
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == needle) return true;
+    }
+    return false;
+}
+
+void SaveIgnoredSiteSearchPromptHost(const std::wstring& host) {
+    std::wstring cleanHost = ToLowerW(host);
+    if (cleanHost.rfind(L"www.", 0) == 0) cleanHost = cleanHost.substr(4);
+    if (cleanHost.empty() || IsSiteSearchPromptIgnored(cleanHost)) return;
+    std::ofstream ofs(IgnoredSiteSearchPromptPath(), std::ios::binary | std::ios::app);
+    if (ofs) {
+        ofs << WideToUtf8(SanitizeTsv(cleanHost)) << "\n";
+    }
+}
+
+SiteSearchContext FindLearnedOrCustomSiteSearch(const std::wstring& pageUrl) {
+    std::wstring cleanHost = StripHostFromUrlForAuto(pageUrl);
+    if (cleanHost.empty()) return {};
+    for (const auto& e : LoadLearnedSiteSearches()) {
+        if (e.host == cleanHost) return e;
+    }
+    for (const auto& eng : LoadSearchEngines()) {
+        if (StripHostFromUrlForAuto(eng.urlTemplate) == cleanHost) {
+            return { eng.name, cleanHost, eng.urlTemplate };
+        }
+    }
+    return {};
+}
+
+bool SiteMatchesActiveDefaultEngine(const SiteSearchContext& ctx) {
+    if (!ctx.valid()) return false;
+    SearchEngineEntry active = GetActiveSearchEngine();
+    std::wstring activeHost = StripHostFromUrlForAuto(active.urlTemplate);
+    std::wstring ctxHost = ctx.host.empty() ? StripHostFromUrlForAuto(ctx.urlTemplate) : ToLowerW(ctx.host);
+    if (ctxHost.rfind(L"www.", 0) == 0) ctxHost = ctxHost.substr(4);
+    if (activeHost.empty() || ctxHost.empty()) return false;
+    if (activeHost == ctxHost) return true;
+    if (HostMatchesGoogleSearch(activeHost) && HostMatchesGoogleSearch(ctxHost)) return true;
+    return false;
+}
+
+bool SiteAlreadyHasConfiguredSearch(const std::wstring& pageUrl) {
+    if (ResolveBuiltInSiteSearch(pageUrl).valid()) return true;
+    if (FindLearnedOrCustomSiteSearch(pageUrl).valid()) return true;
+    return false;
+}
+
+SiteSearchContext DetectSearchPageFromUrl(const std::wstring& pageUrl) {
+    if (pageUrl.rfind(L"http://", 0) != 0 && pageUrl.rfind(L"https://", 0) != 0) return {};
+    size_t qPos = pageUrl.find(L'?');
+    if (qPos == std::wstring::npos) return {};
+    std::wstring rawHost = ExtractRawHostLower(pageUrl);
+    if (rawHost.empty()) return {};
+    std::wstring cleanHost = rawHost;
+    if (cleanHost.rfind(L"www.", 0) == 0) cleanHost = cleanHost.substr(4);
+
+    std::wstring beforeQ = pageUrl.substr(0, qPos);
+    std::wstring lowBeforeQ = ToLowerW(beforeQ);
+    if (lowBeforeQ.find(L"login") != std::wstring::npos ||
+        lowBeforeQ.find(L"signin") != std::wstring::npos ||
+        lowBeforeQ.find(L"oauth") != std::wstring::npos ||
+        lowBeforeQ.find(L"auth") != std::wstring::npos ||
+        lowBeforeQ.find(L"checkout") != std::wstring::npos) {
+        return {};
+    }
+
+    size_t schemeEnd = lowBeforeQ.find(L"://");
+    size_t pathStart = (schemeEnd == std::wstring::npos) ? std::wstring::npos : lowBeforeQ.find(L'/', schemeEnd + 3);
+    std::wstring path = (pathStart == std::wstring::npos) ? L"/" : lowBeforeQ.substr(pathStart);
+
+    bool pathLooksLikeSearch =
+        path == L"/" ||
+        path == L"/index.php" ||
+        path.find(L"search") != std::wstring::npos ||
+        path.find(L"/find") != std::wstring::npos ||
+        path.find(L"/results") != std::wstring::npos ||
+        path.find(L"/query") != std::wstring::npos ||
+        path.find(L"/catalog") != std::wstring::npos ||
+        path.find(L"/browse") != std::wstring::npos ||
+        path == L"/s" ||
+        path == L"/s/";
+
+    std::wstring qsPart = pageUrl.substr(qPos + 1);
+    size_t hashPos = qsPart.find(L'#');
+    if (hashPos != std::wstring::npos) qsPart = qsPart.substr(0, hashPos);
+
+    static const wchar_t* kStrongSearchKeys[] = {
+        L"q", L"query", L"search", L"search_query", L"keyword", L"keywords", L"searchword", L"searchtext", L"sq", L"term", L"s"
+    };
+    static const wchar_t* kPathRequiredKeys[] = { L"k", L"p", L"text", L"wd", L"find", L"str" };
+
+    std::vector<std::wstring> pairs;
+    size_t pos = 0;
+    while (pos < qsPart.size()) {
+        size_t amp = qsPart.find(L'&', pos);
+        pairs.push_back((amp == std::wstring::npos) ? qsPart.substr(pos) : qsPart.substr(pos, amp - pos));
+        if (amp == std::wstring::npos) break;
+        pos = amp + 1;
+    }
+
+    int matchedIdx = -1;
+    std::wstring matchedKey;
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        size_t eq = pairs[i].find(L'=');
+        if (eq == std::wstring::npos || eq == 0) continue;
+        std::wstring kLow = ToLowerW(pairs[i].substr(0, eq));
+        std::wstring val = pairs[i].substr(eq + 1);
+        if (val.empty()) continue;
+
+        bool matched = false;
+        for (const wchar_t* sk : kStrongSearchKeys) {
+            if (kLow == sk) {
+                if ((kLow == L"s" || kLow == L"q") && !pathLooksLikeSearch) break;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched && pathLooksLikeSearch) {
+            for (const wchar_t* pk : kPathRequiredKeys) {
+                if (kLow == pk) { matched = true; break; }
+            }
+        }
+        if (matched) {
+            matchedIdx = static_cast<int>(i);
+            matchedKey = pairs[i].substr(0, eq);
+            break;
+        }
+    }
+
+    if (matchedIdx < 0) return {};
+
+    std::wstring tpl = beforeQ + L"?";
+    bool first = true;
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        if (static_cast<int>(i) == matchedIdx) {
+            if (!first) tpl += L"&";
+            tpl += matchedKey + L"=%s";
+            first = false;
+            continue;
+        }
+        size_t eq = pairs[i].find(L'=');
+        std::wstring kLow = (eq == std::wstring::npos) ? ToLowerW(pairs[i]) : ToLowerW(pairs[i].substr(0, eq));
+        if (kLow == L"page" || kLow == L"paged" || kLow == L"offset" || kLow == L"start" ||
+            kLow == L"ref" || kLow == L"source" || kLow == L"utm_source" || kLow == L"utm_medium" ||
+            kLow == L"utm_campaign" || kLow == L"fbclid" || kLow == L"gclid" || kLow == L"cvid" ||
+            kLow == L"form" || kLow == L"sp" || kLow == L"lq") {
+            continue;
+        }
+        if (!first) tpl += L"&";
+        tpl += pairs[i];
+        first = false;
+    }
+
+    return { PrettySiteNameFromHost(cleanHost), cleanHost, tpl };
 }
 
 std::wstring FindBestDomainAutocomplete(const std::wstring& typed) {
