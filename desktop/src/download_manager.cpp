@@ -1,6 +1,7 @@
 #include "download_manager.h"
 #include "browser_store.h"
 #include "core_bridge.h"
+#include "download_ipc.h"
 
 #include <netlistmgr.h>
 #include <shellapi.h>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -243,13 +245,34 @@ ProbeInfo ProbeDownloadUrl(const std::wstring& url, const std::wstring& ua, cons
 
 } // namespace
 
-DownloadManager::DownloadManager(NotifyCallback onChanged)
-    : m_onChanged(std::move(onChanged)) {
-    LoadHistory();
+DownloadManager::DownloadManager(NotifyCallback onChanged, bool daemonHost)
+    : m_isClientProxy(!daemonHost),
+      m_onChanged(std::move(onChanged)) {
+    m_seedTorrentsOnWifi.store(LoadSeedTorrentsOnWifiEnabled());
+    m_singleNodeMode.store(LoadSingleNodeDownloadEnabled());
+    if (m_isClientProxy) {
+        nanami_dl_ipc::EnsureDownloadDaemonProcess();
+        m_cachedDownloadsFolder = GetDownloadsFolder();
+        m_clientSyncThread = std::thread([this]() { ClientSyncLoop(); });
+    } else {
+        m_cachedUnmetered.store(IsWifiUnmeteredForSeeding());
+        LoadHistory();
+    }
 }
 
 DownloadManager::~DownloadManager() {
     m_shuttingDown = true;
+    if (m_isClientProxy) {
+        {
+            std::lock_guard<std::mutex> lk(m_syncCvMutex);
+            m_syncRequested = true;
+        }
+        m_syncCv.notify_all();
+        if (m_clientSyncThread.joinable()) m_clientSyncThread.join();
+        return;
+    }
+
+    StopPipeServer();
     std::vector<std::shared_ptr<DownloadTask>> copy;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -269,12 +292,104 @@ DownloadManager::~DownloadManager() {
     }
 }
 
+void DownloadManager::SetCompletionCallback(CompletedCallback onCompleted) {
+    std::lock_guard<std::mutex> lk(m_completedCbMutex);
+    m_onCompleted = std::move(onCompleted);
+}
+
+void DownloadManager::NotifyCompleted(const std::wstring& filename) {
+    CompletedCallback cb;
+    {
+        std::lock_guard<std::mutex> lk(m_completedCbMutex);
+        cb = m_onCompleted;
+    }
+    if (cb && !m_shuttingDown.load()) {
+        cb(filename);
+    }
+}
+
+void DownloadManager::BroadcastToBrowserWindows(bool urgent) {
+    if (m_isClientProxy || m_shuttingDown.load()) return;
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG prev = m_lastBroadcastTick.load();
+    if (!urgent && now - prev < 160) return;
+    m_lastBroadcastTick.store(now);
+    UINT msg = nanami_dl_ipc::GetDownloadsBroadcastMessage();
+    if (msg == 0) return;
+    EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
+        wchar_t cls[64]{};
+        if (GetClassNameW(hwnd, cls, 64) > 0 && wcscmp(cls, L"NanamiBrowserMainWindow") == 0) {
+            PostMessageW(hwnd, static_cast<UINT>(lParam), 0, 0);
+        }
+        return TRUE;
+    }, static_cast<LPARAM>(msg));
+}
+
+void DownloadManager::RequestRemoteRefresh() {
+    if (!m_isClientProxy || m_shuttingDown.load()) return;
+    {
+        std::lock_guard<std::mutex> lk(m_syncCvMutex);
+        m_syncRequested = true;
+    }
+    m_syncCv.notify_one();
+}
+
+void DownloadManager::RefreshNow() {
+    if (!m_isClientProxy || m_shuttingDown.load()) return;
+    PullRemoteState(true);
+}
+
+void DownloadManager::NotifyOwnerClosing(DWORD ownerPid) {
+    if (ownerPid == 0) return;
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "OWNER_CLOSED", std::to_string(ownerPid) }, resp, false);
+        return;
+    }
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->isExternalNative && t->ownerPid.load() == ownerPid) {
+                auto st = static_cast<DownloadStatus>(t->status.load());
+                if (st == DownloadStatus::Connecting || st == DownloadStatus::Downloading) {
+                    t->speedBytesPerSec = 0.0;
+                    t->activeConnections = 0;
+                    {
+                        std::lock_guard<std::mutex> mlk(t->metaMutex);
+                        t->statusDetail.clear();
+                        t->errorMessage = L"Window closed (click Recapture link to resume)";
+                    }
+                    t->status = static_cast<int>(DownloadStatus::Failed);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) SaveHistoryLocked();
+    }
+    if (changed) NotifyChanged(true);
+}
+
+void DownloadManager::SetSingleNodeMode(bool enabled) {
+    m_singleNodeMode.store(enabled);
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "SET_SINGLE_NODE", enabled ? "1" : "0" }, resp, true);
+        RequestRemoteRefresh();
+        return;
+    }
+    SaveSingleNodeDownloadEnabled(enabled);
+    NotifyChanged(true);
+}
+
 void DownloadManager::SetCoreBridge(const CoreBridge* core) {
+    if (m_isClientProxy) return;
     m_core = core;
     SyncTorrentSeedingPolicy();
 }
 
 bool DownloadManager::IsWifiUnmeteredForSeeding() const {
+    if (m_isClientProxy) return m_cachedUnmetered.load();
     HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool shouldUninit = SUCCEEDED(hrInit);
     bool unmetered = true;
@@ -308,13 +423,23 @@ bool DownloadManager::IsWifiUnmeteredForSeeding() const {
 
 void DownloadManager::SetSeedTorrentsOnWifi(bool enabled) {
     m_seedTorrentsOnWifi.store(enabled);
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "SET_SEED_WIFI", enabled ? "1" : "0" }, resp, true);
+        RequestRemoteRefresh();
+        return;
+    }
+    SaveSeedTorrentsOnWifiEnabled(enabled);
     SyncTorrentSeedingPolicy();
-    NotifyChanged();
+    NotifyChanged(true);
 }
 
 void DownloadManager::SyncTorrentSeedingPolicy() {
+    if (m_isClientProxy) return;
+    bool unmetered = IsWifiUnmeteredForSeeding();
+    m_cachedUnmetered.store(unmetered);
     if (!m_core) return;
-    bool allowed = m_seedTorrentsOnWifi.load() && IsWifiUnmeteredForSeeding();
+    bool allowed = m_seedTorrentsOnWifi.load() && unmetered;
     m_core->TorrentSetSeedingAllowed(allowed);
 }
 
@@ -356,13 +481,23 @@ void DownloadManager::EnsureTorrentPollThread() {
 }
 
 int DownloadManager::StartTorrentDownload(const std::wstring& source) {
-    if (!m_core || source.empty()) return -1;
+    if (source.empty()) return -1;
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        if (nanami_dl_ipc::CallDownloadDaemonRpc({ "START_TORRENT", WideToUtf8(source) }, resp, true) &&
+            resp.size() >= 2 && resp[0] == "OK") {
+            RequestRemoteRefresh();
+            return std::atoi(resp[1].c_str());
+        }
+        return -1;
+    }
+    if (!m_core) return -1;
     SyncTorrentSeedingPolicy();
     std::wstring err;
     int tid = m_core->TorrentAdd(source, GetDownloadsFolder(), &err);
     if (tid > 0) {
         EnsureTorrentPollThread();
-        NotifyChanged();
+        NotifyChanged(true);
         return kTorrentIdBase + tid;
     }
     return -1;
@@ -439,6 +574,7 @@ void DownloadManager::LoadHistory() {
         task->url = Utf8ToWide(parts[4]);
         task->finalUrl = task->url;
         if (parts.size() >= 6) task->ytFormat = Utf8ToWide(parts[5]);
+        if (parts.size() >= 7) task->sourcePageUrl = Utf8ToWide(parts[6]);
         if (task->ytFormat.empty() &&
             (st == static_cast<int>(DownloadStatus::Paused) || st == static_cast<int>(DownloadStatus::Failed))) {
             LoadSegmentState(task);
@@ -626,11 +762,16 @@ void DownloadManager::SaveHistoryLocked() const {
             << clean(t->filename) << "\t"
             << clean(t->savePath) << "\t"
             << clean(t->url) << "\t"
-            << clean(t->ytFormat) << "\n";
+            << clean(t->ytFormat) << "\t"
+            << clean(t->sourcePageUrl) << "\n";
     }
 }
 
-void DownloadManager::NotifyChanged() {
+void DownloadManager::NotifyChanged(bool urgent) {
+    m_stateVersion.fetch_add(1);
+    if (!m_isClientProxy) {
+        BroadcastToBrowserWindows(urgent);
+    }
     if (m_onChanged && !m_shuttingDown.load()) {
         m_onChanged();
     }
@@ -640,14 +781,31 @@ int DownloadManager::StartDownload(
     const std::wstring& url,
     const std::wstring& suggestedFilename,
     const std::wstring& userAgent,
-    const std::wstring& cookieHeader
+    const std::wstring& cookieHeader,
+    const std::wstring& sourcePageUrl
 ) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        if (nanami_dl_ipc::CallDownloadDaemonRpc({
+                "START_HTTP",
+                WideToUtf8(url),
+                WideToUtf8(suggestedFilename),
+                WideToUtf8(userAgent),
+                WideToUtf8(cookieHeader),
+                WideToUtf8(sourcePageUrl)
+            }, resp, true) && resp.size() >= 2 && resp[0] == "OK") {
+            PullRemoteState(false);
+            return std::atoi(resp[1].c_str());
+        }
+        return -1;
+    }
     auto task = std::make_shared<DownloadTask>();
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         task->id = m_nextId++;
         task->url = url;
         task->finalUrl = url;
+        task->sourcePageUrl = sourcePageUrl;
         task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
         task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
         task->partPath = PartFilePathFor(task->savePath);
@@ -657,9 +815,66 @@ int DownloadManager::StartDownload(
         m_tasks.insert(m_tasks.begin(), task);
         SaveHistoryLocked();
     }
-    NotifyChanged();
+    NotifyChanged(true);
     LaunchTaskThread(task, false);
     return task->id;
+}
+
+bool DownloadManager::RecaptureDownloadLink(
+    int id,
+    const std::wstring& newUrl,
+    const std::wstring& userAgent,
+    const std::wstring& cookieHeader,
+    const std::wstring& newSourcePageUrl
+) {
+    if (id <= 0 || id >= kTorrentIdBase || newUrl.empty()) return false;
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        bool ok = nanami_dl_ipc::CallDownloadDaemonRpc({
+            "RECAPTURE",
+            std::to_string(id),
+            WideToUtf8(newUrl),
+            WideToUtf8(userAgent),
+            WideToUtf8(cookieHeader),
+            WideToUtf8(newSourcePageUrl)
+        }, resp, true) && !resp.empty() && resp[0] == "OK";
+        if (ok) PullRemoteState(false);
+        return ok;
+    }
+    std::shared_ptr<DownloadTask> target;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id && t->ytFormat.empty()) {
+                target = t;
+                break;
+            }
+        }
+    }
+    if (!target) return false;
+    target->pauseRequested = true;
+    {
+        std::lock_guard<std::mutex> mlk(target->metaMutex);
+        target->url = newUrl;
+        target->finalUrl = newUrl;
+        if (!newSourcePageUrl.empty()) target->sourcePageUrl = newSourcePageUrl;
+        target->userAgent = userAgent;
+        target->cookieHeader = cookieHeader;
+        target->errorMessage.clear();
+        target->statusDetail = L"Recaptured link, resuming...";
+        target->isExternalNative = false;
+        target->externalCancelFn = nullptr;
+        if (target->partPath.empty()) target->partPath = PartFilePathFor(target->savePath);
+    }
+    target->ownerPid = 0;
+    target->status = static_cast<int>(DownloadStatus::Connecting);
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        SaveHistoryLocked();
+    }
+    NotifyChanged(true);
+    LaunchTaskThread(target, true, true);
+    return true;
 }
 
 int DownloadManager::RegisterExternalDownload(
@@ -667,14 +882,32 @@ int DownloadManager::RegisterExternalDownload(
     const std::wstring& suggestedFilename,
     int64_t totalBytes,
     std::wstring& outSavePath,
-    std::function<void()> onCancel
+    std::function<void()> onCancel,
+    const std::wstring& sourcePageUrl
 ) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        if (nanami_dl_ipc::CallDownloadDaemonRpc({
+                "REG_EXT",
+                WideToUtf8(url),
+                WideToUtf8(suggestedFilename),
+                std::to_string(totalBytes),
+                WideToUtf8(sourcePageUrl),
+                std::to_string(GetCurrentProcessId())
+            }, resp, true) && resp.size() >= 3 && resp[0] == "OK") {
+            outSavePath = Utf8ToWide(resp[2]);
+            PullRemoteState(false);
+            return std::atoi(resp[1].c_str());
+        }
+        return -1;
+    }
     auto task = std::make_shared<DownloadTask>();
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         task->id = m_nextId++;
         task->url = url;
         task->finalUrl = url;
+        task->sourcePageUrl = sourcePageUrl;
         task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
         task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
         outSavePath = task->savePath;
@@ -692,11 +925,95 @@ int DownloadManager::RegisterExternalDownload(
         m_tasks.insert(m_tasks.begin(), task);
         SaveHistoryLocked();
     }
-    NotifyChanged();
+    NotifyChanged(true);
     return task->id;
 }
 
-void DownloadManager::UpdateExternalDownloadProgress(int id, int64_t downloadedBytes, int64_t totalBytes, double speedBytesPerSec) {
+bool DownloadManager::ReattachExternalDownload(
+    int id,
+    const std::wstring& url,
+    const std::wstring& suggestedFilename,
+    int64_t totalBytes,
+    std::wstring& outSavePath,
+    std::function<void()> onCancel,
+    const std::wstring& sourcePageUrl
+) {
+    if (id <= 0 || id >= kTorrentIdBase) return false;
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        if (nanami_dl_ipc::CallDownloadDaemonRpc({
+                "REATTACH_EXT",
+                std::to_string(id),
+                WideToUtf8(url),
+                WideToUtf8(suggestedFilename),
+                std::to_string(totalBytes),
+                WideToUtf8(sourcePageUrl),
+                std::to_string(GetCurrentProcessId())
+            }, resp, true) && resp.size() >= 2 && resp[0] == "OK") {
+            outSavePath = Utf8ToWide(resp[1]);
+            PullRemoteState(false);
+            return true;
+        }
+        return false;
+    }
+    std::shared_ptr<DownloadTask> target;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        for (auto& t : m_tasks) {
+            if (t->id == id && t->ytFormat.empty()) {
+                target = t;
+                break;
+            }
+        }
+        if (!target) return false;
+        target->url = url;
+        target->finalUrl = url;
+        if (!sourcePageUrl.empty()) target->sourcePageUrl = sourcePageUrl;
+        if (target->savePath.empty()) {
+            target->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
+            target->savePath = DeduplicatePath(GetDownloadsFolder(), target->filename);
+        }
+        outSavePath = target->savePath;
+        target->cancelRequested = false;
+        target->pauseRequested = false;
+        target->downloadedBytes = 0;
+        target->totalBytes = totalBytes > 0 ? totalBytes : 0;
+        target->speedBytesPerSec = 0.0;
+        target->activeConnections = 1;
+        target->isExternalNative = true;
+        {
+            std::lock_guard<std::mutex> mlk(target->metaMutex);
+            target->externalCancelFn = std::move(onCancel);
+            target->errorMessage.clear();
+            target->statusDetail = L"Direct";
+            target->segments.clear();
+            auto seg = std::make_shared<SegmentRuntime>();
+            seg->start = 0;
+            seg->end.store(totalBytes > 0 ? (totalBytes - 1) : -1);
+            seg->downloaded = 0;
+            target->segments.push_back(std::move(seg));
+        }
+        target->status = static_cast<int>(DownloadStatus::Downloading);
+        SaveHistoryLocked();
+    }
+    NotifyChanged(true);
+    return true;
+}
+
+bool DownloadManager::UpdateExternalDownloadProgress(int id, int64_t downloadedBytes, int64_t totalBytes, double speedBytesPerSec) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        if (nanami_dl_ipc::CallDownloadDaemonRpc({
+                "UPD_EXT",
+                std::to_string(id),
+                std::to_string(downloadedBytes),
+                std::to_string(totalBytes),
+                std::to_string(speedBytesPerSec)
+            }, resp, false) && resp.size() >= 2 && resp[0] == "OK") {
+            return resp[1] != "1";
+        }
+        return true;
+    }
     std::shared_ptr<DownloadTask> target;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -704,7 +1021,8 @@ void DownloadManager::UpdateExternalDownloadProgress(int id, int64_t downloadedB
             if (t->id == id) { target = t; break; }
         }
     }
-    if (!target) return;
+    if (!target) return false;
+    if (target->cancelRequested.load()) return false;
     target->downloadedBytes = downloadedBytes;
     if (totalBytes > 0) target->totalBytes = totalBytes;
     target->speedBytesPerSec = speedBytesPerSec;
@@ -715,11 +1033,25 @@ void DownloadManager::UpdateExternalDownloadProgress(int id, int64_t downloadedB
             if (totalBytes > 0) target->segments[0]->end.store(totalBytes - 1);
         }
     }
-    NotifyChanged();
+    NotifyChanged(false);
+    return true;
 }
 
 void DownloadManager::CompleteExternalDownload(int id, bool success, bool canceled, const std::wstring& errorMessage) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({
+            "DONE_EXT",
+            std::to_string(id),
+            success ? "1" : "0",
+            canceled ? "1" : "0",
+            WideToUtf8(errorMessage)
+        }, resp, false);
+        RequestRemoteRefresh();
+        return;
+    }
     std::shared_ptr<DownloadTask> target;
+    std::wstring completedName;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         for (auto& t : m_tasks) {
@@ -729,6 +1061,7 @@ void DownloadManager::CompleteExternalDownload(int id, bool success, bool cancel
     if (!target) return;
     target->speedBytesPerSec = 0.0;
     target->activeConnections = 0;
+    target->ownerPid = 0;
     {
         std::lock_guard<std::mutex> mlk(target->metaMutex);
         target->externalCancelFn = nullptr;
@@ -736,6 +1069,7 @@ void DownloadManager::CompleteExternalDownload(int id, bool success, bool cancel
         if (!success && !canceled) {
             target->errorMessage = errorMessage.empty() ? L"Download interrupted" : errorMessage;
         }
+        completedName = target->filename;
     }
     if (canceled) {
         target->status = static_cast<int>(DownloadStatus::Canceled);
@@ -750,7 +1084,8 @@ void DownloadManager::CompleteExternalDownload(int id, bool success, bool cancel
         std::lock_guard<std::mutex> lk(m_mutex);
         SaveHistoryLocked();
     }
-    NotifyChanged();
+    NotifyChanged(true);
+    if (success && !canceled) NotifyCompleted(completedName);
 }
 
 int DownloadManager::StartYouTubeDownload(
@@ -758,6 +1093,19 @@ int DownloadManager::StartYouTubeDownload(
     const std::wstring& suggestedTitle,
     const std::wstring& format
 ) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        if (nanami_dl_ipc::CallDownloadDaemonRpc({
+                "START_YT",
+                WideToUtf8(videoUrl),
+                WideToUtf8(suggestedTitle),
+                WideToUtf8(format)
+            }, resp, true) && resp.size() >= 2 && resp[0] == "OK") {
+            PullRemoteState(false);
+            return std::atoi(resp[1].c_str());
+        }
+        return -1;
+    }
     std::wstring fmt = format;
     for (auto& c : fmt) c = static_cast<wchar_t>(towlower(c));
     if (fmt != L"mp4" && fmt != L"m4a" && fmt != L"mp3") fmt = L"mp4";
@@ -774,6 +1122,7 @@ int DownloadManager::StartYouTubeDownload(
         task->id = m_nextId++;
         task->url = videoUrl;
         task->finalUrl = videoUrl;
+        task->sourcePageUrl = videoUrl;
         task->filename = displayName;
         task->savePath.clear();
         task->ytFormat = fmt;
@@ -782,20 +1131,38 @@ int DownloadManager::StartYouTubeDownload(
         m_tasks.insert(m_tasks.begin(), task);
         SaveHistoryLocked();
     }
-    NotifyChanged();
+    NotifyChanged(true);
     LaunchTaskThread(task, false);
     return task->id;
 }
 
-void DownloadManager::LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume) {
+void DownloadManager::LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume, bool isRecapture) {
     ++m_activeThreads;
-    std::thread([this, task, isResume]() {
+    std::thread([this, task, isResume, isRecapture]() {
         struct ActiveGuard {
             std::atomic<int>& cnt;
             ~ActiveGuard() { --cnt; }
         } guard{ m_activeThreads };
+
+        bool acquired = false;
+        for (int waited = 0; waited < 240 && !m_shuttingDown.load(); ++waited) {
+            bool expected = false;
+            if (task->running.compare_exchange_strong(expected, true)) {
+                acquired = true;
+                break;
+            }
+            Sleep(25);
+        }
+        if (!acquired || m_shuttingDown.load()) return;
+        struct RunningGuard {
+            std::atomic<bool>& flag;
+            ~RunningGuard() { flag.store(false); }
+        } runGuard{ task->running };
+
         if (!task->ytFormat.empty()) {
             RunYouTubeTask(task);
+        } else if (isRecapture) {
+            RunRecaptureTask(task);
         } else {
             RunTask(task, isResume);
         }
@@ -1221,6 +1588,7 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     task->speedBytesPerSec = 0.0;
     setDetail(L"");
 
+    std::wstring completedYtName;
     if (task->cancelRequested.load() || m_shuttingDown.load()) {
         task->status = static_cast<int>(DownloadStatus::Canceled);
     } else if (!liveRejected && exitCode == 0 && !finalFilePath.empty() && GetFileAttributesW(finalFilePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -1233,6 +1601,8 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
             }
         }
         task->status = static_cast<int>(DownloadStatus::Completed);
+        std::lock_guard<std::mutex> lk(m_mutex);
+        completedYtName = task->filename;
     } else {
         {
             std::lock_guard<std::mutex> mlk(task->metaMutex);
@@ -1245,7 +1615,74 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
         std::lock_guard<std::mutex> lk(m_mutex);
         SaveHistoryLocked();
     }
-    NotifyChanged();
+    NotifyChanged(true);
+    if (!completedYtName.empty()) NotifyCompleted(completedYtName);
+}
+
+void DownloadManager::RunRecaptureTask(std::shared_ptr<DownloadTask> task) {
+    task->pauseRequested = false;
+    task->cancelRequested = false;
+    task->status = static_cast<int>(DownloadStatus::Connecting);
+    task->speedBytesPerSec = 0.0;
+    NotifyChanged(true);
+
+    bool hasSegs = false;
+    std::wstring partPath;
+    {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        if (task->partPath.empty()) task->partPath = PartFilePathFor(task->savePath);
+        partPath = task->partPath;
+        hasSegs = !task->segments.empty();
+    }
+    if (!hasSegs) {
+        LoadSegmentState(task);
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        hasSegs = !task->segments.empty();
+    }
+
+    bool partExists = !partPath.empty() && (GetFileAttributesW(partPath.c_str()) != INVALID_FILE_ATTRIBUTES);
+    bool wantResume = partExists && hasSegs && task->downloadedBytes.load() > 0;
+
+    if (wantResume) {
+        std::wstring newUrl;
+        std::wstring ua;
+        std::wstring cookies;
+        {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            newUrl = task->url;
+            ua = task->userAgent;
+            cookies = task->cookieHeader;
+        }
+        ProbeInfo probe = ProbeDownloadUrl(newUrl, ua, cookies);
+        if (task->cancelRequested.load() || m_shuttingDown.load()) {
+            task->status = static_cast<int>(DownloadStatus::Canceled);
+            NotifyChanged(true);
+            return;
+        }
+        int64_t existingTotal = task->totalBytes.load();
+        bool sizeMatches = (probe.contentLength <= 0 || existingTotal <= 0 || probe.contentLength == existingTotal);
+        if (probe.ok && probe.supportsRanges && sizeMatches) {
+            {
+                std::lock_guard<std::mutex> mlk(task->metaMutex);
+                task->finalUrl = probe.finalUrl;
+                task->statusDetail.clear();
+            }
+            task->supportsRanges = true;
+            if (existingTotal <= 0 && probe.contentLength > 0) task->totalBytes = probe.contentLength;
+            SaveSegmentState(task);
+            RunTask(task, true, false);
+            return;
+        }
+    }
+
+    // No resumable partial file or server changed size/dropped Range support -> cleanly restart with the recaptured link
+    task->downloadedBytes = 0;
+    {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        task->segments.clear();
+        task->statusDetail.clear();
+    }
+    RunTask(task, false, m_singleNodeMode.load());
 }
 
 void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume, bool forceSingleStream) {
@@ -1253,18 +1690,21 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
     task->cancelRequested = false;
     task->status = static_cast<int>(DownloadStatus::Connecting);
     task->speedBytesPerSec = 0.0;
-    NotifyChanged();
+    NotifyChanged(true);
+
+    bool singleNodePref = m_singleNodeMode.load();
+    bool useSingleFresh = forceSingleStream || (!isResume && singleNodePref);
 
     if (!isResume || task->segments.empty() || forceSingleStream) {
-        if (forceSingleStream) {
-            // Single-stream fallback: skip ProbeDownloadUrl to avoid burning a rotating/rate-limited token,
-            // while preserving any known totalBytes as a progress hint until Content-Length arrives.
+        if (useSingleFresh) {
+            // Single-node / single-stream mode: skip extra probe so we only touch the link once,
+            // while detecting Accept-Ranges on the GET response so Pause/Resume still works if supported!
             task->finalUrl = task->url;
             task->supportsRanges = false;
             task->downloadedBytes = 0;
             {
                 std::lock_guard<std::mutex> mlk(task->metaMutex);
-                task->statusDetail = L"Single stream";
+                task->statusDetail = singleNodePref ? L"Single node" : L"Single stream";
             }
         } else {
             {
@@ -1274,7 +1714,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
             ProbeInfo probe = ProbeDownloadUrl(task->url, task->userAgent, task->cookieHeader);
             if (task->cancelRequested.load() || m_shuttingDown.load()) {
                 task->status = static_cast<int>(DownloadStatus::Canceled);
-                NotifyChanged();
+                NotifyChanged(true);
                 return;
             }
 
@@ -1301,7 +1741,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
         }
 
         int64_t total = task->totalBytes.load();
-        int segCount = (!forceSingleStream && task->supportsRanges.load() && total >= kMinSplitSizeBytes) ? kDefaultSegments : 1;
+        int segCount = (!useSingleFresh && task->supportsRanges.load() && total >= kMinSplitSizeBytes) ? kDefaultSegments : 1;
         {
             std::lock_guard<std::mutex> mlk(task->metaMutex);
             task->segments.clear();
@@ -1319,7 +1759,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
             } else {
                 auto seg = std::make_shared<SegmentRuntime>();
                 seg->start = 0;
-                seg->end.store((!forceSingleStream && total > 0) ? (total - 1) : -1);
+                seg->end.store((!useSingleFresh && total > 0) ? (total - 1) : -1);
                 seg->downloaded.store(0);
                 seg->active.store(false);
                 seg->done.store(false);
@@ -1343,10 +1783,10 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
                 task->errorMessage = L"Could not create file in Downloads";
             }
             task->status = static_cast<int>(DownloadStatus::Failed);
-            NotifyChanged();
+            NotifyChanged(true);
             return;
         }
-        if (!forceSingleStream && total > 0) {
+        if (!useSingleFresh && total > 0) {
             LARGE_INTEGER li{};
             li.QuadPart = total;
             SetFilePointerEx(hInit, li, nullptr, FILE_BEGIN);
@@ -1356,7 +1796,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
         SaveSegmentState(task);
     } else {
         std::lock_guard<std::mutex> mlk(task->metaMutex);
-        task->statusDetail.clear();
+        task->statusDetail = singleNodePref ? L"Single node" : L"";
         if (task->partPath.empty()) task->partPath = PartFilePathFor(task->savePath);
         for (auto& s : task->segments) {
             s->active.store(false);
@@ -1364,7 +1804,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
     }
 
     task->status = static_cast<int>(DownloadStatus::Downloading);
-    NotifyChanged();
+    NotifyChanged(true);
 
     size_t initialSegCount = 0;
     std::wstring partPath;
@@ -1378,7 +1818,8 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
     std::wstring statePath = StateFilePathFor(savePath);
 
     bool multiSegment = (initialSegCount > 1);
-    int workerCount = multiSegment ? kDefaultSegments : 1;
+    bool allowSplit = multiSegment && !singleNodePref;
+    int workerCount = allowSplit ? kDefaultSegments : 1;
     std::wstring targetUrl = task->finalUrl.empty() ? task->url : task->finalUrl;
     CrackedUrl cu = CrackUrlW(targetUrl);
     if (!cu.ok) {
@@ -1423,9 +1864,9 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
     std::vector<std::thread> workers;
     workers.reserve(static_cast<size_t>(workerCount));
     for (int w = 0; w < workerCount; ++w) {
-        workers.emplace_back([this, task, w, cu, partPath, multiSegment, forceSingleStream, &anyFailed, &rangeRejected]() {
+        workers.emplace_back([this, task, w, cu, partPath, multiSegment, allowSplit, useSingleFresh, &anyFailed, &rangeRejected]() {
             // Gentle 60ms ramp stagger per worker so CDNs do not rate-limit an instantaneous 8-socket burst
-            if (multiSegment && w > 0) {
+            if (allowSplit && w > 0) {
                 int staggerMs = w * 60;
                 for (int slept = 0; slept < staggerMs; slept += 20) {
                     if (task->cancelRequested.load() || task->pauseRequested.load() || m_shuttingDown.load() || rangeRejected.load()) {
@@ -1436,7 +1877,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
             }
 
             while (!task->cancelRequested.load() && !task->pauseRequested.load() && !m_shuttingDown.load() && !rangeRejected.load()) {
-                auto seg = ClaimOrSplitSegment(task, multiSegment);
+                auto seg = ClaimOrSplitSegment(task, allowSplit);
                 if (!seg) break;
 
                 struct SegActiveGuard {
@@ -1538,11 +1979,18 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
                                             seg->downloaded.store(0);
                                             task->downloadedBytes.store(0);
                                         }
-                                        if (!multiSegment && (task->totalBytes.load() <= 0 || restartedFromZero || forceSingleStream)) {
+                                        if (!multiSegment && (task->totalBytes.load() <= 0 || restartedFromZero || useSingleFresh)) {
                                             std::wstring cl = QueryHeaderString(hReq, WINHTTP_QUERY_CONTENT_LENGTH);
                                             if (!cl.empty()) {
                                                 int64_t total = _wcstoi64(cl.c_str(), nullptr, 10);
                                                 if (total > 0) task->totalBytes = total;
+                                            }
+                                            if (useSingleFresh && status == 200) {
+                                                std::wstring ar = QueryHeaderString(hReq, WINHTTP_QUERY_ACCEPT_RANGES);
+                                                for (auto& c : ar) c = static_cast<wchar_t>(towlower(c));
+                                                if (ar.find(L"bytes") != std::wstring::npos) {
+                                                    task->supportsRanges = true;
+                                                }
                                             }
                                         }
 
@@ -1692,6 +2140,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
         task->statusDetail.clear();
     }
 
+    std::wstring completedHttpName;
     if (task->cancelRequested.load() && !m_shuttingDown.load()) {
         task->status = static_cast<int>(DownloadStatus::Canceled);
         DeleteFileW(partPath.c_str());
@@ -1712,6 +2161,8 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
             int64_t dl = task->downloadedBytes.load();
             if (task->totalBytes.load() <= 0 && dl > 0) task->totalBytes = dl;
             task->status = static_cast<int>(DownloadStatus::Completed);
+            std::lock_guard<std::mutex> lk(m_mutex);
+            completedHttpName = task->filename;
         } else {
             SaveSegmentState(task);
             {
@@ -1726,14 +2177,21 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
         std::lock_guard<std::mutex> lk(m_mutex);
         SaveHistoryLocked();
     }
-    NotifyChanged();
+    NotifyChanged(true);
+    if (!completedHttpName.empty()) NotifyCompleted(completedHttpName);
 }
 
 void DownloadManager::PauseDownload(int id) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "PAUSE", std::to_string(id) }, resp, true);
+        RequestRemoteRefresh();
+        return;
+    }
     if (id >= kTorrentIdBase) {
         if (m_core) {
             m_core->TorrentPause(id - kTorrentIdBase);
-            NotifyChanged();
+            NotifyChanged(true);
         }
         return;
     }
@@ -1754,17 +2212,23 @@ void DownloadManager::PauseDownload(int id) {
     }
     if (toKill) {
         TerminateTaskChildTree(toKill);
-        NotifyChanged();
     }
+    NotifyChanged(true);
 }
 
 void DownloadManager::ResumeDownload(int id) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "RESUME", std::to_string(id) }, resp, true);
+        RequestRemoteRefresh();
+        return;
+    }
     if (id >= kTorrentIdBase) {
         if (m_core) {
             SyncTorrentSeedingPolicy();
             m_core->TorrentResume(id - kTorrentIdBase);
             EnsureTorrentPollThread();
-            NotifyChanged();
+            NotifyChanged(true);
         }
         return;
     }
@@ -1814,10 +2278,16 @@ void DownloadManager::ResumeDownload(int id) {
 }
 
 void DownloadManager::CancelDownload(int id) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "CANCEL", std::to_string(id) }, resp, true);
+        RequestRemoteRefresh();
+        return;
+    }
     if (id >= kTorrentIdBase) {
         if (m_core) {
             m_core->TorrentCancel(id - kTorrentIdBase);
-            NotifyChanged();
+            NotifyChanged(true);
         }
         return;
     }
@@ -1834,8 +2304,10 @@ void DownloadManager::CancelDownload(int id) {
                     extCancel = std::move(t->externalCancelFn);
                     t->externalCancelFn = nullptr;
                 }
-                if (static_cast<DownloadStatus>(t->status.load()) == DownloadStatus::Paused) {
+                if (static_cast<DownloadStatus>(t->status.load()) == DownloadStatus::Paused || t->isExternalNative) {
                     t->status = static_cast<int>(DownloadStatus::Canceled);
+                    t->speedBytesPerSec = 0.0;
+                    t->activeConnections = 0;
                     std::wstring pp = t->partPath.empty() ? PartFilePathFor(t->savePath) : t->partPath;
                     if (!pp.empty()) DeleteFileW(pp.c_str());
                     std::wstring sp = StateFilePathFor(t->savePath);
@@ -1848,16 +2320,22 @@ void DownloadManager::CancelDownload(int id) {
     }
     if (extCancel) extCancel();
     if (toKill) TerminateTaskChildTree(toKill);
-    NotifyChanged();
+    NotifyChanged(true);
 }
 
 void DownloadManager::RetryDownload(int id) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "RETRY", std::to_string(id) }, resp, true);
+        RequestRemoteRefresh();
+        return;
+    }
     if (id >= kTorrentIdBase) {
         if (m_core) {
             SyncTorrentSeedingPolicy();
             m_core->TorrentResume(id - kTorrentIdBase);
             EnsureTorrentPollThread();
-            NotifyChanged();
+            NotifyChanged(true);
         }
         return;
     }
@@ -1912,10 +2390,16 @@ void DownloadManager::RetryDownload(int id) {
 }
 
 void DownloadManager::RemoveDownload(int id) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "REMOVE", std::to_string(id) }, resp, true);
+        PullRemoteState(false);
+        return;
+    }
     if (id >= kTorrentIdBase) {
         if (m_core) {
             m_core->TorrentDelete(id - kTorrentIdBase, false);
-            NotifyChanged();
+            NotifyChanged(true);
         }
         return;
     }
@@ -1942,14 +2426,20 @@ void DownloadManager::RemoveDownload(int id) {
     if (toKill) TerminateTaskChildTree(toKill);
     if (!partToDelete.empty()) DeleteFileW(partToDelete.c_str());
     if (!stateToDelete.empty()) DeleteFileW(stateToDelete.c_str());
-    NotifyChanged();
+    NotifyChanged(true);
 }
 
 void DownloadManager::DeleteFileAndRemove(int id, bool permanent) {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "DELETE_FILE", std::to_string(id), permanent ? "1" : "0" }, resp, true);
+        PullRemoteState(false);
+        return;
+    }
     if (id >= kTorrentIdBase) {
         if (m_core) {
             m_core->TorrentDelete(id - kTorrentIdBase, true);
-            NotifyChanged();
+            NotifyChanged(true);
         }
         return;
     }
@@ -1991,10 +2481,16 @@ void DownloadManager::DeleteFileAndRemove(int id, bool permanent) {
             }
         }
     }
-    NotifyChanged();
+    NotifyChanged(true);
 }
 
 void DownloadManager::ClearFinished() {
+    if (m_isClientProxy) {
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "CLEAR_FINISHED" }, resp, true);
+        PullRemoteState(false);
+        return;
+    }
     if (m_core) {
         auto torrents = m_core->TorrentList();
         for (const auto& t : torrents) {
@@ -2015,10 +2511,14 @@ void DownloadManager::ClearFinished() {
         );
         SaveHistoryLocked();
     }
-    NotifyChanged();
+    NotifyChanged(true);
 }
 
 std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
+    if (m_isClientProxy) {
+        std::lock_guard<std::mutex> lk(m_cacheMutex);
+        return m_cachedSnapshots;
+    }
     std::vector<DownloadItemSnapshot> out;
     if (m_core) {
         auto torrents = m_core->TorrentList();
@@ -2059,6 +2559,7 @@ std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
         DownloadItemSnapshot s;
         s.id = t->id;
         s.url = t->url;
+        s.sourcePageUrl = t->sourcePageUrl;
         s.filename = t->filename;
         s.savePath = t->savePath;
         s.status = static_cast<DownloadStatus>(t->status.load());
@@ -2066,6 +2567,7 @@ std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
         s.downloadedBytes = t->downloadedBytes.load();
         s.speedBytesPerSec = t->speedBytesPerSec.load();
         s.activeConnections = t->activeConnections.load();
+        s.isYouTube = !t->ytFormat.empty();
         if (s.status == DownloadStatus::Completed && !s.savePath.empty()) {
             s.fileMissing = (GetFileAttributesW(s.savePath.c_str()) == INVALID_FILE_ATTRIBUTES);
         }
@@ -2084,6 +2586,9 @@ std::vector<DownloadItemSnapshot> DownloadManager::GetSnapshots() const {
 }
 
 bool DownloadManager::HasActiveDownloads() const {
+    if (m_isClientProxy) {
+        return m_cachedHasActive.load();
+    }
     if (m_core) {
         auto torrents = m_core->TorrentList();
         for (const auto& t : torrents) {
@@ -2096,4 +2601,355 @@ bool DownloadManager::HasActiveDownloads() const {
         if (st == DownloadStatus::Connecting || st == DownloadStatus::Downloading) return true;
     }
     return false;
+}
+
+void DownloadManager::StartPipeServer() {
+    if (m_isClientProxy || m_pipeRunning.exchange(true)) return;
+    m_pipeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    m_pipeServerThread = std::thread([this]() { PipeServerLoop(); });
+}
+
+void DownloadManager::StopPipeServer() {
+    if (!m_pipeRunning.exchange(false)) return;
+    if (m_pipeStopEvent) SetEvent(m_pipeStopEvent);
+    if (m_pipeServerThread.joinable()) m_pipeServerThread.join();
+    for (int i = 0; i < 60 && m_activePipeWorkers.load() > 0; ++i) {
+        Sleep(20);
+    }
+    if (m_pipeStopEvent) {
+        CloseHandle(m_pipeStopEvent);
+        m_pipeStopEvent = nullptr;
+    }
+}
+
+void DownloadManager::PipeServerLoop() {
+    std::wstring pipeName = nanami_dl_ipc::GetDownloadsPipeName();
+    HANDLE connectEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!connectEv) return;
+
+    while (m_pipeRunning.load() && !m_shuttingDown.load()) {
+        HANDLE hPipe = CreateNamedPipeW(
+            pipeName.c_str(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES,
+            65536,
+            65536,
+            1000,
+            nullptr
+        );
+        if (hPipe == INVALID_HANDLE_VALUE) {
+            Sleep(100);
+            continue;
+        }
+
+        ResetEvent(connectEv);
+        OVERLAPPED ov{};
+        ov.hEvent = connectEv;
+        bool connected = false;
+        if (ConnectNamedPipe(hPipe, &ov)) {
+            connected = true;
+        } else {
+            DWORD err = GetLastError();
+            if (err == ERROR_PIPE_CONNECTED) {
+                connected = true;
+            } else if (err == ERROR_IO_PENDING) {
+                HANDLE waits[2] = { connectEv, m_pipeStopEvent };
+                DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                if (w == WAIT_OBJECT_0) {
+                    DWORD dummy = 0;
+                    connected = (GetOverlappedResult(hPipe, &ov, &dummy, FALSE) != FALSE);
+                } else {
+                    CancelIoEx(hPipe, &ov);
+                    CloseHandle(hPipe);
+                    break;
+                }
+            }
+        }
+
+        if (!connected) {
+            CloseHandle(hPipe);
+            continue;
+        }
+
+        ++m_activePipeWorkers;
+        std::thread([this, hPipe]() {
+            struct WorkerGuard {
+                std::atomic<int>& cnt;
+                ~WorkerGuard() { --cnt; }
+            } g{ m_activePipeWorkers };
+            HandlePipeClient(hPipe);
+        }).detach();
+    }
+
+    CloseHandle(connectEv);
+}
+
+void DownloadManager::HandlePipeClient(HANDLE hPipe) {
+    std::vector<std::string> req;
+    if (nanami_dl_ipc::ReadPacketOverlapped(hPipe, req, 5000) && !req.empty()) {
+        std::vector<std::string> resp = DispatchRpc(req);
+        nanami_dl_ipc::WritePacketOverlapped(hPipe, resp, 5000);
+        FlushFileBuffers(hPipe);
+    }
+    DisconnectNamedPipe(hPipe);
+    CloseHandle(hPipe);
+}
+
+std::vector<std::string> DownloadManager::DispatchRpc(const std::vector<std::string>& req) {
+    if (req.empty()) return { "ERR" };
+    const std::string& op = req[0];
+
+    if (op == "PING") {
+        return { "OK" };
+    }
+    if (op == "GET_STATE") {
+        auto snaps = GetSnapshots();
+        bool hasAct = HasActiveDownloads();
+        std::vector<std::string> out;
+        out.reserve(8 + snaps.size() * 20);
+        out.push_back("OK");
+        out.push_back(std::to_string(m_stateVersion.load()));
+        out.push_back(m_seedTorrentsOnWifi.load() ? "1" : "0");
+        out.push_back(m_singleNodeMode.load() ? "1" : "0");
+        out.push_back(m_cachedUnmetered.load() ? "1" : "0");
+        out.push_back(hasAct ? "1" : "0");
+        out.push_back(WideToUtf8(GetDownloadsFolder()));
+        out.push_back(std::to_string(snaps.size()));
+        for (const auto& s : snaps) {
+            out.push_back(std::to_string(s.id));
+            out.push_back(WideToUtf8(s.url));
+            out.push_back(WideToUtf8(s.sourcePageUrl));
+            out.push_back(WideToUtf8(s.filename));
+            out.push_back(WideToUtf8(s.savePath));
+            out.push_back(std::to_string(static_cast<int>(s.status)));
+            out.push_back(std::to_string(s.totalBytes));
+            out.push_back(std::to_string(s.downloadedBytes));
+            out.push_back(std::to_string(s.speedBytesPerSec));
+            out.push_back(std::to_string(s.segmentCount));
+            out.push_back(std::to_string(s.activeConnections));
+            out.push_back(WideToUtf8(s.statusDetail));
+            out.push_back(WideToUtf8(s.errorMessage));
+            out.push_back(s.fileMissing ? "1" : "0");
+            out.push_back(s.isYouTube ? "1" : "0");
+            out.push_back(s.isTorrent ? "1" : "0");
+            out.push_back(s.isSeeding ? "1" : "0");
+            out.push_back(std::to_string(s.uploadSpeedBytesPerSec));
+            out.push_back(std::to_string(s.peerCount));
+            std::string segStr;
+            for (size_t i = 0; i < s.segments.size(); ++i) {
+                if (i > 0) segStr.push_back(';');
+                segStr += std::to_string(s.segments[i].start) + "," +
+                          std::to_string(s.segments[i].end) + "," +
+                          std::to_string(s.segments[i].downloaded);
+            }
+            out.push_back(std::move(segStr));
+        }
+        return out;
+    }
+    if (op == "START_HTTP" && req.size() >= 6) {
+        int id = StartDownload(
+            Utf8ToWide(req[1]),
+            Utf8ToWide(req[2]),
+            Utf8ToWide(req[3]),
+            Utf8ToWide(req[4]),
+            Utf8ToWide(req[5])
+        );
+        return { "OK", std::to_string(id) };
+    }
+    if (op == "START_YT" && req.size() >= 4) {
+        int id = StartYouTubeDownload(Utf8ToWide(req[1]), Utf8ToWide(req[2]), Utf8ToWide(req[3]));
+        return { "OK", std::to_string(id) };
+    }
+    if (op == "START_TORRENT" && req.size() >= 2) {
+        int id = StartTorrentDownload(Utf8ToWide(req[1]));
+        return { "OK", std::to_string(id) };
+    }
+    if (op == "REG_EXT" && req.size() >= 6) {
+        std::wstring savePath;
+        int64_t total = _strtoi64(req[3].c_str(), nullptr, 10);
+        DWORD pid = static_cast<DWORD>(std::strtoul(req[5].c_str(), nullptr, 10));
+        int id = RegisterExternalDownload(Utf8ToWide(req[1]), Utf8ToWide(req[2]), total, savePath, nullptr, Utf8ToWide(req[4]));
+        if (id > 0) {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            for (auto& t : m_tasks) {
+                if (t->id == id) { t->ownerPid = pid; break; }
+            }
+        }
+        return { "OK", std::to_string(id), WideToUtf8(savePath) };
+    }
+    if (op == "REATTACH_EXT" && req.size() >= 7) {
+        std::wstring savePath;
+        int id = std::atoi(req[1].c_str());
+        int64_t total = _strtoi64(req[4].c_str(), nullptr, 10);
+        DWORD pid = static_cast<DWORD>(std::strtoul(req[6].c_str(), nullptr, 10));
+        bool ok = ReattachExternalDownload(id, Utf8ToWide(req[2]), Utf8ToWide(req[3]), total, savePath, nullptr, Utf8ToWide(req[5]));
+        if (ok) {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            for (auto& t : m_tasks) {
+                if (t->id == id) { t->ownerPid = pid; break; }
+            }
+            return { "OK", WideToUtf8(savePath) };
+        }
+        return { "ERR" };
+    }
+    if (op == "UPD_EXT" && req.size() >= 5) {
+        int id = std::atoi(req[1].c_str());
+        int64_t dl = _strtoi64(req[2].c_str(), nullptr, 10);
+        int64_t tot = _strtoi64(req[3].c_str(), nullptr, 10);
+        double spd = ParseDoubleSafe(req[4]);
+        bool keep = UpdateExternalDownloadProgress(id, dl, tot, spd);
+        return { "OK", keep ? "0" : "1" };
+    }
+    if (op == "DONE_EXT" && req.size() >= 5) {
+        int id = std::atoi(req[1].c_str());
+        bool ok = (req[2] == "1");
+        bool canc = (req[3] == "1");
+        CompleteExternalDownload(id, ok, canc, Utf8ToWide(req[4]));
+        return { "OK" };
+    }
+    if (op == "OWNER_CLOSED" && req.size() >= 2) {
+        DWORD pid = static_cast<DWORD>(std::strtoul(req[1].c_str(), nullptr, 10));
+        NotifyOwnerClosing(pid);
+        return { "OK" };
+    }
+    if (op == "RECAPTURE" && req.size() >= 6) {
+        int id = std::atoi(req[1].c_str());
+        bool ok = RecaptureDownloadLink(id, Utf8ToWide(req[2]), Utf8ToWide(req[3]), Utf8ToWide(req[4]), Utf8ToWide(req[5]));
+        return { ok ? "OK" : "ERR" };
+    }
+    if (op == "PAUSE" && req.size() >= 2) {
+        PauseDownload(std::atoi(req[1].c_str()));
+        return { "OK" };
+    }
+    if (op == "RESUME" && req.size() >= 2) {
+        ResumeDownload(std::atoi(req[1].c_str()));
+        return { "OK" };
+    }
+    if (op == "CANCEL" && req.size() >= 2) {
+        CancelDownload(std::atoi(req[1].c_str()));
+        return { "OK" };
+    }
+    if (op == "RETRY" && req.size() >= 2) {
+        RetryDownload(std::atoi(req[1].c_str()));
+        return { "OK" };
+    }
+    if (op == "REMOVE" && req.size() >= 2) {
+        RemoveDownload(std::atoi(req[1].c_str()));
+        return { "OK" };
+    }
+    if (op == "DELETE_FILE" && req.size() >= 3) {
+        DeleteFileAndRemove(std::atoi(req[1].c_str()), req[2] == "1");
+        return { "OK" };
+    }
+    if (op == "CLEAR_FINISHED") {
+        ClearFinished();
+        return { "OK" };
+    }
+    if (op == "SET_SEED_WIFI" && req.size() >= 2) {
+        SetSeedTorrentsOnWifi(req[1] == "1");
+        return { "OK" };
+    }
+    if (op == "SET_SINGLE_NODE" && req.size() >= 2) {
+        SetSingleNodeMode(req[1] == "1");
+        return { "OK" };
+    }
+    return { "ERR" };
+}
+
+bool DownloadManager::PullRemoteState(bool allowSpawn) {
+    if (!m_isClientProxy || m_shuttingDown.load()) return false;
+    std::vector<std::string> resp;
+    if (!nanami_dl_ipc::CallDownloadDaemonRpc({ "GET_STATE" }, resp, allowSpawn)) {
+        return false;
+    }
+    if (resp.size() < 8 || resp[0] != "OK") return false;
+
+    uint64_t ver = _strtoui64(resp[1].c_str(), nullptr, 10);
+    bool seedWifi = (resp[2] == "1");
+    bool singleNode = (resp[3] == "1");
+    bool unmetered = (resp[4] == "1");
+    bool hasActive = (resp[5] == "1");
+    std::wstring dlFolder = Utf8ToWide(resp[6]);
+    size_t count = static_cast<size_t>(std::strtoull(resp[7].c_str(), nullptr, 10));
+    if (resp.size() < 8 + count * 20) return false;
+
+    std::vector<DownloadItemSnapshot> items;
+    items.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        size_t base = 8 + i * 20;
+        DownloadItemSnapshot s;
+        s.id = std::atoi(resp[base + 0].c_str());
+        s.url = Utf8ToWide(resp[base + 1]);
+        s.sourcePageUrl = Utf8ToWide(resp[base + 2]);
+        s.filename = Utf8ToWide(resp[base + 3]);
+        s.savePath = Utf8ToWide(resp[base + 4]);
+        s.status = static_cast<DownloadStatus>(std::atoi(resp[base + 5].c_str()));
+        s.totalBytes = _strtoi64(resp[base + 6].c_str(), nullptr, 10);
+        s.downloadedBytes = _strtoi64(resp[base + 7].c_str(), nullptr, 10);
+        s.speedBytesPerSec = ParseDoubleSafe(resp[base + 8]);
+        s.segmentCount = std::atoi(resp[base + 9].c_str());
+        s.activeConnections = std::atoi(resp[base + 10].c_str());
+        s.statusDetail = Utf8ToWide(resp[base + 11]);
+        s.errorMessage = Utf8ToWide(resp[base + 12]);
+        s.fileMissing = (resp[base + 13] == "1");
+        s.isYouTube = (resp[base + 14] == "1");
+        s.isTorrent = (resp[base + 15] == "1");
+        s.isSeeding = (resp[base + 16] == "1");
+        s.uploadSpeedBytesPerSec = ParseDoubleSafe(resp[base + 17]);
+        s.peerCount = std::atoi(resp[base + 18].c_str());
+        const std::string& segPacked = resp[base + 19];
+        size_t p = 0;
+        while (p < segPacked.size()) {
+            size_t semi = segPacked.find(';', p);
+            std::string tok = (semi == std::string::npos) ? segPacked.substr(p) : segPacked.substr(p, semi - p);
+            size_t c1 = tok.find(',');
+            size_t c2 = (c1 == std::string::npos) ? std::string::npos : tok.find(',', c1 + 1);
+            if (c1 != std::string::npos && c2 != std::string::npos) {
+                SegmentSnapshot seg;
+                seg.start = _strtoi64(tok.substr(0, c1).c_str(), nullptr, 10);
+                seg.end = _strtoi64(tok.substr(c1 + 1, c2 - c1 - 1).c_str(), nullptr, 10);
+                seg.downloaded = _strtoi64(tok.substr(c2 + 1).c_str(), nullptr, 10);
+                s.segments.push_back(seg);
+            }
+            if (semi == std::string::npos) break;
+            p = semi + 1;
+        }
+        items.push_back(std::move(s));
+    }
+
+    m_seedTorrentsOnWifi.store(seedWifi);
+    m_singleNodeMode.store(singleNode);
+    m_cachedUnmetered.store(unmetered);
+    m_cachedHasActive.store(hasActive);
+    {
+        std::lock_guard<std::mutex> lk(m_cacheMutex);
+        m_cachedSnapshots = std::move(items);
+        if (!dlFolder.empty()) m_cachedDownloadsFolder = std::move(dlFolder);
+    }
+
+    uint64_t prevVer = m_lastRemoteVersion.exchange(ver);
+    if (prevVer != ver || hasActive) {
+        if (m_onChanged && !m_shuttingDown.load()) {
+            m_onChanged();
+        }
+    }
+    return true;
+}
+
+void DownloadManager::ClientSyncLoop() {
+    // Initial sync with daemon spawn allowed
+    PullRemoteState(true);
+    while (!m_shuttingDown.load()) {
+        int waitMs = m_cachedHasActive.load() ? 280 : 3000;
+        {
+            std::unique_lock<std::mutex> lk(m_syncCvMutex);
+            m_syncCv.wait_for(lk, std::chrono::milliseconds(waitMs), [this]() {
+                return m_syncRequested || m_shuttingDown.load();
+            });
+            m_syncRequested = false;
+        }
+        if (m_shuttingDown.load()) break;
+        PullRemoteState(false);
+    }
 }

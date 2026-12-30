@@ -34,6 +34,7 @@
 #include "context_menu.h"
 #include "core_bridge.h"
 #include "default_browser.h"
+#include "download_ipc.h"
 #include "download_manager.h"
 #include "downloads_panel.h"
 #include "element_mods.h"
@@ -65,6 +66,12 @@ constexpr UINT WM_APP_TRAY_ICON = WM_APP + 90;
 constexpr UINT kTrayCmdOpenSpotlight = 9101;
 constexpr UINT kTrayCmdNewWindow = 9102;
 constexpr UINT kTrayCmdQuit = 9103;
+constexpr UINT WM_APP_DL_TRAY_ICON = WM_APP + 91;
+constexpr UINT WM_APP_DL_DAEMON_DONE = WM_APP + 92;
+constexpr UINT kDlTrayCmdOpenBrowser = 9201;
+constexpr UINT kDlTrayCmdOpenFolder = 9202;
+constexpr UINT kDlTrayCmdQuit = 9203;
+constexpr UINT_PTR kDownloadDaemonPollTimerId = 4201;
 
 void EnsureSpotlightDaemonRunning();
 void StopSpotlightDaemon();
@@ -1052,10 +1059,9 @@ public:
             if (IsWindow(m_hwnd)) {
                 PostMessageW(m_hwnd, WM_APP_DOWNLOADS_CHANGED, 0, 0);
             }
-        });
-        m_downloadManager->SetCoreBridge(&m_core);
+        }, /*daemonHost=*/false);
         bool savedSeedWifi = LoadSeedTorrentsOnWifiEnabled();
-        m_downloadManager->SetSeedTorrentsOnWifi(savedSeedWifi);
+        bool savedSingleNode = LoadSingleNodeDownloadEnabled();
         m_downloads = std::make_unique<DownloadsPanel>(
             *m_downloadManager,
             [this](int id, int act) { HandleDownloadAction(id, act); },
@@ -1107,10 +1113,17 @@ public:
                     m_downloadManager->SetSeedTorrentsOnWifi(seedOnWifi);
                 }
             },
+            [this](bool singleNode) {
+                SaveSingleNodeDownloadEnabled(singleNode);
+                if (m_downloadManager) {
+                    m_downloadManager->SetSingleNodeMode(singleNode);
+                }
+            },
             [this]() { FocusWebView(); }
         );
         m_downloads->Create(m_hInstance, m_hwnd);
         m_downloads->SetSeedTorrentsOnWifi(savedSeedWifi);
+        m_downloads->SetSingleNodeMode(savedSingleNode);
 
         m_prompt = std::make_unique<PromptCard>();
         m_prompt->Create(m_hInstance, m_hwnd);
@@ -1373,11 +1386,103 @@ private:
         }
     }
 
+    static std::wstring ExtractOriginFromUrl(const std::wstring& url) {
+        size_t pos = url.find(L"://");
+        if (pos == std::wstring::npos) return {};
+        std::wstring scheme = url.substr(0, pos);
+        for (auto& c : scheme) c = static_cast<wchar_t>(towlower(c));
+        if (scheme != L"http" && scheme != L"https") return {};
+        size_t hostStart = pos + 3;
+        size_t hostEnd = url.find_first_of(L"/?#", hostStart);
+        std::wstring auth = (hostEnd == std::wstring::npos) ? url.substr(hostStart) : url.substr(hostStart, hostEnd - hostStart);
+        if (auth.empty()) return {};
+        return scheme + L"://" + auth + L"/";
+    }
+
+    void SyncRecaptureBannerToPage() {
+        if (!m_webview || m_isStartPage || m_isShowingErrorPage) return;
+        if (m_recaptureDownloadId <= 0) {
+            m_webview->ExecuteScript(L"(() => { const b = document.getElementById('nanami-recapture-banner'); if (b) b.remove(); })();", nullptr);
+            return;
+        }
+        std::wstring safeName = EscapeJsString(m_recaptureFilename.empty() ? L"download" : m_recaptureFilename);
+        std::wstring js =
+            L"(() => {"
+            L"let b = document.getElementById('nanami-recapture-banner');"
+            L"if (!b) {"
+            L"  b = document.createElement('div');"
+            L"  b.id = 'nanami-recapture-banner';"
+            L"  b.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2147483647;background:#14161D;color:#F5F6FA;border:1px solid #3E91FF;border-radius:14px;padding:10px 14px;box-shadow:0 12px 32px rgba(0,0,0,0.6);display:flex;align-items:center;gap:12px;font-family:\"Plus Jakarta Sans\",\"Segoe UI\",system-ui,sans-serif;font-size:12.5px;max-width:min(540px,calc(100vw - 32px));';"
+            L"  const txt = document.createElement('span');"
+            L"  txt.id = 'nanami-recapture-text';"
+            L"  txt.style.cssText = 'flex:1;line-height:1.35;';"
+            L"  const btn = document.createElement('button');"
+            L"  btn.type = 'button';"
+            L"  btn.textContent = 'Cancel';"
+            L"  btn.style.cssText = 'flex-shrink:0;background:#242834;color:#F5F6FA;border:1px solid #363C4E;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;';"
+            L"  btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); b.remove(); if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage('RECAPTURE_CANCEL:'); });"
+            L"  b.appendChild(txt); b.appendChild(btn);"
+            L"  (document.body || document.documentElement).appendChild(b);"
+            L"}"
+            L"const t = document.getElementById('nanami-recapture-text');"
+            L"if (t) t.textContent = 'Recapturing link for " + safeName + L" - click the download link on this page to resume.';"
+            L"})();";
+        m_webview->ExecuteScript(js.c_str(), nullptr);
+    }
+
+    void CancelRecaptureMode() {
+        m_recaptureDownloadId = 0;
+        m_recaptureFilename.clear();
+        if (m_downloads) m_downloads->SetRecapturingDownloadId(0);
+        SyncRecaptureBannerToPage();
+    }
+
+    void StartRecaptureDownload(int id) {
+        if (!m_downloadManager || id <= 0 || id >= DownloadManager::kTorrentIdBase) return;
+        if (m_recaptureDownloadId == id) {
+            CancelRecaptureMode();
+            if (m_downloads && m_downloads->IsVisible()) m_downloads->RefreshLive();
+            return;
+        }
+        auto snaps = m_downloadManager->GetSnapshots();
+        for (const auto& s : snaps) {
+            if (s.id != id) continue;
+            if (s.isTorrent || s.isYouTube) return;
+            if (s.status == DownloadStatus::Connecting || s.status == DownloadStatus::Downloading) {
+                m_downloadManager->PauseDownload(id);
+            }
+            m_recaptureDownloadId = id;
+            m_recaptureFilename = s.filename;
+            if (m_downloads) {
+                m_downloads->SetRecapturingDownloadId(id);
+                if (m_downloads->IsVisible()) m_downloads->Hide();
+            }
+            std::wstring targetSite = !s.sourcePageUrl.empty() ? s.sourcePageUrl : ExtractOriginFromUrl(s.url);
+            if (!targetSite.empty()) {
+                if (!m_isStartPage && !m_isShowingErrorPage && m_currentUrl == targetSite) {
+                    SyncRecaptureBannerToPage();
+                    FocusWebView();
+                } else {
+                    NavigateTo(targetSite);
+                }
+            } else {
+                ShowWindowsNotification(L"Recapture download link", L"Open the download page and click the download link to resume " + s.filename + L".");
+                OpenSpotlight();
+            }
+            return;
+        }
+    }
+
     void HandleDownloadAction(int id, int act) {
         if (!m_downloadManager) return;
+        if (act == 11) { StartRecaptureDownload(id); return; }
         if (act == 1) { m_downloadManager->PauseDownload(id); return; }
         if (act == 2) { m_downloadManager->ResumeDownload(id); return; }
-        if (act == 3) { m_downloadManager->CancelDownload(id); return; }
+        if (act == 3) {
+            if (m_recaptureDownloadId == id) CancelRecaptureMode();
+            m_downloadManager->CancelDownload(id);
+            return;
+        }
         if (act == 4) { m_downloadManager->RetryDownload(id); return; }
 
         auto snaps = m_downloadManager->GetSnapshots();
@@ -1467,9 +1572,10 @@ private:
         InvalidateRailOnly();
     }
 
-    void StartSplitDownloadWithCookies(const std::wstring& url, const std::wstring& suggestedFilename) {
+    void StartSplitDownloadWithCookies(const std::wstring& url, const std::wstring& suggestedFilename, int recaptureId = 0) {
         if (!m_downloadManager || url.empty()) return;
         std::wstring ua = ComposeUserAgent(m_mobileSiteMode ? 4 : m_devicePresetIndex, m_browserPresetIndex);
+        std::wstring sourcePage = m_isStartPage ? L"" : m_currentUrl;
         if (m_webview2) {
             ICoreWebView2CookieManager* cm = nullptr;
             if (SUCCEEDED(m_webview2->get_CookieManager(&cm)) && cm) {
@@ -1477,7 +1583,7 @@ private:
                     ICoreWebView2GetCookiesCompletedHandler,
                     HRESULT,
                     ICoreWebView2CookieList*
-                >([this, url, suggestedFilename, ua](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+                >([this, url, suggestedFilename, ua, sourcePage, recaptureId](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
                     std::wstring cookieHdr;
                     if (SUCCEEDED(hr) && list) {
                         UINT count = 0;
@@ -1499,10 +1605,16 @@ private:
                             }
                         }
                     }
-                    m_downloadManager->StartDownload(url, suggestedFilename, ua, cookieHdr);
+                    if (recaptureId > 0) {
+                        m_downloadManager->RecaptureDownloadLink(recaptureId, url, ua, cookieHdr, sourcePage);
+                    } else {
+                        m_downloadManager->StartDownload(url, suggestedFilename, ua, cookieHdr, sourcePage);
+                    }
                     if (m_downloads && !m_downloads->IsVisible()) {
                         HideAllOverlays();
-                        m_downloads->Show(RailWidth());
+                        m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+                    } else if (m_downloads) {
+                        m_downloads->RefreshLive();
                     }
                     return S_OK;
                 });
@@ -1512,10 +1624,16 @@ private:
                 return;
             }
         }
-        m_downloadManager->StartDownload(url, suggestedFilename, ua, L"");
+        if (recaptureId > 0) {
+            m_downloadManager->RecaptureDownloadLink(recaptureId, url, ua, L"", sourcePage);
+        } else {
+            m_downloadManager->StartDownload(url, suggestedFilename, ua, L"", sourcePage);
+        }
         if (m_downloads && !m_downloads->IsVisible()) {
             HideAllOverlays();
-            m_downloads->Show(RailWidth());
+            m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+        } else if (m_downloads) {
+            m_downloads->RefreshLive();
         }
     }
 
@@ -1989,6 +2107,9 @@ private:
             bool seedNonMetered = m_downloadManager
                 ? m_downloadManager->IsSeedTorrentsOnWifiEnabled()
                 : LoadSeedTorrentsOnWifiEnabled();
+            bool singleNodeDl = m_downloadManager
+                ? m_downloadManager->IsSingleNodeModeEnabled()
+                : LoadSingleNodeDownloadEnabled();
             SearchEngineEntry activeEng = GetActiveSearchEngine();
             auto engines = LoadSearchEngines();
             auto learned = LoadLearnedSiteSearches();
@@ -2025,6 +2146,7 @@ private:
                 << ",\"useOsAutofill\":" << (m_useOsAutofill ? "true" : "false")
                 << ",\"lanSync\":" << (m_lanSyncEnabled ? "true" : "false")
                 << ",\"seedTorrentsOnNonMetered\":" << (seedNonMetered ? "true" : "false")
+                << ",\"singleNodeDownload\":" << (singleNodeDl ? "true" : "false")
                 << ",\"agentBridge\":" << (m_agentBridgeEnabled ? "true" : "false")
                 << "}"
                 << ",\"shield\":{"
@@ -2166,6 +2288,12 @@ private:
                 if (m_downloadManager) m_downloadManager->SetSeedTorrentsOnWifi(bv);
                 if (m_downloads) m_downloads->SetSeedTorrentsOnWifi(bv);
                 applied.push_back("seedTorrentsOnNonMetered");
+            }
+            if (TryJsonBool(cmd->body, "singleNodeDownload", bv)) {
+                SaveSingleNodeDownloadEnabled(bv);
+                if (m_downloadManager) m_downloadManager->SetSingleNodeMode(bv);
+                if (m_downloads) m_downloads->SetSingleNodeMode(bv);
+                applied.push_back("singleNodeDownload");
             }
             if (TryJsonBool(cmd->body, "youtubeAdblock", bv)) {
                 if (bv != m_youtubeAdblockEnabled) {
@@ -2492,7 +2620,9 @@ private:
             oss << "{\"ok\":true"
                 << ",\"downloadsFolder\":" << jstr(m_downloadManager->GetDownloadsFolder())
                 << ",\"seedOnNonMetered\":" << (m_downloadManager->IsSeedTorrentsOnWifiEnabled() ? "true" : "false")
+                << ",\"singleNodeDownload\":" << (m_downloadManager->IsSingleNodeModeEnabled() ? "true" : "false")
                 << ",\"unmeteredNetwork\":" << (m_downloadManager->IsWifiUnmeteredForSeeding() ? "true" : "false")
+                << ",\"recapturingId\":" << m_recaptureDownloadId
                 << ",\"count\":" << snaps.size()
                 << ",\"items\":[";
             for (size_t i = 0; i < snaps.size(); ++i) {
@@ -2501,6 +2631,7 @@ private:
                 oss << "{\"id\":" << d.id
                     << ",\"filename\":" << jstr(d.filename)
                     << ",\"url\":" << jstr(d.url)
+                    << ",\"sourcePageUrl\":" << jstr(d.sourcePageUrl)
                     << ",\"savePath\":" << jstr(d.savePath)
                     << ",\"status\":\"" << DownloadStatusLabel(d.status) << "\""
                     << ",\"downloadedBytes\":" << d.downloadedBytes
@@ -2583,6 +2714,7 @@ private:
             else if (action == "cancel") m_downloadManager->CancelDownload(id);
             else if (action == "retry") m_downloadManager->RetryDownload(id);
             else if (action == "remove") m_downloadManager->RemoveDownload(id);
+            else if (action == "recapture") StartRecaptureDownload(id);
             else {
                 finish("{\"ok\":false,\"error\":\"invalid_action\"}");
                 return;
@@ -5309,12 +5441,26 @@ html:not(.nanami-has-kg) #rhs {
                 }
 
                 bool isHttp = (uri.rfind(L"http://", 0) == 0 || uri.rfind(L"https://", 0) == 0);
-                if (isHttp && !isLikelySingleUseLink(uri)) {
+                int activeRecaptureId = 0;
+                bool recaptureHasPartial = false;
+                if (m_recaptureDownloadId > 0 && isHttp && m_downloadManager) {
+                    activeRecaptureId = m_recaptureDownloadId;
+                    for (const auto& s : m_downloadManager->GetSnapshots()) {
+                        if (s.id == activeRecaptureId && s.downloadedBytes > 0) {
+                            recaptureHasPartial = true;
+                            break;
+                        }
+                    }
+                    CancelRecaptureMode();
+                }
+
+                bool singleUse = isLikelySingleUseLink(uri);
+                if (isHttp && (!singleUse || recaptureHasPartial)) {
                     m_lastDownloadCancelTick = GetTickCount64();
                     args->put_Handled(TRUE);
                     args->put_Cancel(TRUE);
                     if (op) op->Release();
-                    StartSplitDownloadWithCookies(uri, suggestedName);
+                    StartSplitDownloadWithCookies(uri, suggestedName, activeRecaptureId);
                     return S_OK;
                 }
 
@@ -5324,6 +5470,7 @@ html:not(.nanami-has-kg) #rhs {
                     args->put_Handled(TRUE);
                     op->AddRef();
                     std::wstring savePath;
+                    std::wstring sourcePage = m_isStartPage ? L"" : m_currentUrl;
                     struct NativeDlTracker {
                         ICoreWebView2DownloadOperation* op = nullptr;
                         int dlId = 0;
@@ -5338,15 +5485,29 @@ html:not(.nanami-has-kg) #rhs {
                     tracker->op = op;
                     tracker->prevTick = GetTickCount64();
 
-                    tracker->dlId = m_downloadManager->RegisterExternalDownload(
-                        uri,
-                        suggestedName,
-                        totalBytes,
-                        savePath,
-                        [tracker]() {
-                            if (tracker->op) tracker->op->Cancel();
-                        }
-                    );
+                    if (activeRecaptureId > 0 && m_downloadManager->ReattachExternalDownload(
+                            activeRecaptureId,
+                            uri,
+                            suggestedName,
+                            totalBytes,
+                            savePath,
+                            [tracker]() {
+                                if (tracker->op) tracker->op->Cancel();
+                            },
+                            sourcePage)) {
+                        tracker->dlId = activeRecaptureId;
+                    } else {
+                        tracker->dlId = m_downloadManager->RegisterExternalDownload(
+                            uri,
+                            suggestedName,
+                            totalBytes,
+                            savePath,
+                            [tracker]() {
+                                if (tracker->op) tracker->op->Cancel();
+                            },
+                            sourcePage
+                        );
+                    }
                     if (!savePath.empty()) {
                         args->put_ResultFilePath(savePath.c_str());
                     }
@@ -5368,8 +5529,10 @@ html:not(.nanami-has-kg) #rhs {
                             tracker->speed = (tracker->speed <= 0.1) ? inst : (tracker->speed * 0.6 + inst * 0.4);
                             tracker->prevBytes = rec;
                             tracker->prevTick = now;
+                            if (!m_downloadManager->UpdateExternalDownloadProgress(tracker->dlId, rec, tot, tracker->speed)) {
+                                sender->Cancel();
+                            }
                         }
-                        m_downloadManager->UpdateExternalDownloadProgress(tracker->dlId, rec, tot, tracker->speed);
                         return S_OK;
                     });
                     op->add_BytesReceivedChanged(bytesCb, &bTok);
@@ -5744,6 +5907,7 @@ html:not(.nanami-has-kg) #rhs {
             InjectUserScripts(true);
             PushAutofillAccountsForCurrentPage();
             PushElementModsForCurrentPage();
+            SyncRecaptureBannerToPage();
             if (!m_isStartPage && !m_isShowingErrorPage && !m_currentUrl.empty()) {
                 RecordHistoryVisit(m_currentTitle, m_currentUrl);
                 m_core.SyncAnnounce(m_currentUrl, m_currentTitle);
@@ -5771,6 +5935,7 @@ html:not(.nanami-has-kg) #rhs {
             }
             PushAutofillAccountsForCurrentPage();
             PushElementModsForCurrentPage();
+            SyncRecaptureBannerToPage();
             ProbeSiteSearchOnPage();
             InvalidateRailOnly();
             return S_OK;
@@ -5987,6 +6152,8 @@ html:not(.nanami-has-kg) #rhs {
                     }
                 } else if (msg.rfind(L"WHATS_NEW_DISMISS:", 0) == 0) {
                     SaveDismissedWhatsNewBuildCode(GetInstalledBuildCode());
+                } else if (msg.rfind(L"RECAPTURE_CANCEL:", 0) == 0) {
+                    CancelRecaptureMode();
                 } else if (msg.rfind(L"SITE_SEARCH:", 0) == 0) {
                     HandleSiteSearchDetectedMessage(msg.substr(12));
                 } else if (msg.rfind(L"FIND_RESULT:", 0) == 0) {
@@ -7877,6 +8044,10 @@ html:not(.nanami-has-kg) #rhs {
                             EnsureSpotlightDaemonRunning();
                         }).detach();
                     }
+                    if (sr->ok && m_downloadManager && !m_downloadManager->HasActiveDownloads()) {
+                        HWND hDlDaemon = FindWindowW(nanami_dl_ipc::kDownloadDaemonClassName, nullptr);
+                        if (hDlDaemon) PostMessageW(hDlDaemon, WM_CLOSE, 0, 0);
+                    }
                     if (m_prompt) {
                         if (sr->ok) {
                             m_prompt->Show(
@@ -7986,10 +8157,15 @@ html:not(.nanami-has-kg) #rhs {
             case WM_DESTROY:
                 ClearWindowsNotificationTray();
                 if (!m_isFullscreen) SaveWindowState(hwnd);
+                if (m_downloadManager) m_downloadManager->NotifyOwnerClosing(GetCurrentProcessId());
                 if (m_agentBridge) m_agentBridge->Stop();
                 if (m_prompt) m_prompt->DismissCancel();
                 PostQuitMessage(0);
                 return 0;
+        }
+        if (msg != 0 && msg == nanami_dl_ipc::GetDownloadsBroadcastMessage()) {
+            if (m_downloadManager) m_downloadManager->RequestRemoteRefresh();
+            return 0;
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
@@ -8066,6 +8242,8 @@ html:not(.nanami-has-kg) #rhs {
     bool m_extInstallBusy = false;
     std::unique_ptr<DownloadManager> m_downloadManager;
     std::unique_ptr<DownloadsPanel> m_downloads;
+    int m_recaptureDownloadId = 0;
+    std::wstring m_recaptureFilename;
     std::unique_ptr<TranslatePanel> m_translate;
     std::unique_ptr<FindBar> m_findBar;
     std::unique_ptr<PromptCard> m_prompt;
@@ -8344,6 +8522,217 @@ int RunSpotlightDaemon(HINSTANCE hInstance) {
     return static_cast<int>(msg.wParam);
 }
 
+struct DownloadDaemonState {
+    HWND hwnd = nullptr;
+    HINSTANCE hInstance = nullptr;
+    NOTIFYICONDATAW nid{};
+    bool trayAdded = false;
+    int idleTicks = 0;
+    ULONGLONG lastBalloonTick = 0;
+    CoreBridge core;
+    std::unique_ptr<DownloadManager> manager;
+
+    void UpdateBackgroundTray(bool show, const std::wstring& tip) {
+        if (!hwnd) return;
+        if (show) {
+            nid.cbSize = sizeof(nid);
+            nid.hWnd = hwnd;
+            nid.uID = 2;
+            nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            nid.uCallbackMessage = WM_APP_DL_TRAY_ICON;
+            nid.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
+            wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
+            if (trayAdded) {
+                Shell_NotifyIconW(NIM_MODIFY, &nid);
+            } else {
+                trayAdded = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
+            }
+        } else if (trayAdded) {
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+            trayAdded = false;
+        }
+    }
+
+    void ShowCompletionBalloon(const std::wstring& filename) {
+        if (!hwnd) return;
+        if (FindWindowW(kMainClassName, nullptr) != nullptr) return;
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd;
+        nid.uID = 2;
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_INFO;
+        nid.uCallbackMessage = WM_APP_DL_TRAY_ICON;
+        nid.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
+        nid.hBalloonIcon = nid.hIcon;
+        nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        wcsncpy_s(nid.szTip, L"Nanami Downloads", _TRUNCATE);
+        wcsncpy_s(nid.szInfoTitle, L"Download complete", _TRUNCATE);
+        wcsncpy_s(nid.szInfo, filename.c_str(), _TRUNCATE);
+        if (trayAdded) {
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
+        } else {
+            trayAdded = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
+        }
+        lastBalloonTick = GetTickCount64();
+    }
+};
+
+LRESULT CALLBACK DownloadDaemonWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    DownloadDaemonState* st = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        st = reinterpret_cast<DownloadDaemonState*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+    } else {
+        st = reinterpret_cast<DownloadDaemonState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (!st) return DefWindowProcW(hwnd, msg, wParam, lParam);
+
+    switch (msg) {
+        case WM_TIMER:
+            if (wParam == kDownloadDaemonPollTimerId) {
+                bool anyBrowser = (FindWindowW(kMainClassName, nullptr) != nullptr);
+                bool hasActive = st->manager && st->manager->HasActiveDownloads();
+                if (!anyBrowser && hasActive) {
+                    st->idleTicks = 0;
+                    int activeCount = 0;
+                    if (st->manager) {
+                        for (const auto& s : st->manager->GetSnapshots()) {
+                            if (s.status == DownloadStatus::Connecting || s.status == DownloadStatus::Downloading || s.isSeeding) {
+                                ++activeCount;
+                            }
+                        }
+                    }
+                    std::wstring tip = L"Nanami Downloads (" + std::to_wstring((std::max)(1, activeCount)) + L" active in background)";
+                    st->UpdateBackgroundTray(true, tip);
+                } else if (anyBrowser) {
+                    st->idleTicks = 0;
+                    st->UpdateBackgroundTray(false, L"");
+                } else {
+                    bool balloonRecent = (st->lastBalloonTick != 0 && (GetTickCount64() - st->lastBalloonTick) < 10000);
+                    if (!balloonRecent) {
+                        st->UpdateBackgroundTray(false, L"");
+                        if (++st->idleTicks >= 8) {
+                            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        }
+                    }
+                }
+            }
+            return 0;
+
+        case WM_APP_DL_DAEMON_DONE: {
+            auto* fname = reinterpret_cast<std::wstring*>(lParam);
+            if (fname) {
+                st->ShowCompletionBalloon(*fname);
+                delete fname;
+            }
+            return 0;
+        }
+
+        case WM_APP_DL_TRAY_ICON:
+            if (lParam == WM_LBUTTONUP) {
+                SpawnNanamiProcess(L"");
+            } else if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                HMENU menu = CreatePopupMenu();
+                if (menu) {
+                    AppendMenuW(menu, MF_STRING, kDlTrayCmdOpenBrowser, L"Open Nanami Browser");
+                    AppendMenuW(menu, MF_STRING, kDlTrayCmdOpenFolder, L"Open Downloads folder");
+                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(menu, MF_STRING, kDlTrayCmdQuit, L"Pause & stop background downloads");
+                    SetForegroundWindow(hwnd);
+                    UINT cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, nullptr);
+                    DestroyMenu(menu);
+                    if (cmd == kDlTrayCmdOpenBrowser) {
+                        SpawnNanamiProcess(L"");
+                    } else if (cmd == kDlTrayCmdOpenFolder && st->manager) {
+                        std::wstring dir = st->manager->GetDownloadsFolder();
+                        ShellExecuteW(hwnd, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    } else if (cmd == kDlTrayCmdQuit) {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            return 0;
+
+        case WM_QUERYENDSESSION:
+            return TRUE;
+
+        case WM_ENDSESSION:
+            if (wParam) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+
+        case WM_CLOSE:
+            KillTimer(hwnd, kDownloadDaemonPollTimerId);
+            st->UpdateBackgroundTray(false, L"");
+            DestroyWindow(hwnd);
+            return 0;
+
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+int RunDownloadDaemon(HINSTANCE hInstance) {
+    HANDLE hMutex = CreateMutexW(nullptr, TRUE, nanami_dl_ipc::kDownloadDaemonMutexName);
+    if (!hMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (hMutex) CloseHandle(hMutex);
+        return 0;
+    }
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DownloadDaemonWndProc;
+    wc.hInstance = hInstance;
+    wc.lpszClassName = nanami_dl_ipc::kDownloadDaemonClassName;
+    RegisterClassExW(&wc);
+
+    DownloadDaemonState state;
+    state.hInstance = hInstance;
+    state.hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        nanami_dl_ipc::kDownloadDaemonClassName,
+        L"Nanami Downloads",
+        WS_POPUP,
+        0, 0, 0, 0,
+        nullptr, nullptr, hInstance, &state
+    );
+    if (!state.hwnd) {
+        ReleaseMutex(hMutex);
+        CloseHandle(hMutex);
+        return 1;
+    }
+
+    state.manager = std::make_unique<DownloadManager>([]() {}, /*daemonHost=*/true);
+    state.manager->SetCoreBridge(&state.core);
+    state.manager->SetCompletionCallback([hwnd = state.hwnd](const std::wstring& filename) {
+        if (IsWindow(hwnd)) {
+            auto* copy = new std::wstring(filename);
+            if (!PostMessageW(hwnd, WM_APP_DL_DAEMON_DONE, 0, reinterpret_cast<LPARAM>(copy))) {
+                delete copy;
+            }
+        }
+    });
+    state.manager->StartPipeServer();
+    SetTimer(state.hwnd, kDownloadDaemonPollTimerId, 2000, nullptr);
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    if (state.manager) {
+        state.manager->StopPipeServer();
+        state.manager.reset();
+    }
+    ReleaseMutex(hMutex);
+    CloseHandle(hMutex);
+    return static_cast<int>(msg.wParam);
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
@@ -8360,6 +8749,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     CleanupStagedUpdateBackups();
 
     bool spotlightDaemonMode = false;
+    bool downloadDaemonMode = false;
     std::wstring initialUrl;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -8368,6 +8758,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             std::wstring arg(argv[i]);
             if (arg == L"--spotlight-daemon") {
                 spotlightDaemonMode = true;
+                break;
+            }
+            if (arg == L"--download-daemon") {
+                downloadDaemonMode = true;
                 break;
             }
             if (arg == L"--register-default") {
@@ -8390,8 +8784,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         CoUninitialize();
         return code;
     }
+    if (downloadDaemonMode) {
+        int code = RunDownloadDaemon(hInstance);
+        Gdiplus::GdiplusShutdown(gdipToken);
+        CoUninitialize();
+        return code;
+    }
 
     RegisterDefaultBrowserHKCU();
+    nanami_dl_ipc::EnsureDownloadDaemonProcess();
     if (LoadGlobalSpotlightEnabled()) {
         SetGlobalSpotlightStartupRegistered(true);
         EnsureSpotlightDaemonRunning();

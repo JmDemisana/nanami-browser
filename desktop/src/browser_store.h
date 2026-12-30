@@ -99,6 +99,8 @@ bool LoadSkipTimersEnabled();
 void SaveSkipTimersEnabled(bool enabled);
 bool LoadSeedTorrentsOnWifiEnabled();
 void SaveSeedTorrentsOnWifiEnabled(bool enabled);
+bool LoadSingleNodeDownloadEnabled();
+void SaveSingleNodeDownloadEnabled(bool enabled);
 
 // History & Bookmarks persistence
 void RecordHistoryVisit(const std::wstring& title, const std::wstring& url);

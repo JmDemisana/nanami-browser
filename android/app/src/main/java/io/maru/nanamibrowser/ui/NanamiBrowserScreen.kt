@@ -3033,9 +3033,24 @@ fun NanamiBrowserScreen(
 
     val downloadsList by NanamiDownloadManager.downloads.collectAsState()
     val seedTorrentsOnWifi by NanamiDownloadManager.seedTorrentsOnWifi.collectAsState()
+    val singleNodeDownload by NanamiDownloadManager.singleNodeDownload.collectAsState()
     val onWifiNetwork by NanamiDownloadManager.onWifiNetwork.collectAsState()
+    var recaptureTargetId by remember { mutableStateOf<Int?>(null) }
+    var recaptureTargetName by remember { mutableStateOf("") }
+    var askedDownloadNotifPerm by remember { mutableStateOf(false) }
     val hasActiveDownloads = remember(downloadsList) {
         downloadsList.any { it.status == AndroidDownloadStatus.Connecting || it.status == AndroidDownloadStatus.Downloading }
+    }
+
+    fun maybeRequestDownloadNotificationPerm() {
+        if (askedDownloadNotifPerm || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            askedDownloadNotifPerm = true
+            return
+        }
+        if (pendingRuntimePermAction != null) return
+        askedDownloadNotifPerm = true
+        runtimePermLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
     }
 
     LaunchedEffect(Unit) {
@@ -3307,7 +3322,8 @@ fun NanamiBrowserScreen(
             spotlightVisible ||
             activeDrawer != ActiveDrawer.None ||
             (!isTablet && mobileRailOpen) ||
-            canGoBack
+            canGoBack ||
+            recaptureTargetId != null
     ) {
         when {
             customFullscreenView != null -> exitFullscreenCustomView()
@@ -3341,6 +3357,10 @@ fun NanamiBrowserScreen(
             activeDrawer != ActiveDrawer.None -> activeDrawer = ActiveDrawer.None
             !isTablet && mobileRailOpen -> mobileRailOpen = false
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
+            recaptureTargetId != null -> {
+                recaptureTargetId = null
+                recaptureTargetName = ""
+            }
         }
     }
 
@@ -3854,18 +3874,48 @@ fun NanamiBrowserScreen(
 
                             setDownloadListener { dlUrl, ua, contentDisposition, mime, _ ->
                                 if (!dlUrl.isNullOrBlank() && (dlUrl.startsWith("http://") || dlUrl.startsWith("https://"))) {
+                                    maybeRequestDownloadNotificationPerm()
                                     val guessedName = android.webkit.URLUtil.guessFileName(dlUrl, contentDisposition, mime)
                                     val cookies = CookieManager.getInstance().getCookie(dlUrl).orEmpty()
+                                    val sourcePage = activePageUrlRef.get().ifBlank { currentUrl }
                                     val isTorrent = mime.equals("application/x-bittorrent", ignoreCase = true) ||
                                         guessedName.endsWith(".torrent", ignoreCase = true) ||
                                         dlUrl.substringBefore('?').substringBefore('#').endsWith(".torrent", ignoreCase = true)
-                                    if (isTorrent) {
+                                    val targetRecaptureId = recaptureTargetId
+                                    if (targetRecaptureId != null && !isTorrent) {
+                                        recaptureTargetId = null
+                                        recaptureTargetName = ""
+                                        val ok = NanamiDownloadManager.recaptureLink(
+                                            context = ctx,
+                                            id = targetRecaptureId,
+                                            newUrl = dlUrl,
+                                            userAgent = ua.orEmpty(),
+                                            cookieHeader = cookies,
+                                            newSourcePageUrl = sourcePage
+                                        )
+                                        if (ok) {
+                                            Toast.makeText(ctx, "Link recaptured, resuming download", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            NanamiDownloadManager.startDownload(
+                                                context = ctx,
+                                                url = dlUrl,
+                                                suggestedFilename = guessedName,
+                                                mimeType = mime.orEmpty(),
+                                                userAgent = ua.orEmpty(),
+                                                cookieHeader = cookies,
+                                                autoOpenWhenDone = guessedName.endsWith(".apk", ignoreCase = true),
+                                                sourcePageUrl = sourcePage
+                                            )
+                                        }
+                                        activeDrawer = ActiveDrawer.Downloads
+                                    } else if (isTorrent) {
                                         NanamiDownloadManager.startTorrentFromUrl(
                                             context = ctx,
                                             url = dlUrl,
                                             userAgent = ua.orEmpty(),
                                             cookieHeader = cookies
                                         )
+                                        activeDrawer = ActiveDrawer.Downloads
                                     } else {
                                         NanamiDownloadManager.startDownload(
                                             context = ctx,
@@ -3874,10 +3924,11 @@ fun NanamiBrowserScreen(
                                             mimeType = mime.orEmpty(),
                                             userAgent = ua.orEmpty(),
                                             cookieHeader = cookies,
-                                            autoOpenWhenDone = guessedName.endsWith(".apk", ignoreCase = true)
+                                            autoOpenWhenDone = guessedName.endsWith(".apk", ignoreCase = true),
+                                            sourcePageUrl = sourcePage
                                         )
+                                        activeDrawer = ActiveDrawer.Downloads
                                     }
-                                    activeDrawer = ActiveDrawer.Downloads
                                 }
                             }
 
@@ -4179,9 +4230,9 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 Cleaner Settings reorganized into 4 focused groups\n" +
-                                "\u2022 Cleaner Microsoft Rewards pages (Edge & Mobile/Bing App cards hidden)\n" +
-                                "\u2022 In-place Rotator-to-Stable rollback support in the built-in updater",
+                            "\u2022 Recapture download link button to resume expired or rotated downloads\n" +
+                                "\u2022 Single-node download toggle in Downloads for single-connection servers\n" +
+                                "\u2022 Downloads stay synced across windows and keep running in the background",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp
@@ -4297,6 +4348,52 @@ fun NanamiBrowserScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Rounded.Close, "Close find", tint = TextMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = recaptureTargetId != null,
+                    enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { it / 2 },
+                    exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xF214161D))
+                            .border(1.dp, OneUiBlue.copy(alpha = 0.78f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (recaptureTargetName.isNotBlank()) {
+                                    "Recapturing link for $recaptureTargetName"
+                                } else {
+                                    "Recapturing download link"
+                                },
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Tap the download link on this page to resume",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        DrawerTabChip("Cancel", false, Modifier) {
+                            recaptureTargetId = null
+                            recaptureTargetName = ""
                         }
                     }
                 }
@@ -4629,7 +4726,11 @@ fun NanamiBrowserScreen(
                         if (downloadsList.isEmpty()) {
                             item {
                                 Text(
-                                    "No downloads yet. Files you download are automatically split into up to 8 fast parallel parts.",
+                                    if (singleNodeDownload) {
+                                        "No downloads yet. Single-node download is enabled (1 connection per download)."
+                                    } else {
+                                        "No downloads yet. Files you download are automatically split into up to 8 fast parallel parts."
+                                    },
                                     color = TextMuted,
                                     fontSize = 12.sp,
                                     modifier = Modifier.padding(12.dp)
@@ -4639,10 +4740,37 @@ fun NanamiBrowserScreen(
                             items(downloadsList, key = { it.id }) { item ->
                                 AndroidDownloadCard(
                                     item = item,
+                                    isRecapturing = (recaptureTargetId == item.id),
+                                    onRecapture = {
+                                        if (recaptureTargetId == item.id) {
+                                            recaptureTargetId = null
+                                            recaptureTargetName = ""
+                                        } else {
+                                            if (item.status == AndroidDownloadStatus.Connecting || item.status == AndroidDownloadStatus.Downloading) {
+                                                NanamiDownloadManager.pause(item.id)
+                                            }
+                                            recaptureTargetId = item.id
+                                            recaptureTargetName = item.filename
+                                            activeDrawer = ActiveDrawer.None
+                                            val targetSite = item.sourcePageUrl.ifBlank { extractOriginUrlMobile(item.url) }
+                                            if (targetSite.startsWith("http://") || targetSite.startsWith("https://")) {
+                                                navigate(targetSite)
+                                            } else {
+                                                spotlightVisible = true
+                                                Toast.makeText(context, "Open the download page and tap the link to resume", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
                                     onPause = { NanamiDownloadManager.pause(item.id) },
-                                    onResume = { NanamiDownloadManager.resume(context, item.id) },
+                                    onResume = {
+                                        maybeRequestDownloadNotificationPerm()
+                                        NanamiDownloadManager.resume(context, item.id)
+                                    },
                                     onCancel = { NanamiDownloadManager.cancel(context, item.id) },
-                                    onRetry = { NanamiDownloadManager.retry(context, item.id) },
+                                    onRetry = {
+                                        maybeRequestDownloadNotificationPerm()
+                                        NanamiDownloadManager.retry(context, item.id)
+                                    },
                                     onOpen = { NanamiDownloadManager.openDownloadedFile(context, item) },
                                     onCopyPath = { NanamiDownloadManager.copyFilePath(context, item) },
                                     onDeleteFile = { permanent ->
@@ -4655,7 +4783,13 @@ fun NanamiBrowserScreen(
                                             },
                                             confirmLabel = if (permanent) "Delete forever" else "Delete file",
                                             isDestructive = true,
-                                            onConfirm = { NanamiDownloadManager.deleteFileAndRemove(context, item.id, permanent) }
+                                            onConfirm = {
+                                                if (recaptureTargetId == item.id) {
+                                                    recaptureTargetId = null
+                                                    recaptureTargetName = ""
+                                                }
+                                                NanamiDownloadManager.deleteFileAndRemove(context, item.id, permanent)
+                                            }
                                         )
                                     },
                                     onRemove = {
@@ -4664,12 +4798,47 @@ fun NanamiBrowserScreen(
                                             message = "Remove \"${item.filename}\" from this list? The downloaded file stays on your device.",
                                             confirmLabel = "Remove",
                                             isDestructive = false,
-                                            onConfirm = { NanamiDownloadManager.remove(context, item.id) }
+                                            onConfirm = {
+                                                if (recaptureTargetId == item.id) {
+                                                    recaptureTargetId = null
+                                                    recaptureTargetName = ""
+                                                }
+                                                NanamiDownloadManager.remove(context, item.id)
+                                            }
                                         )
                                     }
                                 )
                             }
                         }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (singleNodeDownload) MasterOnBg else CardBg)
+                            .clickable { NanamiDownloadManager.setSingleNodeDownload(context, !singleNodeDownload) }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Single-node download",
+                                color = if (singleNodeDownload) OneUiBlue else TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (singleNodeDownload) "Single connection (1 part per download)" else "Multi-part (up to 8 parallel connections)",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OneUiSwitch(
+                            checked = singleNodeDownload,
+                            onCheckedChange = { NanamiDownloadManager.setSingleNodeDownload(context, it) }
+                        )
                     }
                     Row(
                         modifier = Modifier
@@ -7514,10 +7683,23 @@ private fun formatSpeedMobile(bps: Double): String {
     else String.format("%.0f KB/s", bps / 1024.0)
 }
 
+private fun extractOriginUrlMobile(raw: String): String {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+        return ""
+    }
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return ""
+    val scheme = uri.scheme?.lowercase() ?: return ""
+    val authority = uri.encodedAuthority ?: return ""
+    return if (authority.isNotBlank()) "$scheme://$authority/" else ""
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AndroidDownloadCard(
     item: AndroidDownloadSnapshot,
+    isRecapturing: Boolean = false,
+    onRecapture: () -> Unit = {},
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -7678,6 +7860,17 @@ private fun AndroidDownloadCard(
                     DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
                 }
             }
+        }
+
+        val showRecapture = !item.isTorrent && !item.isYouTube &&
+            (item.status != AndroidDownloadStatus.Completed || item.fileMissing)
+        if (showRecapture) {
+            DrawerTabChip(
+                if (isRecapturing) "Waiting for link (Cancel)" else "Recapture download link",
+                isRecapturing,
+                Modifier.fillMaxWidth(),
+                onClick = onRecapture
+            )
         }
 
         val showCopy = item.displayPath.isNotBlank()

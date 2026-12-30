@@ -56,6 +56,7 @@ data class AndroidSegmentProgress(
 data class AndroidDownloadSnapshot(
     val id: Int,
     val url: String,
+    val sourcePageUrl: String = "",
     val filename: String,
     val filePath: String,
     val displayPath: String,
@@ -101,19 +102,21 @@ object NanamiDownloadManager {
 
     private class TaskRuntime(
         val id: Int,
-        val url: String,
+        @Volatile var url: String,
         @Volatile var finalUrl: String,
+        @Volatile var sourcePageUrl: String,
         @Volatile var filename: String,
         @Volatile var filePath: String,
         @Volatile var partPath: String,
         @Volatile var mediaUri: String,
         @Volatile var mimeType: String,
-        val userAgent: String,
-        val cookieHeader: String,
+        @Volatile var userAgent: String,
+        @Volatile var cookieHeader: String,
         val autoOpenWhenDone: Boolean,
         val ytFormat: String = ""
     ) {
         @Volatile var status: AndroidDownloadStatus = AndroidDownloadStatus.Connecting
+        val running = AtomicBoolean(false)
         val pauseRequested = AtomicBoolean(false)
         val cancelRequested = AtomicBoolean(false)
         val supportsRanges = AtomicBoolean(false)
@@ -139,8 +142,49 @@ object NanamiDownloadManager {
     val downloads: StateFlow<List<AndroidDownloadSnapshot>> = _downloads.asStateFlow()
     private val _seedTorrentsOnWifi = MutableStateFlow(false)
     val seedTorrentsOnWifi: StateFlow<Boolean> = _seedTorrentsOnWifi.asStateFlow()
+    private val _singleNodeDownload = MutableStateFlow(false)
+    val singleNodeDownload: StateFlow<Boolean> = _singleNodeDownload.asStateFlow()
     private val _onWifiNetwork = MutableStateFlow(true)
     val onWifiNetwork: StateFlow<Boolean> = _onWifiNetwork.asStateFlow()
+    private val lastServiceActive = AtomicBoolean(false)
+
+    fun setSingleNodeDownload(context: Context, enabled: Boolean) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        _singleNodeDownload.value = enabled
+        appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("single_node_download", enabled)
+            .apply()
+    }
+
+    fun pauseAllActive(context: Context) {
+        val appCtx = context.applicationContext
+        val torrentIds = torrentSnapshots.filter { it.status == 0 || it.status == 1 || it.seeding }.map { it.id }
+        if (torrentIds.isNotEmpty()) {
+            scope.launch {
+                torrentIds.forEach { NanamiCore.torrentPause(it) }
+                torrentSnapshots = NanamiCore.torrentList()
+                publishSnapshots()
+            }
+        }
+        synchronized(tasksLock) {
+            tasks.forEach { t ->
+                if (t.status == AndroidDownloadStatus.Connecting || t.status == AndroidDownloadStatus.Downloading) {
+                    if (t.ytFormat.isNotBlank()) {
+                        t.cancelRequested.set(true)
+                        if (t.processId.isNotBlank()) {
+                            runCatching { YoutubeDL.getInstance().destroyProcessById(t.processId) }
+                        }
+                    } else {
+                        t.pauseRequested.set(true)
+                    }
+                }
+            }
+        }
+        saveHistory(appCtx)
+        publishSnapshots()
+    }
 
     fun isOnWifi(context: Context): Boolean {
         return runCatching {
@@ -288,6 +332,7 @@ object NanamiDownloadManager {
         if (!initialized.compareAndSet(false, true)) return
         val prefs = appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
         _seedTorrentsOnWifi.value = prefs.getBoolean("seed_torrents_on_wifi", false)
+        _singleNodeDownload.value = prefs.getBoolean("single_node_download", false)
         registerWifiMonitor(appCtx)
         syncTorrentSeedingPolicy(appCtx)
         val raw = prefs.getString("downloads_v1", null) ?: return
@@ -310,6 +355,7 @@ object NanamiDownloadManager {
                         id = nextId.getAndIncrement(),
                         url = o.optString("url", ""),
                         finalUrl = o.optString("finalUrl", "").ifBlank { o.optString("url", "") },
+                        sourcePageUrl = o.optString("sourcePageUrl", ""),
                         filename = o.optString("filename", "download.bin"),
                         filePath = savedFilePath,
                         partPath = savedPartPath,
@@ -367,6 +413,7 @@ object NanamiDownloadManager {
                     JSONObject().apply {
                         put("url", t.url)
                         put("finalUrl", t.finalUrl)
+                        put("sourcePageUrl", t.sourcePageUrl)
                         put("filename", t.filename)
                         put("filePath", t.filePath)
                         put("partPath", t.partPath)
@@ -511,6 +558,7 @@ object NanamiDownloadManager {
                 AndroidDownloadSnapshot(
                     id = t.id,
                     url = t.url,
+                    sourcePageUrl = t.sourcePageUrl,
                     filename = t.filename,
                     filePath = t.filePath,
                     displayPath = dispPath,
@@ -530,6 +578,15 @@ object NanamiDownloadManager {
             }
         }
         _downloads.value = torrentItems + list
+        val activeNow = hasActiveDownloads()
+        val ctx = appContextRef
+        if (ctx != null) {
+            if (activeNow && lastServiceActive.compareAndSet(false, true)) {
+                NanamiDownloadService.syncRunningState(ctx, true)
+            } else if (!activeNow && lastServiceActive.compareAndSet(true, false)) {
+                NanamiDownloadService.syncRunningState(ctx, false)
+            }
+        }
     }
 
     fun hasActiveDownloads(): Boolean = _downloads.value.any {
@@ -545,7 +602,8 @@ object NanamiDownloadManager {
         mimeType: String = "",
         userAgent: String = "",
         cookieHeader: String = "",
-        autoOpenWhenDone: Boolean = false
+        autoOpenWhenDone: Boolean = false,
+        sourcePageUrl: String = ""
     ): Int {
         val appCtx = context.applicationContext
         ensureLoaded(appCtx)
@@ -560,6 +618,7 @@ object NanamiDownloadManager {
             id = nextId.getAndIncrement(),
             url = url,
             finalUrl = url,
+            sourcePageUrl = sourcePageUrl,
             filename = outFile.name,
             filePath = outFile.absolutePath,
             partPath = "${outFile.absolutePath}.part",
@@ -577,6 +636,36 @@ object NanamiDownloadManager {
         publishSnapshots()
         launchTask(appCtx, task, isResume = false)
         return task.id
+    }
+
+    fun recaptureLink(
+        context: Context,
+        id: Int,
+        newUrl: String,
+        userAgent: String = "",
+        cookieHeader: String = "",
+        newSourcePageUrl: String = ""
+    ): Boolean {
+        if (id <= 0 || id >= TORRENT_ID_BASE || newUrl.isBlank()) return false
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val task = synchronized(tasksLock) {
+            tasks.firstOrNull { it.id == id && it.ytFormat.isBlank() }
+        } ?: return false
+        task.pauseRequested.set(true)
+        task.url = newUrl
+        task.finalUrl = newUrl
+        if (newSourcePageUrl.isNotBlank()) task.sourcePageUrl = newSourcePageUrl
+        if (userAgent.isNotBlank()) task.userAgent = userAgent
+        task.cookieHeader = cookieHeader
+        task.errorMessage = ""
+        task.fileMissing = false
+        task.statusDetail = "Recaptured link, resuming..."
+        task.status = AndroidDownloadStatus.Connecting
+        saveHistory(appCtx)
+        publishSnapshots()
+        launchTask(appCtx, task, isResume = true, isRecapture = true)
+        return true
     }
 
     fun startYouTubeDownload(
@@ -604,6 +693,7 @@ object NanamiDownloadManager {
             id = nextId.getAndIncrement(),
             url = videoUrl,
             finalUrl = videoUrl,
+            sourcePageUrl = videoUrl,
             filename = displayName,
             filePath = "",
             partPath = "",
@@ -1102,14 +1192,32 @@ object NanamiDownloadManager {
         }
     }
 
-    private fun launchTask(appCtx: Context, task: TaskRuntime, isResume: Boolean) {
+    private fun launchTask(appCtx: Context, task: TaskRuntime, isResume: Boolean, isRecapture: Boolean = false) {
         scope.launch {
+            var acquired = false
+            for (w in 0 until 240) {
+                if (task.running.compareAndSet(false, true)) {
+                    acquired = true
+                    break
+                }
+                delay(25L)
+            }
+            if (!acquired) return@launch
+            try {
+                runHttpTask(appCtx, task, isResume, isRecapture)
+            } finally {
+                task.running.set(false)
+            }
+        }
+    }
+
+    private suspend fun runHttpTask(appCtx: Context, task: TaskRuntime, isResumeInitial: Boolean, isRecapture: Boolean) {
             task.pauseRequested.set(false)
             task.cancelRequested.set(false)
             task.status = AndroidDownloadStatus.Connecting
             task.speedBytesPerSec = 0.0
             task.activeConnections.set(0)
-            task.statusDetail = ""
+            task.statusDetail = if (isRecapture) "Recaptured link, resuming..." else ""
             publishSnapshots()
 
             if (task.filePath.isBlank()) {
@@ -1123,28 +1231,71 @@ object NanamiDownloadManager {
                 task.partPath = "${task.filePath}.part"
             }
 
-            val hasExistingSegs = synchronized(task.segsLock) { task.segments.isNotEmpty() }
-            if (!isResume || !hasExistingSegs) {
-                val probe = probeUrl(task.url, task.userAgent, task.cookieHeader)
-                if (task.cancelRequested.get()) {
-                    task.status = AndroidDownloadStatus.Canceled
-                    publishSnapshots()
-                    return@launch
+            var isResume = isResumeInitial
+            val singleNodePref = _singleNodeDownload.value
+            if (isRecapture) {
+                val hasSegs = synchronized(task.segsLock) { task.segments.isNotEmpty() }
+                val partExists = task.partPath.isNotBlank() && File(task.partPath).exists()
+                val wantResume = partExists && hasSegs && task.downloadedBytes.get() > 0L
+                if (wantResume) {
+                    val probe = probeUrl(task.url, task.userAgent, task.cookieHeader)
+                    if (task.cancelRequested.get()) {
+                        task.status = AndroidDownloadStatus.Canceled
+                        publishSnapshots()
+                        return
+                    }
+                    val existingTotal = task.totalBytes.get()
+                    val sizeMatches = probe.contentLength <= 0L || existingTotal <= 0L || probe.contentLength == existingTotal
+                    if (probe.supportsRanges && sizeMatches) {
+                        task.finalUrl = probe.finalUrl
+                        task.supportsRanges.set(true)
+                        if (existingTotal <= 0L && probe.contentLength > 0L) task.totalBytes.set(probe.contentLength)
+                        isResume = true
+                        saveHistory(appCtx)
+                    } else {
+                        task.downloadedBytes.set(0L)
+                        task.totalBytes.set(0L)
+                        synchronized(task.segsLock) { task.segments.clear() }
+                        isResume = false
+                    }
+                } else {
+                    task.downloadedBytes.set(0L)
+                    task.totalBytes.set(0L)
+                    synchronized(task.segsLock) { task.segments.clear() }
+                    isResume = false
                 }
-                task.finalUrl = probe.finalUrl
-                task.supportsRanges.set(probe.supportsRanges)
-                if (probe.contentLength > 0) task.totalBytes.set(probe.contentLength)
-                if (probe.dispFilename.isNotBlank()) {
-                    val dlDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appCtx.cacheDir
-                    val fresh = deduplicateFile(dlDir, sanitizeFilename(probe.dispFilename))
-                    task.filename = fresh.name
-                    task.filePath = fresh.absolutePath
-                    task.partPath = "${fresh.absolutePath}.part"
-                    task.mimeType = guessMime(fresh.name)
+            }
+
+            val hasExistingSegs = synchronized(task.segsLock) { task.segments.isNotEmpty() }
+            val useSingleFresh = !isResume && singleNodePref
+            if (!isResume || !hasExistingSegs) {
+                if (useSingleFresh) {
+                    task.finalUrl = task.url
+                    task.supportsRanges.set(false)
+                    task.downloadedBytes.set(0L)
+                    task.statusDetail = "Single node"
+                } else {
+                    val probe = probeUrl(task.url, task.userAgent, task.cookieHeader)
+                    if (task.cancelRequested.get()) {
+                        task.status = AndroidDownloadStatus.Canceled
+                        publishSnapshots()
+                        return
+                    }
+                    task.finalUrl = probe.finalUrl
+                    task.supportsRanges.set(probe.supportsRanges)
+                    if (probe.contentLength > 0) task.totalBytes.set(probe.contentLength)
+                    if (probe.dispFilename.isNotBlank() && !isRecapture) {
+                        val dlDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appCtx.cacheDir
+                        val fresh = deduplicateFile(dlDir, sanitizeFilename(probe.dispFilename))
+                        task.filename = fresh.name
+                        task.filePath = fresh.absolutePath
+                        task.partPath = "${fresh.absolutePath}.part"
+                        task.mimeType = guessMime(fresh.name)
+                    }
                 }
 
                 val total = task.totalBytes.get()
-                val segCount = if (task.supportsRanges.get() && total >= MIN_SPLIT_SIZE) DEFAULT_SEGMENTS else 1
+                val segCount = if (!useSingleFresh && task.supportsRanges.get() && total >= MIN_SPLIT_SIZE) DEFAULT_SEGMENTS else 1
                 synchronized(task.segsLock) {
                     task.segments.clear()
                     if (segCount > 1) {
@@ -1155,23 +1306,24 @@ object NanamiDownloadManager {
                             task.segments.add(SegmentRuntime(start, end))
                         }
                     } else {
-                        task.segments.add(SegmentRuntime(0, if (total > 0) total - 1 else -1L))
+                        task.segments.add(SegmentRuntime(0, if (!useSingleFresh && total > 0) total - 1 else -1L))
                     }
                 }
 
                 val partFile = File(task.partPath)
                 runCatching {
                     RandomAccessFile(partFile, "rw").use { raf ->
-                        raf.setLength(if (total > 0) total else 0L)
+                        raf.setLength(if (!useSingleFresh && total > 0) total else 0L)
                     }
                 }.onFailure {
                     task.errorMessage = "Could not create file"
                     task.status = AndroidDownloadStatus.Failed
                     publishSnapshots()
-                    return@launch
+                    return
                 }
                 saveHistory(appCtx)
             } else {
+                task.statusDetail = if (singleNodePref) "Single node" else ""
                 synchronized(task.segsLock) {
                     task.segments.forEach { it.active.set(false) }
                 }
@@ -1208,7 +1360,7 @@ object NanamiDownloadManager {
                 }
             }
 
-            var forceSingleFallback = false
+            var forceSingleFallback = useSingleFresh
             var attemptSingleFallback = false
             do {
                 if (attemptSingleFallback) {
@@ -1232,12 +1384,13 @@ object NanamiDownloadManager {
 
                 val initialSegCount = synchronized(task.segsLock) { task.segments.size }
                 val multiSegment = initialSegCount > 1 && !forceSingleFallback
-                val workerCount = if (multiSegment) DEFAULT_SEGMENTS else 1
+                val allowSplit = multiSegment && !singleNodePref
+                val workerCount = if (allowSplit) DEFAULT_SEGMENTS else 1
                 val partFile = File(task.partPath)
 
                 val jobs = (0 until workerCount).map { workerIdx ->
-                    async(Dispatchers.IO) {
-                        if (multiSegment && workerIdx > 0) {
+                    scope.async(Dispatchers.IO) {
+                        if (allowSplit && workerIdx > 0) {
                             val staggerMs = workerIdx * 60L
                             var slept = 0L
                             while (slept < staggerMs && !task.cancelRequested.get() && !task.pauseRequested.get() && !rangeRejected.get()) {
@@ -1247,7 +1400,7 @@ object NanamiDownloadManager {
                         }
 
                         while (!task.cancelRequested.get() && !task.pauseRequested.get() && !rangeRejected.get()) {
-                            val seg = claimOrSplitSegment(task, allowSplit = multiSegment) ?: break
+                            val seg = claimOrSplitSegment(task, allowSplit = allowSplit) ?: break
                             task.activeConnections.incrementAndGet()
                             var segOk = false
                             try {
@@ -1310,6 +1463,12 @@ object NanamiDownloadManager {
                                             if (!multiSegment && (task.totalBytes.get() <= 0 || restartedFromZero || forceSingleFallback)) {
                                                 val cl = conn.contentLengthLong
                                                 if (cl > 0) task.totalBytes.set(cl)
+                                                if (useSingleFresh && code == 200) {
+                                                    val ar = conn.getHeaderField("Accept-Ranges").orEmpty().lowercase()
+                                                    if (ar.contains("bytes")) {
+                                                        task.supportsRanges.set(true)
+                                                    }
+                                                }
                                             }
                                             val buf = ByteArray(IO_BUFFER_BYTES)
                                             RandomAccessFile(partFile, "rw").use { raf ->
@@ -1480,7 +1639,6 @@ object NanamiDownloadManager {
                     }
                 }
             }
-        }
     }
 
     private fun exportToPublicDownloads(context: Context, src: File, filename: String, mimeType: String): String {

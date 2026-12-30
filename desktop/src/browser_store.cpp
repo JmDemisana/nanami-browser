@@ -281,6 +281,14 @@ void SaveSeedTorrentsOnWifiEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Downloads", L"SeedTorrentsOnWifi", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool LoadSingleNodeDownloadEnabled() {
+    return GetPrivateProfileIntW(L"Downloads", L"SingleNodeDownload", 0, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveSingleNodeDownloadEnabled(bool enabled) {
+    WritePrivateProfileStringW(L"Downloads", L"SingleNodeDownload", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
 bool LoadAlwaysFocusEnabled() {
     return GetPrivateProfileIntW(L"Browser", L"AlwaysInFocus", 0, SettingsIniPath().c_str()) != 0;
 }

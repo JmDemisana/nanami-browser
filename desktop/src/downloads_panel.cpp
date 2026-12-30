@@ -106,6 +106,7 @@ DownloadsPanel::DownloadsPanel(
     FooterCallback onFooter,
     YouTubeCallback onYouTube,
     SeedToggleCallback onSeedToggle,
+    SingleNodeToggleCallback onSingleNodeToggle,
     DismissCallback onDismiss
 )
     : m_manager(manager),
@@ -113,6 +114,7 @@ DownloadsPanel::DownloadsPanel(
       m_onFooter(std::move(onFooter)),
       m_onYouTube(std::move(onYouTube)),
       m_onSeedToggle(std::move(onSeedToggle)),
+      m_onSingleNodeToggle(std::move(onSingleNodeToggle)),
       m_onDismiss(std::move(onDismiss)) {}
 
 DownloadsPanel::~DownloadsPanel() {
@@ -221,6 +223,20 @@ void DownloadsPanel::SetSeedTorrentsOnWifi(bool enabled) {
     }
 }
 
+void DownloadsPanel::SetSingleNodeMode(bool enabled) {
+    m_singleNode = enabled;
+    if (IsVisible()) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void DownloadsPanel::SetRecapturingDownloadId(int id) {
+    m_recapturingId = id;
+    if (IsVisible()) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
 void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const std::wstring& currentTitle) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
@@ -228,7 +244,9 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
         return;
     }
     SetPageContext(currentUrl, currentTitle);
+    m_manager.RefreshNow();
     m_seedOnWifi = m_manager.IsSeedTorrentsOnWifiEnabled();
+    m_singleNode = m_manager.IsSingleNodeModeEnabled();
     m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
     m_items = m_manager.GetSnapshots();
     m_scrollOffset = 0;
@@ -248,6 +266,9 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
 
 void DownloadsPanel::RefreshLive() {
     if (!IsVisible()) return;
+    m_seedOnWifi = m_manager.IsSeedTorrentsOnWifiEnabled();
+    m_singleNode = m_manager.IsSingleNodeModeEnabled();
+    m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
     m_items = m_manager.GetSnapshots();
     UpdateTimerState();
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -293,7 +314,7 @@ void DownloadsPanel::ComputeLayout() {
     m_ytM4aRect = { ytInnerL, row2Top, ytInnerL + halfW, row2Top + ytBtnH };
     m_ytMp3Rect = { m_ytM4aRect.right + ytGap, row2Top, ytInnerR, row2Top + ytBtnH };
 
-    int footerH = Scale(108);
+    int footerH = Scale(154);
     m_listViewport = { 0, m_ytCardRect.bottom + Scale(8), w, h - footerH };
 
     m_cards.clear();
@@ -305,13 +326,16 @@ void DownloadsPanel::ComputeLayout() {
         bool hasBar = (item.status == DownloadStatus::Connecting ||
                        item.status == DownloadStatus::Downloading ||
                        item.status == DownloadStatus::Paused);
-        int cardH = hasBar ? Scale(102) : Scale(86);
+        bool canRecapture = !item.isTorrent && !item.isYouTube &&
+            (item.status != DownloadStatus::Completed || item.fileMissing);
+        int cardH = (hasBar ? Scale(102) : Scale(86)) + (canRecapture ? Scale(30) : 0);
 
         CardLayout c;
         c.id = item.id;
         c.cardRect = { pad, y, w - pad, y + cardH };
         c.fileMissing = item.fileMissing;
         c.isSeeding = item.isSeeding;
+        c.hasRecapture = canRecapture;
 
         // Top-right quick icon buttons: [Copy path] [Delete file] [Clear entry]
         int icoSz = Scale(22);
@@ -337,30 +361,45 @@ void DownloadsPanel::ComputeLayout() {
             c.copyPathBtn = { rx - icoSz, icoY, rx, icoY + icoSz };
         }
 
-        int btnY = c.cardRect.bottom - Scale(34);
         int btnH = Scale(24);
         int btnGap = Scale(8);
-        int innerW = (c.cardRect.right - c.cardRect.left) - Scale(24);
+        int btnY = c.cardRect.bottom - Scale(34) - (canRecapture ? Scale(30) : 0);
+        int innerL = c.cardRect.left + Scale(12);
+        int innerR = c.cardRect.right - Scale(12);
+        int innerW = innerR - innerL;
         int btnW = (innerW - btnGap) / 2;
 
-        c.primaryBtn = { c.cardRect.left + Scale(12), btnY, c.cardRect.left + Scale(12) + btnW, btnY + btnH };
-        c.secondaryBtn = { c.primaryBtn.right + btnGap, btnY, c.cardRect.right - Scale(12), btnY + btnH };
-
-        if (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading) {
-            c.primaryAction = 1;   // Pause
-            c.secondaryAction = 3; // Cancel
-        } else if (item.status == DownloadStatus::Paused) {
-            c.primaryAction = 2;   // Resume
-            c.secondaryAction = 3; // Cancel
-        } else if (item.status == DownloadStatus::Completed && !item.fileMissing) {
-            c.primaryAction = 5;   // Open
-            c.secondaryAction = item.isSeeding ? 1 : 6; // Stop seed (Pause) if actively seeding, else Show in folder
-        } else if (item.status == DownloadStatus::Completed && item.fileMissing) {
-            c.primaryAction = 4;   // Re-download
-            c.secondaryAction = 7; // Clear entry
+        if (item.isYouTube && (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading)) {
+            c.hasSecondary = false;
+            c.primaryBtn = { innerL, btnY, innerR, btnY + btnH };
+            c.primaryAction = 3; // Cancel
+            c.secondaryAction = 0;
         } else {
-            c.primaryAction = 4;   // Retry
-            c.secondaryAction = 7; // Clear entry
+            c.hasSecondary = true;
+            c.primaryBtn = { innerL, btnY, innerL + btnW, btnY + btnH };
+            c.secondaryBtn = { c.primaryBtn.right + btnGap, btnY, innerR, btnY + btnH };
+
+            if (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading) {
+                c.primaryAction = 1;   // Pause
+                c.secondaryAction = 3; // Cancel
+            } else if (item.status == DownloadStatus::Paused) {
+                c.primaryAction = 2;   // Resume
+                c.secondaryAction = 3; // Cancel
+            } else if (item.status == DownloadStatus::Completed && !item.fileMissing) {
+                c.primaryAction = 5;   // Open
+                c.secondaryAction = item.isSeeding ? 1 : 6; // Stop seed (Pause) if actively seeding, else Show in folder
+            } else if (item.status == DownloadStatus::Completed && item.fileMissing) {
+                c.primaryAction = 4;   // Re-download
+                c.secondaryAction = 7; // Clear entry
+            } else {
+                c.primaryAction = 4;   // Retry
+                c.secondaryAction = 7; // Clear entry
+            }
+        }
+
+        if (canRecapture) {
+            int recY = btnY + btnH + Scale(6);
+            c.recaptureBtn = { innerL, recY, innerR, recY + btnH };
         }
 
         m_cards.push_back(c);
@@ -379,12 +418,19 @@ void DownloadsPanel::ComputeLayout() {
             OffsetRect(&c.cardRect, 0, dy);
             OffsetRect(&c.primaryBtn, 0, dy);
             OffsetRect(&c.secondaryBtn, 0, dy);
+            OffsetRect(&c.recaptureBtn, 0, dy);
+            OffsetRect(&c.copyPathBtn, 0, dy);
+            OffsetRect(&c.deleteFileBtn, 0, dy);
+            OffsetRect(&c.clearEntryBtn, 0, dy);
         }
     }
 
-    int seedTop = h - footerH + Scale(8);
-    int seedH = Scale(46);
-    m_seedCardRect = { pad, seedTop, w - pad, seedTop + seedH };
+    int toggleH = Scale(42);
+    int toggleGap = Scale(6);
+    int snTop = h - footerH + Scale(8);
+    m_singleNodeCardRect = { pad, snTop, w - pad, snTop + toggleH };
+    int seedTop = m_singleNodeCardRect.bottom + toggleGap;
+    m_seedCardRect = { pad, seedTop, w - pad, seedTop + toggleH };
 
     int fGap = Scale(8);
     int fBtnW = (w - pad * 2 - fGap) / 2;
@@ -617,53 +663,87 @@ void DownloadsPanel::Paint(HDC screenDc) {
 
             bool hov1 = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == 1);
             bool hov2 = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == 2);
+            bool hovRec = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == 6);
 
-            FillSmoothRoundRect(hdc, lay.primaryBtn, static_cast<float>(Scale(8)), hov1 ? kCardHover : kPillAccentBg);
+            FillSmoothRoundRect(hdc, lay.primaryBtn, static_cast<float>(Scale(8)), hov1 ? kCardHover : (lay.hasSecondary ? kPillAccentBg : kPillBg));
             SelectObject(hdc, m_btnFont);
-            SetTextColor(hdc, kOneUiBlue);
+            SetTextColor(hdc, lay.hasSecondary ? kOneUiBlue : kTextPrimary);
             RECT pRc = lay.primaryBtn;
             DrawTextW(hdc, btnLabel(lay.primaryAction), -1, &pRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-            FillSmoothRoundRect(hdc, lay.secondaryBtn, static_cast<float>(Scale(8)), hov2 ? kCardHover : kPillBg);
-            SetTextColor(hdc, kTextPrimary);
-            RECT sRc = lay.secondaryBtn;
-            DrawTextW(hdc, btnLabel(lay.secondaryAction), -1, &sRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            if (lay.hasSecondary) {
+                FillSmoothRoundRect(hdc, lay.secondaryBtn, static_cast<float>(Scale(8)), hov2 ? kCardHover : kPillBg);
+                SetTextColor(hdc, kTextPrimary);
+                RECT sRc = lay.secondaryBtn;
+                DrawTextW(hdc, btnLabel(lay.secondaryAction), -1, &sRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+
+            if (lay.hasRecapture) {
+                bool isRecapturingThis = (m_recapturingId == item.id && item.id > 0);
+                COLORREF recBg = isRecapturingThis ? kPillAccentBg : (hovRec ? kCardHover : kPillBg);
+                COLORREF recFg = isRecapturingThis ? kOneUiBlue : (hovRec ? kOneUiBlue : kTextPrimary);
+                FillSmoothRoundRect(hdc, lay.recaptureBtn, static_cast<float>(Scale(8)), recBg);
+                SelectObject(hdc, m_btnFont);
+                SetTextColor(hdc, recFg);
+                RECT rRc = lay.recaptureBtn;
+                DrawTextW(hdc, isRecapturingThis ? L"Waiting for link (Cancel)" : L"Recapture download link", -1, &rRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
         }
     }
 
     RestoreDC(hdc, saved);
 
-    // Footer divider, Seed torrents on Wi-Fi toggle & action buttons
+    // Footer divider, Single-node & Seed toggles & action buttons
     RECT footDiv{ 0, m_listViewport.bottom, w, m_listViewport.bottom + 1 };
     FillRect(hdc, &footDiv, m_divBrush);
 
-    COLORREF seedCardBg = m_seedOnWifi ? (m_hoveredSpecial == 7 ? RGB(0x1C, 0x2B, 0x45) : kActiveBg)
-                                       : (m_hoveredSpecial == 7 ? kCardHover : kCardBg);
-    FillSmoothRoundRect(hdc, m_seedCardRect, static_cast<float>(Scale(12)), seedCardBg);
-    int swW = Scale(36);
-    int swH = Scale(20);
-    int swRight = m_seedCardRect.right - Scale(10);
-    int swTop = m_seedCardRect.top + ((m_seedCardRect.bottom - m_seedCardRect.top) - swH) / 2;
-    RECT swTrack{ swRight - swW, swTop, swRight, swTop + swH };
-    FillSmoothRoundRect(hdc, swTrack, static_cast<float>(swH / 2), m_seedOnWifi ? kOneUiBlue : kTrackBg);
-    int thumbPad = Scale(3);
-    int thumbD = swH - thumbPad * 2;
-    int thumbX = m_seedOnWifi ? (swTrack.right - thumbPad - thumbD) : (swTrack.left + thumbPad);
-    RECT swThumb{ thumbX, swTrack.top + thumbPad, thumbX + thumbD, swTrack.top + thumbPad + thumbD };
-    FillSmoothRoundRect(hdc, swThumb, static_cast<float>(thumbD / 2), RGB(0xFF, 0xFF, 0xFF));
+    auto drawToggleCard = [&](const RECT& cardRc, bool checked, bool hovered, const wchar_t* title, const wchar_t* sub, COLORREF subColor) {
+        COLORREF cardBg = checked ? (hovered ? RGB(0x1C, 0x2B, 0x45) : kActiveBg)
+                                  : (hovered ? kCardHover : kCardBg);
+        FillSmoothRoundRect(hdc, cardRc, static_cast<float>(Scale(12)), cardBg);
+        int swW = Scale(34);
+        int swH = Scale(18);
+        int swRight = cardRc.right - Scale(10);
+        int swTop = cardRc.top + ((cardRc.bottom - cardRc.top) - swH) / 2;
+        RECT swTrack{ swRight - swW, swTop, swRight, swTop + swH };
+        FillSmoothRoundRect(hdc, swTrack, static_cast<float>(swH / 2), checked ? kOneUiBlue : kTrackBg);
+        int thumbPad = Scale(3);
+        int thumbD = swH - thumbPad * 2;
+        int thumbX = checked ? (swTrack.right - thumbPad - thumbD) : (swTrack.left + thumbPad);
+        RECT swThumb{ thumbX, swTrack.top + thumbPad, thumbX + thumbD, swTrack.top + thumbPad + thumbD };
+        FillSmoothRoundRect(hdc, swThumb, static_cast<float>(thumbD / 2), RGB(0xFF, 0xFF, 0xFF));
 
-    SelectObject(hdc, m_btnFont);
-    SetTextColor(hdc, m_seedOnWifi ? kOneUiBlue : kTextPrimary);
-    RECT seedTitleRc{ m_seedCardRect.left + Scale(10), m_seedCardRect.top + Scale(6), swTrack.left - Scale(8), m_seedCardRect.top + Scale(23) };
-    DrawTextW(hdc, L"Seed on non-metered networks", -1, &seedTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SelectObject(hdc, m_btnFont);
+        SetTextColor(hdc, checked ? kOneUiBlue : kTextPrimary);
+        RECT tRc{ cardRc.left + Scale(10), cardRc.top + Scale(5), swTrack.left - Scale(8), cardRc.top + Scale(21) };
+        DrawTextW(hdc, title, -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    SelectObject(hdc, m_subFont);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, subColor);
+        RECT sRc{ cardRc.left + Scale(10), cardRc.top + Scale(21), swTrack.left - Scale(8), cardRc.bottom - Scale(4) };
+        DrawTextW(hdc, sub, -1, &sRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    };
+
+    drawToggleCard(
+        m_singleNodeCardRect,
+        m_singleNode,
+        m_hoveredSpecial == 8,
+        L"Single-node download",
+        m_singleNode ? L"Single connection (1 part)" : L"Multi-part (up to 8 connections)",
+        kTextMuted
+    );
+
     const wchar_t* seedSub = !m_seedOnWifi
         ? L"Auto-stops seeding when finished"
         : (m_seedNetOk ? L"Seeding downloads on non-metered networks" : L"Paused on metered network");
-    SetTextColor(hdc, (m_seedOnWifi && !m_seedNetOk) ? kAmberFg : kTextMuted);
-    RECT seedSubRc{ m_seedCardRect.left + Scale(10), m_seedCardRect.top + Scale(24), swTrack.left - Scale(8), m_seedCardRect.bottom - Scale(5) };
-    DrawTextW(hdc, seedSub, -1, &seedSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    drawToggleCard(
+        m_seedCardRect,
+        m_seedOnWifi,
+        m_hoveredSpecial == 7,
+        L"Seed on non-metered networks",
+        seedSub,
+        (m_seedOnWifi && !m_seedNetOk) ? kAmberFg : kTextMuted
+    );
 
     FillSmoothRoundRect(hdc, m_folderBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 2 ? kCardHover : kCardBg);
     SelectObject(hdc, m_btnFont);
@@ -740,6 +820,7 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (inRect(m_closeRect)) newSpec = 1;
             else if (inRect(m_folderBtnRect)) newSpec = 2;
             else if (inRect(m_clearBtnRect)) newSpec = 3;
+            else if (inRect(m_singleNodeCardRect)) newSpec = 8;
             else if (inRect(m_seedCardRect)) newSpec = 7;
             else if (m_isYtVideo && inRect(m_ytMp4Rect)) newSpec = 4;
             else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) newSpec = 5;
@@ -750,7 +831,8 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     if (m_cards[i].hasDeleteFile && inRect(m_cards[i].deleteFileBtn)) { newCard = static_cast<int>(i); newBtn = 4; break; }
                     if (m_cards[i].hasClearEntry && inRect(m_cards[i].clearEntryBtn)) { newCard = static_cast<int>(i); newBtn = 5; break; }
                     if (inRect(m_cards[i].primaryBtn)) { newCard = static_cast<int>(i); newBtn = 1; break; }
-                    if (inRect(m_cards[i].secondaryBtn)) { newCard = static_cast<int>(i); newBtn = 2; break; }
+                    if (m_cards[i].hasSecondary && inRect(m_cards[i].secondaryBtn)) { newCard = static_cast<int>(i); newBtn = 2; break; }
+                    if (m_cards[i].hasRecapture && inRect(m_cards[i].recaptureBtn)) { newCard = static_cast<int>(i); newBtn = 6; break; }
                 }
             }
 
@@ -791,6 +873,12 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             if (inRect(m_clearBtnRect)) {
                 if (m_onFooter) m_onFooter(false);
+                return 0;
+            }
+            if (inRect(m_singleNodeCardRect)) {
+                m_singleNode = !m_singleNode;
+                if (m_onSingleNodeToggle) m_onSingleNodeToggle(m_singleNode);
+                RefreshLive();
                 return 0;
             }
             if (inRect(m_seedCardRect)) {
@@ -836,8 +924,12 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         if (m_onAction) m_onAction(c.id, c.primaryAction);
                         return 0;
                     }
-                    if (inRect(c.secondaryBtn)) {
+                    if (c.hasSecondary && inRect(c.secondaryBtn)) {
                         if (m_onAction) m_onAction(c.id, c.secondaryAction);
+                        return 0;
+                    }
+                    if (c.hasRecapture && inRect(c.recaptureBtn)) {
+                        if (m_onAction) m_onAction(c.id, 11);
                         return 0;
                     }
                 }

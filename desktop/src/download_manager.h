@@ -2,11 +2,13 @@
 
 #include <windows.h>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 class CoreBridge;
@@ -29,6 +31,7 @@ struct SegmentSnapshot {
 struct DownloadItemSnapshot {
     int id = 0;
     std::wstring url;
+    std::wstring sourcePageUrl;
     std::wstring filename;
     std::wstring savePath;
     DownloadStatus status = DownloadStatus::Connecting;
@@ -41,6 +44,7 @@ struct DownloadItemSnapshot {
     std::wstring statusDetail;
     std::wstring errorMessage;
     bool fileMissing = false;
+    bool isYouTube = false;
     bool isTorrent = false;
     bool isSeeding = false;
     double uploadSpeedBytesPerSec = 0.0;
@@ -51,9 +55,20 @@ class DownloadManager {
 public:
     static constexpr int kTorrentIdBase = 1000000;
     using NotifyCallback = std::function<void()>;
+    using CompletedCallback = std::function<void(const std::wstring& filename)>;
 
-    explicit DownloadManager(NotifyCallback onChanged);
+    // daemonHost = true runs the real engine (in --download-daemon).
+    // daemonHost = false runs as a lightweight IPC proxy shared across all browser windows.
+    explicit DownloadManager(NotifyCallback onChanged, bool daemonHost = false);
     ~DownloadManager();
+
+    bool IsDaemonHost() const { return !m_isClientProxy; }
+    void StartPipeServer();
+    void StopPipeServer();
+    void SetCompletionCallback(CompletedCallback onCompleted);
+    void RequestRemoteRefresh();
+    void RefreshNow();
+    void NotifyOwnerClosing(DWORD ownerPid);
 
     void SetCoreBridge(const CoreBridge* core);
     int StartTorrentDownload(const std::wstring& source);
@@ -62,11 +77,23 @@ public:
     bool IsWifiUnmeteredForSeeding() const;
     void SyncTorrentSeedingPolicy();
 
+    void SetSingleNodeMode(bool enabled);
+    bool IsSingleNodeModeEnabled() const { return m_singleNodeMode.load(); }
+
     int StartDownload(
         const std::wstring& url,
         const std::wstring& suggestedFilename,
         const std::wstring& userAgent,
-        const std::wstring& cookieHeader
+        const std::wstring& cookieHeader,
+        const std::wstring& sourcePageUrl = L""
+    );
+
+    bool RecaptureDownloadLink(
+        int id,
+        const std::wstring& newUrl,
+        const std::wstring& userAgent,
+        const std::wstring& cookieHeader,
+        const std::wstring& newSourcePageUrl = L""
     );
 
     // YouTube / YouTube Music download via auto-managed yt-dlp (+ ffmpeg for mp3/mp4)
@@ -83,9 +110,20 @@ public:
         const std::wstring& suggestedFilename,
         int64_t totalBytes,
         std::wstring& outSavePath,
-        std::function<void()> onCancel
+        std::function<void()> onCancel,
+        const std::wstring& sourcePageUrl = L""
     );
-    void UpdateExternalDownloadProgress(int id, int64_t downloadedBytes, int64_t totalBytes, double speedBytesPerSec);
+    bool ReattachExternalDownload(
+        int id,
+        const std::wstring& url,
+        const std::wstring& suggestedFilename,
+        int64_t totalBytes,
+        std::wstring& outSavePath,
+        std::function<void()> onCancel,
+        const std::wstring& sourcePageUrl = L""
+    );
+    // Returns false if the download was canceled from another window so the owner WebView2 can abort it.
+    bool UpdateExternalDownloadProgress(int id, int64_t downloadedBytes, int64_t totalBytes, double speedBytesPerSec);
     void CompleteExternalDownload(int id, bool success, bool canceled, const std::wstring& errorMessage = L"");
 
     void PauseDownload(int id);
@@ -113,6 +151,7 @@ private:
         int id = 0;
         std::wstring url;
         std::wstring finalUrl;
+        std::wstring sourcePageUrl;
         std::wstring filename;
         std::wstring savePath;
         std::wstring partPath;
@@ -121,6 +160,7 @@ private:
         std::wstring ytFormat; // empty for regular HTTP, else "mp4" / "m4a" / "mp3"
 
         std::atomic<int> status{ static_cast<int>(DownloadStatus::Connecting) };
+        std::atomic<bool> running{ false };
         std::atomic<bool> pauseRequested{ false };
         std::atomic<bool> cancelRequested{ false };
         std::atomic<bool> supportsRanges{ false };
@@ -129,6 +169,7 @@ private:
         std::atomic<double> speedBytesPerSec{ 0.0 };
         std::atomic<int> activeConnections{ 0 };
         std::atomic<DWORD> childPid{ 0 };
+        std::atomic<DWORD> ownerPid{ 0 };
         HANDLE hJob = nullptr;
 
         ~DownloadTask() {
@@ -152,19 +193,55 @@ private:
     bool LoadSegmentState(const std::shared_ptr<DownloadTask>& task) const;
     std::shared_ptr<SegmentRuntime> ClaimOrSplitSegment(const std::shared_ptr<DownloadTask>& task, bool allowSplit);
     void TerminateTaskChildTree(const std::shared_ptr<DownloadTask>& task);
-    void LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume);
+    void LaunchTaskThread(std::shared_ptr<DownloadTask> task, bool isResume, bool isRecapture = false);
     void EnsureTorrentPollThread();
     void RunTask(std::shared_ptr<DownloadTask> task, bool isResume, bool forceSingleStream = false);
+    void RunRecaptureTask(std::shared_ptr<DownloadTask> task);
     void RunYouTubeTask(std::shared_ptr<DownloadTask> task);
-    void NotifyChanged();
+    void NotifyChanged(bool urgent = false);
+    void BroadcastToBrowserWindows(bool urgent);
+    void NotifyCompleted(const std::wstring& filename);
 
+    // Daemon Named Pipe server
+    void PipeServerLoop();
+    void HandlePipeClient(HANDLE hPipe);
+    std::vector<std::string> DispatchRpc(const std::vector<std::string>& req);
+
+    // Client Proxy sync loop
+    void ClientSyncLoop();
+    bool PullRemoteState(bool allowSpawn);
+
+    bool m_isClientProxy = false;
     NotifyCallback m_onChanged;
+    CompletedCallback m_onCompleted;
+    std::mutex m_completedCbMutex;
     const CoreBridge* m_core = nullptr;
     mutable std::mutex m_mutex;
     std::vector<std::shared_ptr<DownloadTask>> m_tasks;
     int m_nextId = 1;
     std::atomic<bool> m_seedTorrentsOnWifi{ false };
+    std::atomic<bool> m_singleNodeMode{ false };
+    std::atomic<bool> m_cachedUnmetered{ true };
     std::atomic<bool> m_torrentPollRunning{ false };
     std::atomic<bool> m_shuttingDown{ false };
     std::atomic<int> m_activeThreads{ 0 };
+    std::atomic<uint64_t> m_stateVersion{ 1 };
+    std::atomic<ULONGLONG> m_lastBroadcastTick{ 0 };
+
+    // Daemon pipe server handles
+    std::atomic<bool> m_pipeRunning{ false };
+    HANDLE m_pipeStopEvent = nullptr;
+    std::thread m_pipeServerThread;
+    std::atomic<int> m_activePipeWorkers{ 0 };
+
+    // Client proxy cache & sync thread
+    mutable std::mutex m_cacheMutex;
+    std::vector<DownloadItemSnapshot> m_cachedSnapshots;
+    std::wstring m_cachedDownloadsFolder;
+    std::atomic<bool> m_cachedHasActive{ false };
+    std::atomic<uint64_t> m_lastRemoteVersion{ 0 };
+    std::mutex m_syncCvMutex;
+    std::condition_variable m_syncCv;
+    bool m_syncRequested = false;
+    std::thread m_clientSyncThread;
 };

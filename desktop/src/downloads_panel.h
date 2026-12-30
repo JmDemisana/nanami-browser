@@ -10,20 +10,32 @@
 
 class DownloadsPanel {
 public:
-    // 1=pause, 2=resume, 3=cancel, 4=retry/redownload, 5=open, 6=folder, 7=clear entry, 8=copy path, 9=delete file
+    // 1=pause, 2=resume, 3=cancel, 4=retry/redownload, 5=open, 6=folder,
+    // 7=clear entry, 8=copy path, 9=delete file, 10=permanent delete, 11=recapture link
     using ActionCallback = std::function<void(int id, int actionKind)>;
     using FooterCallback = std::function<void(bool openFolder)>;       // true=open folder, false=clear finished
     using YouTubeCallback = std::function<void(const std::wstring& format)>; // "mp4" | "m4a" | "mp3"
     using SeedToggleCallback = std::function<void(bool enabled)>;
+    using SingleNodeToggleCallback = std::function<void(bool enabled)>;
     using DismissCallback = std::function<void()>;
 
-    DownloadsPanel(DownloadManager& manager, ActionCallback onAction, FooterCallback onFooter, YouTubeCallback onYouTube, SeedToggleCallback onSeedToggle, DismissCallback onDismiss);
+    DownloadsPanel(
+        DownloadManager& manager,
+        ActionCallback onAction,
+        FooterCallback onFooter,
+        YouTubeCallback onYouTube,
+        SeedToggleCallback onSeedToggle,
+        SingleNodeToggleCallback onSingleNodeToggle,
+        DismissCallback onDismiss
+    );
     ~DownloadsPanel();
 
     bool Create(HINSTANCE hInstance, HWND owner);
     void SetRightSide(bool rightSide) { m_rightSide = rightSide; }
     void SetPageContext(const std::wstring& url, const std::wstring& title);
     void SetSeedTorrentsOnWifi(bool enabled);
+    void SetSingleNodeMode(bool enabled);
+    void SetRecapturingDownloadId(int id);
     void Show(int railWidthPx, const std::wstring& currentUrl = L"", const std::wstring& currentTitle = L"");
     void RefreshLive();
     void Reposition(int railWidthPx);
@@ -37,9 +49,12 @@ private:
         RECT cardRect{};
         RECT primaryBtn{};
         RECT secondaryBtn{};
+        RECT recaptureBtn{};
         RECT copyPathBtn{};
         RECT deleteFileBtn{};
         RECT clearEntryBtn{};
+        bool hasSecondary = true;
+        bool hasRecapture = false;
         bool hasCopyPath = false;
         bool hasDeleteFile = false;
         bool hasClearEntry = false;
@@ -62,11 +77,15 @@ private:
     FooterCallback m_onFooter;
     YouTubeCallback m_onYouTube;
     SeedToggleCallback m_onSeedToggle;
+    SingleNodeToggleCallback m_onSingleNodeToggle;
     DismissCallback m_onDismiss;
 
+    bool m_singleNode = false;
+    RECT m_singleNodeCardRect{};
     bool m_seedOnWifi = false;
     bool m_seedNetOk = true;
     RECT m_seedCardRect{};
+    int m_recapturingId = 0;
 
     bool m_isYtVideo = false;
     bool m_isYtMusic = false;
@@ -95,9 +114,9 @@ private:
     RECT m_folderBtnRect{};
     RECT m_clearBtnRect{};
 
-    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear, 4=ytMp4, 5=ytM4a, 6=ytMp3, 7=seedWifi
+    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear, 4=ytMp4, 5=ytM4a, 6=ytMp3, 7=seedWifi, 8=singleNode
     int m_hoveredCard = -1;
-    int m_hoveredCardBtn = 0; // 1=primary, 2=secondary, 3=copyPath, 4=deleteFile, 5=clearEntry
+    int m_hoveredCardBtn = 0; // 1=primary, 2=secondary, 3=copyPath, 4=deleteFile, 5=clearEntry, 6=recapture
     int m_copiedCardId = 0;
 
     GdiDoubleBuffer m_buf;
