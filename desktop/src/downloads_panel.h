@@ -50,24 +50,22 @@ public:
     bool WasJustHidden() const { return (GetTickCount64() - m_lastHideTick) < 280; }
 
 private:
+    struct CardAction {
+        RECT rect{};
+        int actionKind = 0;
+        const wchar_t* glyph = L"";
+        const wchar_t* tip = L"";
+        bool accent = false;
+        bool danger = false;
+        bool active = false;
+    };
+
     struct CardLayout {
         int id = 0;
         RECT cardRect{};
-        RECT primaryBtn{};
-        RECT secondaryBtn{};
-        RECT recaptureBtn{};
-        RECT copyPathBtn{};
-        RECT deleteFileBtn{};
-        RECT clearEntryBtn{};
-        bool hasSecondary = true;
-        bool hasRecapture = false;
-        bool hasCopyPath = false;
-        bool hasDeleteFile = false;
-        bool hasClearEntry = false;
         bool fileMissing = false;
         bool isSeeding = false;
-        int primaryAction = 0;
-        int secondaryAction = 0;
+        std::vector<CardAction> actions;
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -137,7 +135,7 @@ private:
 
     int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear, 4=ytMp4, 5=ytM4a, 6=ytMp3, 7=seedWifi, 8=singleNode, 9=optionsEntry, 10=back, 11=askLocation, 12=changeFolder, 13=resetFolder
     int m_hoveredCard = -1;
-    int m_hoveredCardBtn = 0; // 1=primary, 2=secondary, 3=copyPath, 4=deleteFile, 5=clearEntry, 6=recapture
+    int m_hoveredCardBtn = -1; // index into m_cards[m_hoveredCard].actions
     int m_copiedCardId = 0;
 
     GdiDoubleBuffer m_buf;
@@ -146,6 +144,7 @@ private:
     HFONT m_subFont = nullptr;
     HFONT m_btnFont = nullptr;
     HFONT m_smallIconFont = nullptr;
+    HFONT m_cardIconFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
     HBRUSH m_divBrush = nullptr;
 };

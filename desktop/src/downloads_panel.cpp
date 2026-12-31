@@ -115,6 +115,7 @@ DownloadsPanel::~DownloadsPanel() {
     if (m_subFont) DeleteObject(m_subFont);
     if (m_btnFont) DeleteObject(m_btnFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
+    if (m_cardIconFont) DeleteObject(m_cardIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
     if (m_hwnd) DestroyWindow(m_hwnd);
@@ -133,6 +134,7 @@ void DownloadsPanel::RebuildResources() {
     if (m_subFont) DeleteObject(m_subFont);
     if (m_btnFont) DeleteObject(m_btnFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
+    if (m_cardIconFont) DeleteObject(m_cardIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
 
@@ -141,6 +143,7 @@ void DownloadsPanel::RebuildResources() {
     m_subFont = CreateFontW(-Scale(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Plus Jakarta Sans");
     m_btnFont = CreateFontW(-Scale(11), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Plus Jakarta Sans");
     m_smallIconFont = CreateDlFluentFont(Scale(11));
+    m_cardIconFont = CreateDlFluentFont(Scale(13));
 
     m_bgBrush = CreateSolidBrush(kPanelBg);
     m_divBrush = CreateSolidBrush(kDividerCol);
@@ -262,7 +265,7 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
     m_scrollOffset = 0;
     m_hoveredSpecial = 0;
     m_hoveredCard = -1;
-    m_hoveredCardBtn = 0;
+    m_hoveredCardBtn = -1;
     m_isHiding = false;
     Reposition(railWidthPx);
 
@@ -401,26 +404,6 @@ void DownloadsPanel::ComputeLayout() {
     }
 
     int listTop = Scale(52);
-    // Only show the YouTube / YouTube Music quick card in the main view when a YouTube video/song is actually open
-    if (m_isYtVideo || m_isYtMusic) {
-        int ytCardTop = Scale(52);
-        int ytCardH = m_isYtVideo ? Scale(94) : Scale(60);
-        m_ytCardRect = { pad, ytCardTop, w - pad, ytCardTop + ytCardH };
-        int ytInnerL = m_ytCardRect.left + Scale(10);
-        int ytInnerR = m_ytCardRect.right - Scale(10);
-        int ytBtnH = Scale(28);
-        int ytGap = Scale(7);
-        int row2Top = ytCardTop + Scale(24);
-        if (m_isYtVideo) {
-            m_ytMp4Rect = { ytInnerL, ytCardTop + Scale(24), ytInnerR, ytCardTop + Scale(24) + ytBtnH };
-            row2Top = m_ytMp4Rect.bottom + ytGap;
-        }
-        int halfW = (ytInnerR - ytInnerL - ytGap) / 2;
-        m_ytM4aRect = { ytInnerL, row2Top, ytInnerL + halfW, row2Top + ytBtnH };
-        m_ytMp3Rect = { m_ytM4aRect.right + ytGap, row2Top, ytInnerR, row2Top + ytBtnH };
-        listTop = m_ytCardRect.bottom + Scale(8);
-    }
-
     int footerH = Scale(62);
     m_listViewport = { 0, listTop, w, h - footerH };
 
@@ -435,81 +418,91 @@ void DownloadsPanel::ComputeLayout() {
                        item.status == DownloadStatus::Paused);
         bool canRecapture = !item.isTorrent && !item.isYouTube &&
             (item.status != DownloadStatus::Completed || item.fileMissing);
-        int cardH = (hasBar ? Scale(102) : Scale(86)) + (canRecapture ? Scale(30) : 0);
+        bool isRecapturing = canRecapture && (m_recapturingId == item.id && item.id > 0);
+        bool copied = (m_copiedCardId == item.id && item.id > 0);
+        bool hasPath = !item.savePath.empty();
+        int cardH = hasBar ? Scale(98) : Scale(85);
 
         CardLayout c;
         c.id = item.id;
         c.cardRect = { pad, y, w - pad, y + cardH };
         c.fileMissing = item.fileMissing;
         c.isSeeding = item.isSeeding;
-        c.hasRecapture = canRecapture;
 
-        // Top-right quick icon buttons: [Copy path] [Delete file] [Clear entry]
-        int icoSz = Scale(22);
-        int icoGap = Scale(4);
-        int icoY = c.cardRect.top + Scale(8);
-        int rx = c.cardRect.right - Scale(10);
+        auto pushAction = [&](int kind, const wchar_t* glyph, const wchar_t* tip, bool accent = false, bool danger = false, bool active = false) {
+            CardAction a;
+            a.actionKind = kind;
+            a.glyph = glyph;
+            a.tip = tip;
+            a.accent = accent;
+            a.danger = danger;
+            a.active = active;
+            c.actions.push_back(a);
+        };
 
-        bool isFinished = (item.status == DownloadStatus::Completed ||
-                           item.status == DownloadStatus::Failed ||
-                           item.status == DownloadStatus::Canceled);
-        if (isFinished) {
-            c.hasClearEntry = true;
-            c.clearEntryBtn = { rx - icoSz, icoY, rx, icoY + icoSz };
-            rx -= icoSz + icoGap;
-        }
-        if (item.status == DownloadStatus::Completed && !item.fileMissing && !item.savePath.empty()) {
-            c.hasDeleteFile = true;
-            c.deleteFileBtn = { rx - icoSz, icoY, rx, icoY + icoSz };
-            rx -= icoSz + icoGap;
-        }
-        if (!item.savePath.empty()) {
-            c.hasCopyPath = true;
-            c.copyPathBtn = { rx - icoSz, icoY, rx, icoY + icoSz };
+        if (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading) {
+            if (!item.isYouTube) {
+                pushAction(1, L"\uE769", L"Pause", true);
+            }
+            if (canRecapture) {
+                pushAction(11, L"\uE71B", isRecapturing ? L"Cancel link recapture" : L"Recapture link", false, false, isRecapturing);
+            }
+            if (hasPath) {
+                pushAction(8, copied ? L"\uE73E" : L"\uE8C8", copied ? L"Copied path" : L"Copy path");
+            }
+            pushAction(3, L"\uE711", L"Cancel", false, true);
+        } else if (item.status == DownloadStatus::Paused) {
+            pushAction(2, L"\uE768", L"Resume", true);
+            if (canRecapture) {
+                pushAction(11, L"\uE71B", isRecapturing ? L"Cancel link recapture" : L"Recapture link", false, false, isRecapturing);
+            }
+            if (hasPath) {
+                pushAction(8, copied ? L"\uE73E" : L"\uE8C8", copied ? L"Copied path" : L"Copy path");
+            }
+            pushAction(3, L"\uE711", L"Cancel", false, true);
+        } else if (item.status == DownloadStatus::Completed && !item.fileMissing) {
+            pushAction(5, L"\uE8A7", L"Open", true);
+            if (item.isSeeding) {
+                pushAction(1, L"\uE71A", L"Stop seeding");
+            }
+            pushAction(6, L"\uE8B7", L"Show in folder");
+            if (hasPath) {
+                pushAction(8, copied ? L"\uE73E" : L"\uE8C8", copied ? L"Copied path" : L"Copy path");
+                pushAction(9, L"\uE74D", L"Delete file (Shift: forever)", false, true);
+            }
+            pushAction(7, L"\uE711", L"Remove");
+        } else if (item.status == DownloadStatus::Completed && item.fileMissing) {
+            pushAction(4, L"\uE72C", L"Re-download", true);
+            if (canRecapture) {
+                pushAction(11, L"\uE71B", isRecapturing ? L"Cancel link recapture" : L"Recapture link", false, false, isRecapturing);
+            }
+            pushAction(7, L"\uE711", L"Remove");
+        } else {
+            pushAction(4, L"\uE72C", L"Retry", true);
+            if (canRecapture) {
+                pushAction(11, L"\uE71B", isRecapturing ? L"Cancel link recapture" : L"Recapture link", false, false, isRecapturing);
+            }
+            pushAction(7, L"\uE711", L"Remove");
         }
 
-        int btnH = Scale(24);
-        int btnGap = Scale(8);
-        int btnY = c.cardRect.bottom - Scale(34) - (canRecapture ? Scale(30) : 0);
+        int btnH = Scale(28);
+        int btnGap = Scale(6);
+        int btnY = c.cardRect.bottom - Scale(9) - btnH;
         int innerL = c.cardRect.left + Scale(12);
         int innerR = c.cardRect.right - Scale(12);
-        int innerW = innerR - innerL;
-        int btnW = (innerW - btnGap) / 2;
-
-        if (item.isYouTube && (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading)) {
-            c.hasSecondary = false;
-            c.primaryBtn = { innerL, btnY, innerR, btnY + btnH };
-            c.primaryAction = 3; // Cancel
-            c.secondaryAction = 0;
-        } else {
-            c.hasSecondary = true;
-            c.primaryBtn = { innerL, btnY, innerL + btnW, btnY + btnH };
-            c.secondaryBtn = { c.primaryBtn.right + btnGap, btnY, innerR, btnY + btnH };
-
-            if (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading) {
-                c.primaryAction = 1;   // Pause
-                c.secondaryAction = 3; // Cancel
-            } else if (item.status == DownloadStatus::Paused) {
-                c.primaryAction = 2;   // Resume
-                c.secondaryAction = 3; // Cancel
-            } else if (item.status == DownloadStatus::Completed && !item.fileMissing) {
-                c.primaryAction = 5;   // Open
-                c.secondaryAction = item.isSeeding ? 1 : 6; // Stop seed (Pause) if actively seeding, else Show in folder
-            } else if (item.status == DownloadStatus::Completed && item.fileMissing) {
-                c.primaryAction = 4;   // Re-download
-                c.secondaryAction = 7; // Clear entry
-            } else {
-                c.primaryAction = 4;   // Retry
-                c.secondaryAction = 7; // Clear entry
+        int count = static_cast<int>(c.actions.size());
+        if (count > 0) {
+            int totalW = innerR - innerL;
+            int btnW = (totalW - btnGap * (count - 1)) / count;
+            int ax = innerL;
+            for (int k = 0; k < count; ++k) {
+                int right = (k == count - 1) ? innerR : (ax + btnW);
+                c.actions[static_cast<size_t>(k)].rect = { ax, btnY, right, btnY + btnH };
+                ax = right + btnGap;
             }
         }
 
-        if (canRecapture) {
-            int recY = btnY + btnH + Scale(6);
-            c.recaptureBtn = { innerL, recY, innerR, recY + btnH };
-        }
-
-        m_cards.push_back(c);
+        m_cards.push_back(std::move(c));
         y += cardH + gap;
         totalH += cardH + gap;
     }
@@ -523,12 +516,9 @@ void DownloadsPanel::ComputeLayout() {
         int dy = prevScroll - m_scrollOffset;
         for (auto& c : m_cards) {
             OffsetRect(&c.cardRect, 0, dy);
-            OffsetRect(&c.primaryBtn, 0, dy);
-            OffsetRect(&c.secondaryBtn, 0, dy);
-            OffsetRect(&c.recaptureBtn, 0, dy);
-            OffsetRect(&c.copyPathBtn, 0, dy);
-            OffsetRect(&c.deleteFileBtn, 0, dy);
-            OffsetRect(&c.clearEntryBtn, 0, dy);
+            for (auto& act : c.actions) {
+                OffsetRect(&act.rect, 0, dy);
+            }
         }
     }
 
@@ -686,9 +676,9 @@ void DownloadsPanel::Paint(HDC screenDc) {
         RECT ytHdrRc{ m_ytCardRect.left + Scale(12), m_ytCardRect.top + Scale(6), m_ytCardRect.right - Scale(12), m_ytCardRect.top + Scale(22) };
         const wchar_t* ytHdrTxt = m_isYtVideo ? L"YouTube video detected" : (m_isYtMusic ? L"YouTube Music detected" : L"Open a YouTube or YTM video to download");
         DrawTextW(hdc, ytHdrTxt, -1, &ytHdrRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        drawYtBtn(m_ytMp4Rect, L"Download YouTube Video (MP4)", m_isYtVideo, m_hoveredSpecial == 4);
-        drawYtBtn(m_ytM4aRect, L"Download M4A", canAudio, m_hoveredSpecial == 5);
-        drawYtBtn(m_ytMp3Rect, L"Download MP3", canAudio, m_hoveredSpecial == 6);
+        drawYtBtn(m_ytMp4Rect, L"MP4 Video", m_isYtVideo, m_hoveredSpecial == 4);
+        drawYtBtn(m_ytM4aRect, L"M4A Audio", canAudio, m_hoveredSpecial == 5);
+        drawYtBtn(m_ytMp3Rect, L"MP3 Audio", canAudio, m_hoveredSpecial == 6);
 
         // Clear finished
         FillSmoothRoundRect(hdc, m_clearBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 3 ? kCardHover : kCardBg);
@@ -716,19 +706,6 @@ void DownloadsPanel::Paint(HDC screenDc) {
     SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // YouTube / YouTube Music quick card (only shown when on a YouTube / YTM video!)
-    if (m_isYtVideo || m_isYtMusic) {
-        FillSmoothRoundRect(hdc, m_ytCardRect, static_cast<float>(Scale(16)), kCardBg);
-        SelectObject(hdc, m_subFont);
-        SetTextColor(hdc, kOneUiBlue);
-        RECT ytHdrRc{ m_ytCardRect.left + Scale(12), m_ytCardRect.top + Scale(6), m_ytCardRect.right - Scale(12), m_ytCardRect.top + Scale(22) };
-        const wchar_t* ytHdrTxt = m_isYtVideo ? L"YouTube video detected" : L"YouTube Music detected";
-        DrawTextW(hdc, ytHdrTxt, -1, &ytHdrRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        if (m_isYtVideo) drawYtBtn(m_ytMp4Rect, L"Download YouTube Video (MP4)", true, m_hoveredSpecial == 4);
-        drawYtBtn(m_ytM4aRect, L"Download M4A", true, m_hoveredSpecial == 5);
-        drawYtBtn(m_ytMp3Rect, L"Download MP3", true, m_hoveredSpecial == 6);
-    }
-
     // Scrollable list
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, m_listViewport.left, m_listViewport.top, m_listViewport.right, m_listViewport.bottom);
@@ -751,41 +728,31 @@ void DownloadsPanel::Paint(HDC screenDc) {
             bool isActive = (item.status == DownloadStatus::Connecting || item.status == DownloadStatus::Downloading);
             FillSmoothRoundRect(hdc, lay.cardRect, static_cast<float>(Scale(16)), isActive ? kActiveBg : kCardBg);
 
-            // Filename (clipped before top-right quick icons)
-            int titleRight = lay.cardRect.right - Scale(12);
-            if (lay.hasCopyPath) titleRight = lay.copyPathBtn.left - Scale(6);
-            else if (lay.hasDeleteFile) titleRight = lay.deleteFileBtn.left - Scale(6);
-            else if (lay.hasClearEntry) titleRight = lay.clearEntryBtn.left - Scale(6);
-
+            // Full-width filename
             SelectObject(hdc, m_titleFont);
             SetTextColor(hdc, item.fileMissing ? kTextMuted : kTextPrimary);
-            RECT nameRc{ lay.cardRect.left + Scale(12), lay.cardRect.top + Scale(10), titleRight, lay.cardRect.top + Scale(29) };
+            RECT nameRc{ lay.cardRect.left + Scale(12), lay.cardRect.top + Scale(9), lay.cardRect.right - Scale(12), lay.cardRect.top + Scale(27) };
             DrawTextW(hdc, item.filename.c_str(), -1, &nameRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-            // Top-right quick icon buttons: Copy path, Delete file, Clear entry
-            auto drawQuickIcon = [&](const RECT& r, const wchar_t* glyph, int btnCode, COLORREF hoverFg, COLORREF normalFg) {
-                bool h = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == btnCode);
-                if (h) FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(6)), kCardHover);
-                SelectObject(hdc, m_smallIconFont);
-                SetTextColor(hdc, h ? hoverFg : normalFg);
-                RECT tr = r;
-                DrawTextW(hdc, glyph, 1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            };
-            if (lay.hasCopyPath) {
-                bool justCopied = (m_copiedCardId == item.id);
-                drawQuickIcon(lay.copyPathBtn, justCopied ? L"\uE73E" : L"\uE8C8", 3, kOneUiBlue, justCopied ? kGreenFg : kTextMuted);
-            }
-            if (lay.hasDeleteFile) {
-                drawQuickIcon(lay.deleteFileBtn, L"\uE74D", 4, kRedFg, kTextMuted);
-            }
-            if (lay.hasClearEntry) {
-                drawQuickIcon(lay.clearEntryBtn, L"\uE711", 5, kTextPrimary, kTextMuted);
-            }
-
-            // Status / Speed / Segments subtitle
+            // Status / Speed / Segments subtitle (or hovered icon action hint)
             std::wstring sub;
             COLORREF subCol = kTextMuted;
-            if (item.status == DownloadStatus::Connecting) {
+            const CardAction* hovAction = nullptr;
+            if (m_hoveredCard == static_cast<int>(i) &&
+                m_hoveredCardBtn >= 0 &&
+                static_cast<size_t>(m_hoveredCardBtn) < lay.actions.size()) {
+                hovAction = &lay.actions[static_cast<size_t>(m_hoveredCardBtn)];
+            }
+            if (hovAction) {
+                sub = hovAction->tip;
+                if (hovAction->danger) subCol = kRedFg;
+                else if (hovAction->accent || hovAction->active) subCol = kOneUiBlue;
+                else if (hovAction->actionKind == 8 && m_copiedCardId == item.id) subCol = kGreenFg;
+                else subCol = kTextPrimary;
+            } else if (m_recapturingId == item.id && item.id > 0) {
+                sub = L"Waiting for link... click link icon to cancel";
+                subCol = kOneUiBlue;
+            } else if (item.status == DownloadStatus::Connecting) {
                 sub = item.statusDetail.empty() ? L"Connecting..." : item.statusDetail;
                 if (item.totalBytes > 0 && item.downloadedBytes > 0) {
                     sub += L" (" + FormatBytes(item.downloadedBytes) + L" / " + FormatBytes(item.totalBytes) + L")";
@@ -834,7 +801,7 @@ void DownloadsPanel::Paint(HDC screenDc) {
 
             SelectObject(hdc, m_subFont);
             SetTextColor(hdc, subCol);
-            RECT subRc{ lay.cardRect.left + Scale(12), lay.cardRect.top + Scale(30), lay.cardRect.right - Scale(12), lay.cardRect.top + Scale(47) };
+            RECT subRc{ lay.cardRect.left + Scale(12), lay.cardRect.top + Scale(27), lay.cardRect.right - Scale(12), lay.cardRect.top + Scale(43) };
             DrawTextW(hdc, sub.c_str(), -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
             // IDM-style multi-segment progress bar for active/paused downloads
@@ -843,7 +810,7 @@ void DownloadsPanel::Paint(HDC screenDc) {
                 item.status == DownloadStatus::Paused) {
                 int barLeft = lay.cardRect.left + Scale(12);
                 int barRight = lay.cardRect.right - Scale(12);
-                int barTop = lay.cardRect.top + Scale(52);
+                int barTop = lay.cardRect.top + Scale(48);
                 int barH = Scale(7);
                 int totalBarW = barRight - barLeft;
 
@@ -884,46 +851,30 @@ void DownloadsPanel::Paint(HDC screenDc) {
                 }
             }
 
-            // Action pills
-            auto btnLabel = [&](int act) -> const wchar_t* {
-                switch (act) {
-                    case 1: return lay.isSeeding ? L"Stop seed" : L"Pause";
-                    case 2: return L"Resume";
-                    case 3: return L"Cancel";
-                    case 4: return lay.fileMissing ? L"Re-download" : L"Retry";
-                    case 5: return L"Open";
-                    case 6: return L"Folder";
-                    case 7: return L"Clear entry";
-                    default: return L"";
+            // Single horizontal row of crisp icon action buttons
+            SelectObject(hdc, m_cardIconFont);
+            for (size_t k = 0; k < lay.actions.size(); ++k) {
+                const auto& act = lay.actions[k];
+                bool hov = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == static_cast<int>(k));
+                bool isCopiedIcon = (act.actionKind == 8 && m_copiedCardId == item.id && item.id > 0);
+                COLORREF bg = kPillBg;
+                COLORREF fg = hov ? kTextPrimary : RGB(0xC8, 0xCE, 0xDC);
+                if (act.active || act.accent) {
+                    bg = hov ? RGB(0x24, 0x3D, 0x63) : kPillAccentBg;
+                    fg = kOneUiBlue;
+                } else if (act.danger) {
+                    bg = hov ? RGB(0x3B, 0x1F, 0x24) : RGB(0x2A, 0x1D, 0x22);
+                    fg = kRedFg;
+                } else if (isCopiedIcon) {
+                    bg = hov ? kCardHover : kPillBg;
+                    fg = kGreenFg;
+                } else if (hov) {
+                    bg = kCardHover;
                 }
-            };
-
-            bool hov1 = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == 1);
-            bool hov2 = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == 2);
-            bool hovRec = (m_hoveredCard == static_cast<int>(i) && m_hoveredCardBtn == 6);
-
-            FillSmoothRoundRect(hdc, lay.primaryBtn, static_cast<float>(Scale(8)), hov1 ? kCardHover : (lay.hasSecondary ? kPillAccentBg : kPillBg));
-            SelectObject(hdc, m_btnFont);
-            SetTextColor(hdc, lay.hasSecondary ? kOneUiBlue : kTextPrimary);
-            RECT pRc = lay.primaryBtn;
-            DrawTextW(hdc, btnLabel(lay.primaryAction), -1, &pRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-            if (lay.hasSecondary) {
-                FillSmoothRoundRect(hdc, lay.secondaryBtn, static_cast<float>(Scale(8)), hov2 ? kCardHover : kPillBg);
-                SetTextColor(hdc, kTextPrimary);
-                RECT sRc = lay.secondaryBtn;
-                DrawTextW(hdc, btnLabel(lay.secondaryAction), -1, &sRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            }
-
-            if (lay.hasRecapture) {
-                bool isRecapturingThis = (m_recapturingId == item.id && item.id > 0);
-                COLORREF recBg = isRecapturingThis ? kPillAccentBg : (hovRec ? kCardHover : kPillBg);
-                COLORREF recFg = isRecapturingThis ? kOneUiBlue : (hovRec ? kOneUiBlue : kTextPrimary);
-                FillSmoothRoundRect(hdc, lay.recaptureBtn, static_cast<float>(Scale(8)), recBg);
-                SelectObject(hdc, m_btnFont);
-                SetTextColor(hdc, recFg);
-                RECT rRc = lay.recaptureBtn;
-                DrawTextW(hdc, isRecapturingThis ? L"Waiting for link (Cancel)" : L"Recapture download link", -1, &rRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                FillSmoothRoundRect(hdc, act.rect, static_cast<float>(Scale(8)), bg);
+                SetTextColor(hdc, fg);
+                RECT ir = act.rect;
+                DrawTextW(hdc, act.glyph, 1, &ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
         }
     }
@@ -1027,7 +978,7 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
             int newSpec = 0;
             int newCard = -1;
-            int newBtn = 0;
+            int newBtn = -1;
             if (inRect(m_closeRect)) newSpec = 1;
             else if (m_optionsMode) {
                 if (inRect(m_backRect)) newSpec = 10;
@@ -1045,17 +996,16 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 }
             } else {
                 if (inRect(m_optionsEntryRect)) newSpec = 9;
-                else if (m_isYtVideo && inRect(m_ytMp4Rect)) newSpec = 4;
-                else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) newSpec = 5;
-                else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) newSpec = 6;
                 else if (inRect(m_listViewport)) {
                     for (size_t i = 0; i < m_cards.size(); ++i) {
-                        if (m_cards[i].hasCopyPath && inRect(m_cards[i].copyPathBtn)) { newCard = static_cast<int>(i); newBtn = 3; break; }
-                        if (m_cards[i].hasDeleteFile && inRect(m_cards[i].deleteFileBtn)) { newCard = static_cast<int>(i); newBtn = 4; break; }
-                        if (m_cards[i].hasClearEntry && inRect(m_cards[i].clearEntryBtn)) { newCard = static_cast<int>(i); newBtn = 5; break; }
-                        if (inRect(m_cards[i].primaryBtn)) { newCard = static_cast<int>(i); newBtn = 1; break; }
-                        if (m_cards[i].hasSecondary && inRect(m_cards[i].secondaryBtn)) { newCard = static_cast<int>(i); newBtn = 2; break; }
-                        if (m_cards[i].hasRecapture && inRect(m_cards[i].recaptureBtn)) { newCard = static_cast<int>(i); newBtn = 6; break; }
+                        for (size_t k = 0; k < m_cards[i].actions.size(); ++k) {
+                            if (inRect(m_cards[i].actions[k].rect)) {
+                                newCard = static_cast<int>(i);
+                                newBtn = static_cast<int>(k);
+                                break;
+                            }
+                        }
+                        if (newCard >= 0) break;
                     }
                 }
             }
@@ -1078,7 +1028,7 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             m_trackingMouse = false;
             m_hoveredSpecial = 0;
             m_hoveredCard = -1;
-            m_hoveredCardBtn = 0;
+            m_hoveredCardBtn = -1;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
 
@@ -1172,53 +1122,27 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 m_optionsScroll = 0;
                 m_hoveredSpecial = 0;
                 m_hoveredCard = -1;
-                m_hoveredCardBtn = 0;
+                m_hoveredCardBtn = -1;
                 ComputeLayout();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
-            if (m_isYtVideo && inRect(m_ytMp4Rect)) {
-                if (m_onYouTube) m_onYouTube(L"mp4");
-                RefreshLive();
-                return 0;
-            }
-            if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) {
-                if (m_onYouTube) m_onYouTube(L"m4a");
-                RefreshLive();
-                return 0;
-            }
-            if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) {
-                if (m_onYouTube) m_onYouTube(L"mp3");
-                RefreshLive();
-                return 0;
-            }
             if (inRect(m_listViewport)) {
                 for (const auto& c : m_cards) {
-                    if (c.hasCopyPath && inRect(c.copyPathBtn)) {
-                        m_copiedCardId = c.id;
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                        if (m_onAction) m_onAction(c.id, 8);
-                        return 0;
-                    }
-                    if (c.hasDeleteFile && inRect(c.deleteFileBtn)) {
-                        bool permanent = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-                        if (m_onAction) m_onAction(c.id, permanent ? 10 : 9);
-                        return 0;
-                    }
-                    if (c.hasClearEntry && inRect(c.clearEntryBtn)) {
-                        if (m_onAction) m_onAction(c.id, 7);
-                        return 0;
-                    }
-                    if (inRect(c.primaryBtn)) {
-                        if (m_onAction) m_onAction(c.id, c.primaryAction);
-                        return 0;
-                    }
-                    if (c.hasSecondary && inRect(c.secondaryBtn)) {
-                        if (m_onAction) m_onAction(c.id, c.secondaryAction);
-                        return 0;
-                    }
-                    if (c.hasRecapture && inRect(c.recaptureBtn)) {
-                        if (m_onAction) m_onAction(c.id, 11);
+                    for (const auto& act : c.actions) {
+                        if (!inRect(act.rect)) continue;
+                        if (act.actionKind == 8) {
+                            m_copiedCardId = c.id;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            if (m_onAction) m_onAction(c.id, 8);
+                            return 0;
+                        }
+                        if (act.actionKind == 9) {
+                            bool permanent = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                            if (m_onAction) m_onAction(c.id, permanent ? 10 : 9);
+                            return 0;
+                        }
+                        if (m_onAction) m_onAction(c.id, act.actionKind);
                         return 0;
                     }
                 }

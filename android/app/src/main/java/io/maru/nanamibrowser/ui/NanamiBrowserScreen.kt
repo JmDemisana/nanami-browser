@@ -92,14 +92,20 @@ import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.core.content.ContextCompat
@@ -4906,7 +4912,7 @@ fun NanamiBrowserScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        "Download YouTube Video (MP4)",
+                                        "MP4 Video",
                                         color = if (isYtVideo) AccentFg else Color(0xFF555B6C),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
@@ -4926,7 +4932,7 @@ fun NanamiBrowserScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            "Download M4A",
+                                            "M4A Audio",
                                             color = if (canYtAudio) AccentFg else Color(0xFF555B6C),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
@@ -4945,7 +4951,7 @@ fun NanamiBrowserScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            "Download MP3",
+                                            "MP3 Audio",
                                             color = if (canYtAudio) AccentFg else Color(0xFF555B6C),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
@@ -4971,78 +4977,6 @@ fun NanamiBrowserScreen(
                     }
                 } else {
                     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Only show the YouTube / YouTube Music quick bar when actually on a YouTube / YTM video
-                        if (canYtAudio) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(CardBg)
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Text(
-                                    text = if (isYtVideo) "YouTube video detected" else "YouTube Music detected",
-                                    color = OneUiBlue,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 2.dp)
-                                )
-                                if (isYtVideo) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(AccentPill)
-                                            .clickable {
-                                                NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp4")
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            "Download YouTube Video (MP4)",
-                                            color = AccentFg,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(AccentPill)
-                                            .clickable {
-                                                NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "m4a")
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("Download M4A", color = AccentFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(AccentPill)
-                                            .clickable {
-                                                NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp3")
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("Download MP3", color = AccentFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-
                         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (downloadsList.isEmpty()) {
                                 item {
@@ -8154,6 +8088,39 @@ private fun extractOriginUrlMobile(raw: String): String {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun DownloadCardIconBtn(
+    icon: ImageVector,
+    description: String,
+    modifier: Modifier = Modifier,
+    accent: Boolean = false,
+    danger: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    val bg = when {
+        accent -> AccentPill
+        danger -> Color(0x22FF6B6B)
+        else -> Color(0xFF232734)
+    }
+    val tint = when {
+        accent -> AccentFg
+        danger -> Color(0xFFFF6B6B)
+        else -> Color(0xFFD5D9E4)
+    }
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, description, tint = tint, modifier = Modifier.size(18.dp))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun AndroidDownloadCard(
     item: AndroidDownloadSnapshot,
     isRecapturing: Boolean = false,
@@ -8168,9 +8135,9 @@ private fun AndroidDownloadCard(
     onRemove: () -> Unit
 ) {
     val isActive = item.status == AndroidDownloadStatus.Connecting || item.status == AndroidDownloadStatus.Downloading
-    val isFinished = item.status == AndroidDownloadStatus.Completed || item.status == AndroidDownloadStatus.Failed || item.status == AndroidDownloadStatus.Canceled
     val isApk = item.filename.endsWith(".apk", ignoreCase = true)
     val subColor = when {
+        isRecapturing -> OneUiBlue
         item.status == AndroidDownloadStatus.Connecting || item.status == AndroidDownloadStatus.Downloading -> OneUiBlue
         item.status == AndroidDownloadStatus.Completed && item.fileMissing -> Color(0xFFF5B841)
         item.status == AndroidDownloadStatus.Completed -> Color(0xFF3ECF8E)
@@ -8178,6 +8145,7 @@ private fun AndroidDownloadCard(
         else -> TextMuted
     }
     val subText = when {
+        isRecapturing -> "Waiting for link • tap link icon to cancel"
         item.status == AndroidDownloadStatus.Connecting -> item.statusDetail.ifBlank { "Connecting..." }
         item.status == AndroidDownloadStatus.Downloading -> {
             val isPhaseMsg = item.statusDetail.isNotBlank() &&
@@ -8217,63 +8185,27 @@ private fun AndroidDownloadCard(
     }
 
     val showCopy = item.displayPath.isNotBlank()
-    val showDelete = item.status == AndroidDownloadStatus.Completed && !item.fileMissing
+    val showRecapture = !item.isTorrent && !item.isYouTube &&
+        (item.status != AndroidDownloadStatus.Completed || item.fileMissing)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(if (isActive) MasterOnBg else CardBg)
-            .padding(13.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    item.filename,
-                    color = if (item.fileMissing) TextMuted else TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (showCopy || showDelete) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (showCopy) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF232734))
-                                .clickable(onClick = onCopyPath),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, "Copy path", tint = TextMuted, modifier = Modifier.size(15.dp))
-                        }
-                    }
-                    if (showDelete) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0x22FF6B6B))
-                                .combinedClickable(
-                                    onClick = { onDeleteFile(false) },
-                                    onLongClick = { onDeleteFile(true) }
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, "Delete file", tint = Color(0xFFFF6B6B), modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                item.filename,
+                color = if (item.fileMissing) TextMuted else TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         if (isActive || item.status == AndroidDownloadStatus.Paused) {
@@ -8328,47 +8260,96 @@ private fun AndroidDownloadCard(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             when (item.status) {
                 AndroidDownloadStatus.Connecting, AndroidDownloadStatus.Downloading -> {
                     if (!item.isYouTube) {
-                        DrawerTabChip("Pause", true, Modifier.weight(1f), onClick = onPause)
+                        DownloadCardIconBtn(Icons.Rounded.Pause, "Pause", Modifier.weight(1f), accent = true, onClick = onPause)
                     }
-                    DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onCancel)
+                    if (showRecapture) {
+                        DownloadCardIconBtn(
+                            if (isRecapturing) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                            if (isRecapturing) "Cancel recapture" else "Recapture link",
+                            Modifier.weight(1f),
+                            accent = isRecapturing,
+                            onClick = onRecapture
+                        )
+                    }
+                    if (showCopy) {
+                        DownloadCardIconBtn(Icons.Rounded.ContentCopy, "Copy path", Modifier.weight(1f), onClick = onCopyPath)
+                    }
+                    DownloadCardIconBtn(Icons.Rounded.Close, "Cancel", Modifier.weight(1f), danger = true, onClick = onCancel)
                 }
                 AndroidDownloadStatus.Paused -> {
-                    DrawerTabChip("Resume", true, Modifier.weight(1f), onClick = onResume)
-                    DrawerTabChip("Cancel", false, Modifier.weight(1f), onClick = onCancel)
+                    DownloadCardIconBtn(Icons.Rounded.PlayArrow, "Resume", Modifier.weight(1f), accent = true, onClick = onResume)
+                    if (showRecapture) {
+                        DownloadCardIconBtn(
+                            if (isRecapturing) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                            if (isRecapturing) "Cancel recapture" else "Recapture link",
+                            Modifier.weight(1f),
+                            accent = isRecapturing,
+                            onClick = onRecapture
+                        )
+                    }
+                    if (showCopy) {
+                        DownloadCardIconBtn(Icons.Rounded.ContentCopy, "Copy path", Modifier.weight(1f), onClick = onCopyPath)
+                    }
+                    DownloadCardIconBtn(Icons.Rounded.Close, "Cancel", Modifier.weight(1f), danger = true, onClick = onCancel)
                 }
                 AndroidDownloadStatus.Completed -> {
                     if (item.fileMissing) {
-                        DrawerTabChip("Re-download", true, Modifier.weight(1f), onClick = onRetry)
-                        DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                        DownloadCardIconBtn(Icons.Rounded.Refresh, "Re-download", Modifier.weight(1f), accent = true, onClick = onRetry)
+                        if (showRecapture) {
+                            DownloadCardIconBtn(
+                                if (isRecapturing) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                                if (isRecapturing) "Cancel recapture" else "Recapture link",
+                                Modifier.weight(1f),
+                                accent = isRecapturing,
+                                onClick = onRecapture
+                            )
+                        }
+                        DownloadCardIconBtn(Icons.Rounded.Close, "Remove", Modifier.weight(1f), onClick = onRemove)
                     } else {
-                        DrawerTabChip(if (isApk) "Install" else "Open", true, Modifier.weight(1f), onClick = onOpen)
+                        DownloadCardIconBtn(
+                            if (isApk) Icons.Rounded.InstallMobile else Icons.AutoMirrored.Rounded.OpenInNew,
+                            if (isApk) "Install" else "Open",
+                            Modifier.weight(1f),
+                            accent = true,
+                            onClick = onOpen
+                        )
                         if (item.isSeeding) {
-                            DrawerTabChip("Stop seed", false, Modifier.weight(1f), onClick = onPause)
-                        } else {
-                            DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                            DownloadCardIconBtn(Icons.Rounded.Stop, "Stop seeding", Modifier.weight(1f), onClick = onPause)
+                        }
+                        if (showCopy) {
+                            DownloadCardIconBtn(Icons.Rounded.ContentCopy, "Copy path", Modifier.weight(1f), onClick = onCopyPath)
+                        }
+                        DownloadCardIconBtn(
+                            Icons.Rounded.DeleteOutline,
+                            "Delete file",
+                            Modifier.weight(1f),
+                            danger = true,
+                            onLongClick = { onDeleteFile(true) },
+                            onClick = { onDeleteFile(false) }
+                        )
+                        if (!item.isSeeding) {
+                            DownloadCardIconBtn(Icons.Rounded.Close, "Remove", Modifier.weight(1f), onClick = onRemove)
                         }
                     }
                 }
                 AndroidDownloadStatus.Failed, AndroidDownloadStatus.Canceled -> {
-                    DrawerTabChip("Retry", true, Modifier.weight(1f), onClick = onRetry)
-                    DrawerTabChip("Remove", false, Modifier.weight(1f), onClick = onRemove)
+                    DownloadCardIconBtn(Icons.Rounded.Refresh, "Retry", Modifier.weight(1f), accent = true, onClick = onRetry)
+                    if (showRecapture) {
+                        DownloadCardIconBtn(
+                            if (isRecapturing) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                            if (isRecapturing) "Cancel recapture" else "Recapture link",
+                            Modifier.weight(1f),
+                            accent = isRecapturing,
+                            onClick = onRecapture
+                        )
+                    }
+                    DownloadCardIconBtn(Icons.Rounded.Close, "Remove", Modifier.weight(1f), onClick = onRemove)
                 }
             }
-        }
-
-        val showRecapture = !item.isTorrent && !item.isYouTube &&
-            (item.status != AndroidDownloadStatus.Completed || item.fileMissing)
-        if (showRecapture) {
-            DrawerTabChip(
-                if (isRecapturing) "Waiting for link (Cancel)" else "Recapture download link",
-                isRecapturing,
-                Modifier.fillMaxWidth(),
-                onClick = onRecapture
-            )
         }
     }
 }
