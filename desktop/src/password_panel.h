@@ -54,6 +54,7 @@ private:
     void StartPullFromSelectedPeer();
     void UpdateSyncTimer();
     void Paint(HDC hdc);
+    void PaintOptionsView(HDC hdc, int w, int h);
     void PaintSyncView(HDC hdc, int w, int h);
     int Scale(int px) const;
 
@@ -80,10 +81,11 @@ private:
     ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;
     int m_hoveredRow = -1;
-    int m_hoveredSpecial = 0; // 1=close, 2=importCsv, 3=revealToggle, 4=syncBtn, 5=backBtn, 6=shareBtn, 7=pullBtn
+    int m_hoveredSpecial = 0; // 1=close, 2=importCsv, 3=revealToggle, 4=syncBtn, 5=backBtn, 6=shareBtn, 7=pullBtn, 8=exportCsv, 9=afInApp, 10=afOs, 11=optionsEntry
     int m_scrollOffset = 0;
     bool m_revealed = false;
     bool m_useOsAutofill = false;
+    bool m_optionsMode = false;
     std::wstring m_authError;
 
     // Sync from other devices state
@@ -126,6 +128,7 @@ private:
     RECT m_closeRect{};
     RECT m_backRect{};
     RECT m_revealRect{};
+    RECT m_optionsEntryRect{};
     RECT m_afInAppRect{};
     RECT m_afOsRect{};
     RECT m_searchRect{};

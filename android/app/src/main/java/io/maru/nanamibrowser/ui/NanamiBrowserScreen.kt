@@ -2040,6 +2040,15 @@ private data class ConfirmActionState(
     val onConfirm: () -> Unit
 )
 
+private data class PendingDownloadPromptState(
+    val url: String,
+    val suggestedFilename: String,
+    val mimeType: String,
+    val userAgent: String,
+    val cookieHeader: String,
+    val sourcePageUrl: String
+)
+
 private data class NavHistoryJumpEntry(
     val title: String,
     val host: String,
@@ -2854,6 +2863,12 @@ fun NanamiBrowserScreen(
     var passwordsRevealed by remember { mutableStateOf(false) }
     var passwordSearch by remember { mutableStateOf("") }
     var passwordSyncMode by remember { mutableStateOf(false) }
+    var passwordOptionsMode by remember { mutableStateOf(false) }
+    var downloadsOptionsMode by remember { mutableStateOf(false) }
+    var shieldOptionsMode by remember { mutableStateOf(false) }
+    var updatingFilters by remember { mutableStateOf(false) }
+    var pendingDownloadPrompt by remember { mutableStateOf<PendingDownloadPromptState?>(null) }
+    var pendingDownloadFilenameInput by remember { mutableStateOf("") }
     var editingPassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingSaveCred by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingNewWindowUrl by remember { mutableStateOf<String?>(null) }
@@ -2878,9 +2893,16 @@ fun NanamiBrowserScreen(
     var navJumpEntries by remember { mutableStateOf<List<NavHistoryJumpEntry>>(emptyList()) }
 
     LaunchedEffect(activeDrawer) {
+        if (activeDrawer != ActiveDrawer.Downloads) {
+            downloadsOptionsMode = false
+        }
+        if (activeDrawer != ActiveDrawer.Shield) {
+            shieldOptionsMode = false
+        }
         if (activeDrawer != ActiveDrawer.Passwords) {
             passwordsRevealed = false
             passwordSyncMode = false
+            passwordOptionsMode = false
             withContext(Dispatchers.IO) {
                 runCatching { NanamiCore.vaultShareStop() }
                 runCatching { NanamiCore.vaultReceiveStop() }
@@ -2979,6 +3001,35 @@ fun NanamiBrowserScreen(
         }
     }
 
+    val downloadFolderPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) {
+            NanamiDownloadManager.setCustomDownloadFolder(context, treeUri)
+            Toast.makeText(context, "Downloads location updated", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val saveDownloadPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { destUri ->
+        val pending = pendingDownloadPrompt
+        if (destUri != null && pending != null) {
+            pendingDownloadPrompt = null
+            val pickedName = NanamiDownloadManager.resolveDisplayNameForUri(context, destUri)
+                .ifBlank { pendingDownloadFilenameInput.trim().ifBlank { pending.suggestedFilename } }
+            NanamiDownloadManager.startDownload(
+                context = context,
+                url = pending.url,
+                suggestedFilename = pickedName,
+                mimeType = pending.mimeType,
+                userAgent = pending.userAgent,
+                cookieHeader = pending.cookieHeader,
+                autoOpenWhenDone = pickedName.endsWith(".apk", ignoreCase = true),
+                sourcePageUrl = pending.sourcePageUrl,
+                customDestUri = destUri.toString(),
+                hasCustomFilename = true
+            )
+            activeDrawer = ActiveDrawer.Downloads
+        }
+    }
+
     var pendingFileUploadCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val webFileUploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val cb = pendingFileUploadCallback
@@ -3034,6 +3085,9 @@ fun NanamiBrowserScreen(
     val downloadsList by NanamiDownloadManager.downloads.collectAsState()
     val seedTorrentsOnWifi by NanamiDownloadManager.seedTorrentsOnWifi.collectAsState()
     val singleNodeDownload by NanamiDownloadManager.singleNodeDownload.collectAsState()
+    val askDownloadLocation by NanamiDownloadManager.askDownloadLocation.collectAsState()
+    val customDownloadTreeUri by NanamiDownloadManager.customDownloadTreeUri.collectAsState()
+    val downloadFolderLabel by NanamiDownloadManager.downloadFolderLabel.collectAsState()
     val onWifiNetwork by NanamiDownloadManager.onWifiNetwork.collectAsState()
     var recaptureTargetId by remember { mutableStateOf<Int?>(null) }
     var recaptureTargetName by remember { mutableStateOf("") }
@@ -3311,6 +3365,7 @@ fun NanamiBrowserScreen(
     BackHandler(
         enabled = customFullscreenView != null ||
             pendingConfirm != null ||
+            pendingDownloadPrompt != null ||
             navJumpTitle != null ||
             pendingSitePermRequest != null ||
             pendingGeoRequest != null ||
@@ -3328,6 +3383,7 @@ fun NanamiBrowserScreen(
         when {
             customFullscreenView != null -> exitFullscreenCustomView()
             pendingConfirm != null -> pendingConfirm = null
+            pendingDownloadPrompt != null -> pendingDownloadPrompt = null
             navJumpTitle != null -> {
                 navJumpTitle = null
                 navJumpEntries = emptyList()
@@ -3353,7 +3409,10 @@ fun NanamiBrowserScreen(
             }
             spotlightVisible -> spotlightVisible = false
             activeDrawer == ActiveDrawer.Settings && settingsSearchEngineMode -> settingsSearchEngineMode = false
+            activeDrawer == ActiveDrawer.Downloads && downloadsOptionsMode -> downloadsOptionsMode = false
+            activeDrawer == ActiveDrawer.Shield && shieldOptionsMode -> shieldOptionsMode = false
             activeDrawer == ActiveDrawer.Passwords && passwordSyncMode -> passwordSyncMode = false
+            activeDrawer == ActiveDrawer.Passwords && passwordOptionsMode -> passwordOptionsMode = false
             activeDrawer != ActiveDrawer.None -> activeDrawer = ActiveDrawer.None
             !isTablet && mobileRailOpen -> mobileRailOpen = false
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
@@ -3916,6 +3975,16 @@ fun NanamiBrowserScreen(
                                             cookieHeader = cookies
                                         )
                                         activeDrawer = ActiveDrawer.Downloads
+                                    } else if (NanamiDownloadManager.askDownloadLocation.value) {
+                                        pendingDownloadFilenameInput = guessedName
+                                        pendingDownloadPrompt = PendingDownloadPromptState(
+                                            url = dlUrl,
+                                            suggestedFilename = guessedName,
+                                            mimeType = mime.orEmpty(),
+                                            userAgent = ua.orEmpty(),
+                                            cookieHeader = cookies,
+                                            sourcePageUrl = sourcePage
+                                        )
                                     } else {
                                         NanamiDownloadManager.startDownload(
                                             context = ctx,
@@ -4230,9 +4299,9 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 Recapture download link button to resume expired or rotated downloads\n" +
-                                "\u2022 Single-node download toggle in Downloads for single-connection servers\n" +
-                                "\u2022 Downloads stay synced across windows and keep running in the background",
+                            "\u2022 Cleaner Downloads, Passwords & Ad Blocking drawers with dedicated Options sub-pages\n" +
+                                "\u2022 Always ask where to save, Open folder & Change downloads location in Download Options\n" +
+                                "\u2022 Recapture download link, single-node download toggle & background downloads",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp
@@ -4632,256 +4701,458 @@ fun NanamiBrowserScreen(
                     }
                 }
             }
-            SlideoutShell(railOffset, sidebarOnRight, "Downloads", onDismiss = { activeDrawer = ActiveDrawer.None }) {
+            SlideoutShell(
+                railOffset,
+                sidebarOnRight,
+                if (downloadsOptionsMode) "Download Options" else "Downloads",
+                onDismiss = {
+                    downloadsOptionsMode = false
+                    activeDrawer = ActiveDrawer.None
+                }
+            ) {
                 val effectiveUrl = liveDlUrl.ifBlank { currentUrl }
                 val effectiveTitle = liveDlTitle.ifBlank { currentTitle }
                 val (isYtVideo, isYtMusic) = remember(effectiveUrl, isStartPage) {
                     if (isStartPage && !effectiveUrl.startsWith("http")) (false to false) else classifyYouTubeUrlMobile(effectiveUrl)
                 }
                 val canYtAudio = isYtVideo || isYtMusic
-                Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // YouTube / YouTube Music quick download card (yt-dlp + ffmpeg)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(CardBg)
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Text(
-                            text = when {
-                                isYtVideo -> "YouTube video detected"
-                                isYtMusic -> "YouTube Music detected"
-                                else -> "Open a YouTube or YTM video to download"
-                            },
-                            color = if (canYtAudio) OneUiBlue else TextMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isYtVideo) AccentPill else Color(0xFF14161C))
-                                .clickable(enabled = isYtVideo) {
-                                    NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp4")
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "Download YouTube Video (MP4)",
-                                color = if (isYtVideo) AccentFg else Color(0xFF555B6C),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
-                                    .clickable(enabled = canYtAudio) {
-                                        NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "m4a")
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "Download M4A",
-                                    color = if (canYtAudio) AccentFg else Color(0xFF555B6C),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
-                                    .clickable(enabled = canYtAudio) {
-                                        NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp3")
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "Download MP3",
-                                    color = if (canYtAudio) AccentFg else Color(0xFF555B6C),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
 
-                    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (downloadsList.isEmpty()) {
-                            item {
-                                Text(
-                                    if (singleNodeDownload) {
-                                        "No downloads yet. Single-node download is enabled (1 connection per download)."
-                                    } else {
-                                        "No downloads yet. Files you download are automatically split into up to 8 fast parallel parts."
-                                    },
-                                    color = TextMuted,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(12.dp)
+                if (downloadsOptionsMode) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            DrawerTabChip("← Back to Downloads", false, Modifier.fillMaxWidth()) {
+                                downloadsOptionsMode = false
+                            }
+                        }
+
+                        // Downloads folder + Open / Change / Reset
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(CardBg)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Downloads folder", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        downloadFolderLabel,
+                                        color = if (customDownloadTreeUri.isNotBlank()) OneUiBlue else TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    DrawerTabChip("Open folder", false, Modifier.weight(1f)) {
+                                        NanamiDownloadManager.openDownloadsFolder(context)
+                                    }
+                                    DrawerTabChip("Change location", true, Modifier.weight(1f)) {
+                                        runCatching { downloadFolderPickerLauncher.launch(null) }
+                                            .onFailure {
+                                                Toast.makeText(context, "Could not open folder picker", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                }
+                                if (customDownloadTreeUri.isNotBlank()) {
+                                    DrawerTabChip("Reset to default Downloads", false, Modifier.fillMaxWidth()) {
+                                        NanamiDownloadManager.setCustomDownloadFolder(context, null)
+                                        Toast.makeText(context, "Reset to default Downloads folder", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Always ask where to save each file
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (askDownloadLocation) MasterOnBg else CardBg)
+                                    .clickable { NanamiDownloadManager.setAskDownloadLocation(context, !askDownloadLocation) }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Always ask where to save",
+                                        color = if (askDownloadLocation) OneUiBlue else TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        if (askDownloadLocation) "Prompt for name & folder before downloading" else "Save directly to Downloads folder",
+                                        color = TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OneUiSwitch(
+                                    checked = askDownloadLocation,
+                                    onCheckedChange = { NanamiDownloadManager.setAskDownloadLocation(context, it) }
                                 )
                             }
-                        } else {
-                            items(downloadsList, key = { it.id }) { item ->
-                                AndroidDownloadCard(
-                                    item = item,
-                                    isRecapturing = (recaptureTargetId == item.id),
-                                    onRecapture = {
-                                        if (recaptureTargetId == item.id) {
-                                            recaptureTargetId = null
-                                            recaptureTargetName = ""
-                                        } else {
-                                            if (item.status == AndroidDownloadStatus.Connecting || item.status == AndroidDownloadStatus.Downloading) {
-                                                NanamiDownloadManager.pause(item.id)
-                                            }
-                                            recaptureTargetId = item.id
-                                            recaptureTargetName = item.filename
-                                            activeDrawer = ActiveDrawer.None
-                                            val targetSite = item.sourcePageUrl.ifBlank { extractOriginUrlMobile(item.url) }
-                                            if (targetSite.startsWith("http://") || targetSite.startsWith("https://")) {
-                                                navigate(targetSite)
-                                            } else {
-                                                spotlightVisible = true
-                                                Toast.makeText(context, "Open the download page and tap the link to resume", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
+                        }
+
+                        // Single-node download
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (singleNodeDownload) MasterOnBg else CardBg)
+                                    .clickable { NanamiDownloadManager.setSingleNodeDownload(context, !singleNodeDownload) }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Single-node download",
+                                        color = if (singleNodeDownload) OneUiBlue else TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        if (singleNodeDownload) "Single connection (1 part per download)" else "Multi-part (up to 8 parallel connections)",
+                                        color = TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OneUiSwitch(
+                                    checked = singleNodeDownload,
+                                    onCheckedChange = { NanamiDownloadManager.setSingleNodeDownload(context, it) }
+                                )
+                            }
+                        }
+
+                        // Seed torrents on Wi-Fi
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (seedTorrentsOnWifi) MasterOnBg else CardBg)
+                                    .clickable { NanamiDownloadManager.setSeedTorrentsOnWifi(context, !seedTorrentsOnWifi) }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Seed torrents on Wi-Fi",
+                                        color = if (seedTorrentsOnWifi) OneUiBlue else TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        when {
+                                            !seedTorrentsOnWifi -> "Auto-stops seeding when finished"
+                                            onWifiNetwork -> "Seeds finished torrents on Wi-Fi"
+                                            else -> "Paused until connected to Wi-Fi"
+                                        },
+                                        color = if (seedTorrentsOnWifi && !onWifiNetwork) Color(0xFFF5B841) else TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OneUiSwitch(
+                                    checked = seedTorrentsOnWifi,
+                                    onCheckedChange = { NanamiDownloadManager.setSeedTorrentsOnWifi(context, it) }
+                                )
+                            }
+                        }
+
+                        // YouTube / YouTube Music quick card inside options
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(CardBg)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        isYtVideo -> "YouTube video detected"
+                                        isYtMusic -> "YouTube Music detected"
+                                        else -> "Open a YouTube or YTM video to download"
                                     },
-                                    onPause = { NanamiDownloadManager.pause(item.id) },
-                                    onResume = {
-                                        maybeRequestDownloadNotificationPerm()
-                                        NanamiDownloadManager.resume(context, item.id)
-                                    },
-                                    onCancel = { NanamiDownloadManager.cancel(context, item.id) },
-                                    onRetry = {
-                                        maybeRequestDownloadNotificationPerm()
-                                        NanamiDownloadManager.retry(context, item.id)
-                                    },
-                                    onOpen = { NanamiDownloadManager.openDownloadedFile(context, item) },
-                                    onCopyPath = { NanamiDownloadManager.copyFilePath(context, item) },
-                                    onDeleteFile = { permanent ->
-                                        pendingConfirm = ConfirmActionState(
-                                            title = if (permanent) "Permanently delete file?" else "Delete downloaded file?",
-                                            message = if (permanent) {
-                                                "Permanently delete \"${item.filename}\"? This skips Trash and cannot be undone."
-                                            } else {
-                                                "Delete \"${item.filename}\" from your device and remove it from Downloads? (Long-press Delete file to skip Trash.)"
+                                    color = if (canYtAudio) OneUiBlue else TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isYtVideo) AccentPill else Color(0xFF14161C))
+                                        .clickable(enabled = isYtVideo) {
+                                            NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp4")
+                                            downloadsOptionsMode = false
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "Download YouTube Video (MP4)",
+                                        color = if (isYtVideo) AccentFg else Color(0xFF555B6C),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
+                                            .clickable(enabled = canYtAudio) {
+                                                NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "m4a")
+                                                downloadsOptionsMode = false
                                             },
-                                            confirmLabel = if (permanent) "Delete forever" else "Delete file",
-                                            isDestructive = true,
-                                            onConfirm = {
-                                                if (recaptureTargetId == item.id) {
-                                                    recaptureTargetId = null
-                                                    recaptureTargetName = ""
-                                                }
-                                                NanamiDownloadManager.deleteFileAndRemove(context, item.id, permanent)
-                                            }
-                                        )
-                                    },
-                                    onRemove = {
-                                        pendingConfirm = ConfirmActionState(
-                                            title = "Remove from Downloads list?",
-                                            message = "Remove \"${item.filename}\" from this list? The downloaded file stays on your device.",
-                                            confirmLabel = "Remove",
-                                            isDestructive = false,
-                                            onConfirm = {
-                                                if (recaptureTargetId == item.id) {
-                                                    recaptureTargetId = null
-                                                    recaptureTargetName = ""
-                                                }
-                                                NanamiDownloadManager.remove(context, item.id)
-                                            }
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "Download M4A",
+                                            color = if (canYtAudio) AccentFg else Color(0xFF555B6C),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
-                                )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
+                                            .clickable(enabled = canYtAudio) {
+                                                NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp3")
+                                                downloadsOptionsMode = false
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "Download MP3",
+                                            color = if (canYtAudio) AccentFg else Color(0xFF555B6C),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (downloadsList.isNotEmpty()) {
+                            item {
+                                DrawerTabChip("Clear finished downloads", false, Modifier.fillMaxWidth()) {
+                                    pendingConfirm = ConfirmActionState(
+                                        title = "Clear finished downloads?",
+                                        message = "Remove all finished entries from this list? Your downloaded files stay on your device.",
+                                        confirmLabel = "Clear",
+                                        isDestructive = false,
+                                        onConfirm = { NanamiDownloadManager.clearFinished(context) }
+                                    )
+                                }
                             }
                         }
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (singleNodeDownload) MasterOnBg else CardBg)
-                            .clickable { NanamiDownloadManager.setSingleNodeDownload(context, !singleNodeDownload) }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Single-node download",
-                                color = if (singleNodeDownload) OneUiBlue else TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                if (singleNodeDownload) "Single connection (1 part per download)" else "Multi-part (up to 8 parallel connections)",
-                                color = TextMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Only show the YouTube / YouTube Music quick bar when actually on a YouTube / YTM video
+                        if (canYtAudio) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(CardBg)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Text(
+                                    text = if (isYtVideo) "YouTube video detected" else "YouTube Music detected",
+                                    color = OneUiBlue,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 2.dp)
+                                )
+                                if (isYtVideo) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(AccentPill)
+                                            .clickable {
+                                                NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp4")
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "Download YouTube Video (MP4)",
+                                            color = AccentFg,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(AccentPill)
+                                            .clickable {
+                                                NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "m4a")
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("Download M4A", color = AccentFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(AccentPill)
+                                            .clickable {
+                                                NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp3")
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("Download MP3", color = AccentFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                         }
-                        OneUiSwitch(
-                            checked = singleNodeDownload,
-                            onCheckedChange = { NanamiDownloadManager.setSingleNodeDownload(context, it) }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (seedTorrentsOnWifi) MasterOnBg else CardBg)
-                            .clickable { NanamiDownloadManager.setSeedTorrentsOnWifi(context, !seedTorrentsOnWifi) }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Seed torrents on Wi-Fi",
-                                color = if (seedTorrentsOnWifi) OneUiBlue else TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                when {
-                                    !seedTorrentsOnWifi -> "Auto-stops seeding when finished"
-                                    onWifiNetwork -> "Seeds finished torrents on Wi-Fi"
-                                    else -> "Paused until connected to Wi-Fi"
-                                },
-                                color = if (seedTorrentsOnWifi && !onWifiNetwork) Color(0xFFF5B841) else TextMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+
+                        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (downloadsList.isEmpty()) {
+                                item {
+                                    Text(
+                                        if (singleNodeDownload) {
+                                            "No downloads yet. Single-node download is enabled (1 connection per download)."
+                                        } else {
+                                            "No downloads yet. Files you download are automatically split into up to 8 fast parallel parts."
+                                        },
+                                        color = TextMuted,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            } else {
+                                items(downloadsList, key = { it.id }) { item ->
+                                    AndroidDownloadCard(
+                                        item = item,
+                                        isRecapturing = (recaptureTargetId == item.id),
+                                        onRecapture = {
+                                            if (recaptureTargetId == item.id) {
+                                                recaptureTargetId = null
+                                                recaptureTargetName = ""
+                                            } else {
+                                                if (item.status == AndroidDownloadStatus.Connecting || item.status == AndroidDownloadStatus.Downloading) {
+                                                    NanamiDownloadManager.pause(item.id)
+                                                }
+                                                recaptureTargetId = item.id
+                                                recaptureTargetName = item.filename
+                                                activeDrawer = ActiveDrawer.None
+                                                val targetSite = item.sourcePageUrl.ifBlank { extractOriginUrlMobile(item.url) }
+                                                if (targetSite.startsWith("http://") || targetSite.startsWith("https://")) {
+                                                    navigate(targetSite)
+                                                } else {
+                                                    spotlightVisible = true
+                                                    Toast.makeText(context, "Open the download page and tap the link to resume", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                        onPause = { NanamiDownloadManager.pause(item.id) },
+                                        onResume = {
+                                            maybeRequestDownloadNotificationPerm()
+                                            NanamiDownloadManager.resume(context, item.id)
+                                        },
+                                        onCancel = { NanamiDownloadManager.cancel(context, item.id) },
+                                        onRetry = {
+                                            maybeRequestDownloadNotificationPerm()
+                                            NanamiDownloadManager.retry(context, item.id)
+                                        },
+                                        onOpen = { NanamiDownloadManager.openDownloadedFile(context, item) },
+                                        onCopyPath = { NanamiDownloadManager.copyFilePath(context, item) },
+                                        onDeleteFile = { permanent ->
+                                            pendingConfirm = ConfirmActionState(
+                                                title = if (permanent) "Permanently delete file?" else "Delete downloaded file?",
+                                                message = if (permanent) {
+                                                    "Permanently delete \"${item.filename}\"? This skips Trash and cannot be undone."
+                                                } else {
+                                                    "Delete \"${item.filename}\" from your device and remove it from Downloads? (Long-press Delete file to skip Trash.)"
+                                                },
+                                                confirmLabel = if (permanent) "Delete forever" else "Delete file",
+                                                isDestructive = true,
+                                                onConfirm = {
+                                                    if (recaptureTargetId == item.id) {
+                                                        recaptureTargetId = null
+                                                        recaptureTargetName = ""
+                                                    }
+                                                    NanamiDownloadManager.deleteFileAndRemove(context, item.id, permanent)
+                                                }
+                                            )
+                                        },
+                                        onRemove = {
+                                            pendingConfirm = ConfirmActionState(
+                                                title = "Remove from Downloads list?",
+                                                message = "Remove \"${item.filename}\" from this list? The downloaded file stays on your device.",
+                                                confirmLabel = "Remove",
+                                                isDestructive = false,
+                                                onConfirm = {
+                                                    if (recaptureTargetId == item.id) {
+                                                        recaptureTargetId = null
+                                                        recaptureTargetName = ""
+                                                    }
+                                                    NanamiDownloadManager.remove(context, item.id)
+                                                }
+                                            )
+                                        }
+                                    )
+                                }
+                            }
                         }
-                        OneUiSwitch(
-                            checked = seedTorrentsOnWifi,
-                            onCheckedChange = { NanamiDownloadManager.setSeedTorrentsOnWifi(context, it) }
-                        )
-                    }
-                    if (downloadsList.isNotEmpty()) {
-                        DrawerTabChip("Clear finished", false, Modifier.fillMaxWidth()) {
-                            pendingConfirm = ConfirmActionState(
-                                title = "Clear finished downloads?",
-                                message = "Remove all finished entries from this list? Your downloaded files stay on your device.",
-                                confirmLabel = "Clear",
-                                isDestructive = false,
-                                onConfirm = { NanamiDownloadManager.clearFinished(context) }
-                            )
+
+                        // Compact single-row footer -> opens Download Options sub-page
+                        val dlOptSummary = buildList {
+                            if (askDownloadLocation) add("Ask location")
+                            if (singleNodeDownload) add("Single-node")
+                            if (seedTorrentsOnWifi) add("Wi-Fi seed")
+                        }.joinToString(" • ").ifBlank { "Folder, ask location, single-node & seeding" }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(CardBg)
+                                .clickable { downloadsOptionsMode = true }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Download Options", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(dlOptSummary, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Rounded.ChevronRight, null, tint = TextMuted, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -5001,10 +5272,15 @@ fun NanamiBrowserScreen(
             SlideoutShell(
                 railOffset,
                 sidebarOnRight,
-                if (passwordSyncMode) "Sync Devices" else "Password Manager",
+                when {
+                    passwordSyncMode -> "Sync Devices"
+                    passwordOptionsMode -> "Password Options"
+                    else -> "Password Manager"
+                },
                 onDismiss = {
                     passwordsRevealed = false
                     passwordSyncMode = false
+                    passwordOptionsMode = false
                     activeDrawer = ActiveDrawer.None
                 }
             ) {
@@ -5301,6 +5577,83 @@ fun NanamiBrowserScreen(
                             }
                         }
                     }
+                } else if (passwordOptionsMode) {
+                    val selectAutofillMode: (Boolean) -> Unit = { useOs ->
+                        if (useOsAutofill != useOs) {
+                            useOsAutofill = useOs
+                            prefs.edit().putBoolean("autofill_use_os", useOs).apply()
+                            pushAutofillForPage(webViewRef, currentUrl, savedPasswords, useOs)
+                            if (useOs && webViewRef != null && !isStartPage && !isShowingErrorPage) {
+                                webViewRef?.evaluateJavascript(
+                                    "(window.__nanamiAutofill && window.__nanamiAutofill.wasConditionalBlocked && window.__nanamiAutofill.wasConditionalBlocked()) ? '1' : '0'"
+                                ) { res ->
+                                    if (res == "\"1\"" || res == "1") {
+                                        webViewRef?.reload()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            DrawerTabChip("← Back to Passwords", false, Modifier.fillMaxWidth()) {
+                                passwordOptionsMode = false
+                            }
+                        }
+                        item {
+                            Text("Autofill provider", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 4.dp))
+                        }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AutofillModeOptionRow(
+                                    selected = !useOsAutofill,
+                                    title = "In-app Password Autofill",
+                                    subtitle = null,
+                                    onClick = { selectAutofillMode(false) }
+                                )
+                                AutofillModeOptionRow(
+                                    selected = useOsAutofill,
+                                    title = "OS & External Password Autofill",
+                                    subtitle = "For accounts with passkeys",
+                                    onClick = { selectAutofillMode(true) }
+                                )
+                            }
+                        }
+                        item {
+                            Text("Sync & Backup", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 4.dp, top = 4.dp))
+                        }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DrawerTabChip("Sync devices on Wi-Fi", true, Modifier.fillMaxWidth()) {
+                                    passwordSyncMode = true
+                                }
+                                DrawerTabChip("Import from other browsers", false, Modifier.fillMaxWidth()) {
+                                    csvImportLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (passwordsRevealed) CardBg else CardBg.copy(alpha = 0.45f))
+                                        .clickable(enabled = passwordsRevealed) {
+                                            csvExportLauncher.launch("nanami-passwords.csv")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (passwordsRevealed) "Export to other browsers" else "Export to other browsers (unlock first)",
+                                        color = if (passwordsRevealed) TextPrimary else TextMuted.copy(alpha = 0.55f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // Master privacy toggle (hidden by default; requires Android Biometric / Lock Credentials to reveal)
@@ -5334,38 +5687,6 @@ fun NanamiBrowserScreen(
                             OneUiSwitch(checked = passwordsRevealed, onCheckedChange = toggleReveal)
                         }
 
-                        // Mutually exclusive Autofill provider choice (one off when the other is on)
-                        val selectAutofillMode: (Boolean) -> Unit = { useOs ->
-                            if (useOsAutofill != useOs) {
-                                useOsAutofill = useOs
-                                prefs.edit().putBoolean("autofill_use_os", useOs).apply()
-                                pushAutofillForPage(webViewRef, currentUrl, savedPasswords, useOs)
-                                if (useOs && webViewRef != null && !isStartPage && !isShowingErrorPage) {
-                                    webViewRef?.evaluateJavascript(
-                                        "(window.__nanamiAutofill && window.__nanamiAutofill.wasConditionalBlocked && window.__nanamiAutofill.wasConditionalBlocked()) ? '1' : '0'"
-                                    ) { res ->
-                                        if (res == "\"1\"" || res == "1") {
-                                            webViewRef?.reload()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AutofillModeOptionRow(
-                                selected = !useOsAutofill,
-                                title = "In-app Password Autofill",
-                                subtitle = null,
-                                onClick = { selectAutofillMode(false) }
-                            )
-                            AutofillModeOptionRow(
-                                selected = useOsAutofill,
-                                title = "OS & External Password Autofill",
-                                subtitle = "For accounts with passkeys",
-                                onClick = { selectAutofillMode(true) }
-                            )
-                        }
-
                         if (passwordsRevealed) {
                             // Search box
                             Box(
@@ -5393,7 +5714,7 @@ fun NanamiBrowserScreen(
                                 if (filtered.isEmpty()) {
                                     item {
                                         Text(
-                                            if (savedPasswords.isEmpty()) "No saved logins yet. Sync from another device, add one, or import a CSV below." else "No matching logins.",
+                                            if (savedPasswords.isEmpty()) "No saved logins yet. Add one below or open Password Options to sync or import." else "No matching logins.",
                                             color = TextMuted,
                                             fontSize = 12.sp,
                                             modifier = Modifier.padding(8.dp)
@@ -5432,36 +5753,31 @@ fun NanamiBrowserScreen(
                             }
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val hostHint = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
-                                DrawerTabChip("+ Add", false, Modifier.weight(1f)) {
-                                    editingPassword = SavedPasswordItem(UUID.randomUUID().toString(), hostHint, currentUrl, "", "")
-                                }
-                                DrawerTabChip("Sync", true, Modifier.weight(1f)) {
-                                    passwordSyncMode = true
-                                }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val hostHint = if (isStartPage) "" else NanamiCore.formatHost(currentUrl)
+                            DrawerTabChip("+ Add login", true, Modifier.fillMaxWidth()) {
+                                editingPassword = SavedPasswordItem(UUID.randomUUID().toString(), hostHint, currentUrl, "", "")
                             }
-                            DrawerTabChip("Import from other browsers", false, Modifier.fillMaxWidth()) {
-                                csvImportLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
-                            }
-                            Box(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (passwordsRevealed) CardBg else CardBg.copy(alpha = 0.45f))
-                                    .clickable(enabled = passwordsRevealed) {
-                                        csvExportLauncher.launch("nanami-passwords.csv")
-                                    },
-                                contentAlignment = Alignment.Center
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(CardBg)
+                                    .clickable { passwordOptionsMode = true }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = if (passwordsRevealed) "Export to other browsers" else "Export to other browsers (locked)",
-                                    color = if (passwordsRevealed) TextPrimary else TextMuted.copy(alpha = 0.55f),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Password Options", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        (if (useOsAutofill) "OS Autofill" else "In-app Autofill") + " • Sync, import & export",
+                                        color = TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = TextMuted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -5655,43 +5971,170 @@ fun NanamiBrowserScreen(
                 }
             }
 
-            SlideoutShell(railOffset, sidebarOnRight, "Ad Blocking", onDismiss = { activeDrawer = ActiveDrawer.None }) {
-                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(if (isOn) MasterOnBg else CardBg)
-                            .clickable(enabled = host.isNotEmpty()) {
-                                paused = !paused
-                                NanamiCore.adblockSetSitePaused(host, paused)
-                                webViewRef?.reload()
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            SlideoutShell(
+                railOffset,
+                sidebarOnRight,
+                if (shieldOptionsMode) "Shield Options" else "Ad Blocking",
+                onDismiss = {
+                    shieldOptionsMode = false
+                    activeDrawer = ActiveDrawer.None
+                }
+            ) {
+                if (shieldOptionsMode) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(if (isOn) "On" else "Off", color = if (isOn) OneUiBlue else TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (host.isEmpty()) "Block ads and trackers" else if (isOn) "Active on $host" else "Paused on $host",
-                                color = TextMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        DrawerTabChip("← Back to Ad Blocking", false, Modifier.fillMaxWidth()) {
+                            shieldOptionsMode = false
                         }
-                        OneUiSwitch(checked = isOn, onCheckedChange = {
-                            if (host.isNotEmpty()) {
-                                paused = !it
-                                NanamiCore.adblockSetSitePaused(host, paused)
-                                webViewRef?.reload()
+                        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        youtubeAdblockEnabled = !youtubeAdblockEnabled
+                                        prefs.edit().putBoolean("youtube_adblock_enabled", youtubeAdblockEnabled).apply()
+                                        if (isYouTubeUrlMobile(currentUrl)) webViewRef?.reload()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Block YouTube ads", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (youtubeAdblockEnabled) "Turn off if playback is blocked" else "Off (YouTube ads allowed)",
+                                        color = if (youtubeAdblockEnabled) OneUiBlue else TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                OneUiSwitch(checked = youtubeAdblockEnabled, onCheckedChange = {
+                                    youtubeAdblockEnabled = it
+                                    prefs.edit().putBoolean("youtube_adblock_enabled", it).apply()
+                                    if (isYouTubeUrlMobile(currentUrl)) webViewRef?.reload()
+                                })
                             }
-                        })
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        antiAdblockStealthEnabled = !antiAdblockStealthEnabled
+                                        prefs.edit().putBoolean("anti_adblock_stealth", antiAdblockStealthEnabled).apply()
+                                        webViewRef?.evaluateJavascript("window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled;", null)
+                                        if (!isStartPage) webViewRef?.reload()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Anti-Adblock Stealth", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (antiAdblockStealthEnabled) "Hide adblock from site detectors" else "Off (standard ad blocking)",
+                                        color = if (antiAdblockStealthEnabled) OneUiBlue else TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                OneUiSwitch(checked = antiAdblockStealthEnabled, onCheckedChange = {
+                                    antiAdblockStealthEnabled = it
+                                    prefs.edit().putBoolean("anti_adblock_stealth", it).apply()
+                                    webViewRef?.evaluateJavascript("window.__nanamiAntiAdblockStealth = $it;", null)
+                                    if (!isStartPage) webViewRef?.reload()
+                                })
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        skipTimersEnabled = !skipTimersEnabled
+                                        prefs.edit().putBoolean("skip_timers", skipTimersEnabled).apply()
+                                        webViewRef?.evaluateJavascript("window.__nanamiSkipTimers = $skipTimersEnabled;", null)
+                                        if (!isStartPage) webViewRef?.reload()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Skip page timers", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (skipTimersEnabled) "Fast-forward wait countdowns" else "Off (normal wait timers)",
+                                        color = if (skipTimersEnabled) OneUiBlue else TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                OneUiSwitch(checked = skipTimersEnabled, onCheckedChange = {
+                                    skipTimersEnabled = it
+                                    prefs.edit().putBoolean("skip_timers", it).apply()
+                                    webViewRef?.evaluateJavascript("window.__nanamiSkipTimers = $it;", null)
+                                    if (!isStartPage) webViewRef?.reload()
+                                })
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !updatingFilters) {
+                                        updatingFilters = true
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                loadOrFetchAndroidFilters(context, forceDownload = true)
+                                            }
+                                            updatingFilters = false
+                                            Toast.makeText(context, "Filter lists updated", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(if (updatingFilters) "Updating filters..." else "Update filters", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Check for the latest block lists", color = TextMuted, fontSize = 11.sp)
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = TextMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
-
-                    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                } else {
+                    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (isOn) MasterOnBg else CardBg)
+                                .clickable(enabled = host.isNotEmpty()) {
+                                    paused = !paused
+                                    NanamiCore.adblockSetSitePaused(host, paused)
+                                    webViewRef?.reload()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(if (isOn) "On" else "Off", color = if (isOn) OneUiBlue else TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (host.isEmpty()) "Block ads and trackers" else if (isOn) "Active on $host" else "Paused on $host",
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OneUiSwitch(checked = isOn, onCheckedChange = {
+                                if (host.isNotEmpty()) {
+                                    paused = !it
+                                    NanamiCore.adblockSetSitePaused(host, paused)
+                                    webViewRef?.reload()
+                                }
+                            })
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(CardBg)
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -5700,168 +6143,107 @@ fun NanamiBrowserScreen(
                             }
                             Text(blockedOnPage.toString(), color = if (isOn) OneUiBlue else TextMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
-                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    youtubeAdblockEnabled = !youtubeAdblockEnabled
-                                    prefs.edit().putBoolean("youtube_adblock_enabled", youtubeAdblockEnabled).apply()
-                                    if (isYouTubeUrlMobile(currentUrl)) webViewRef?.reload()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Block YouTube ads", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (youtubeAdblockEnabled) "Turn off if playback is blocked" else "Off (YouTube ads allowed)",
-                                    color = if (youtubeAdblockEnabled) OneUiBlue else TextMuted,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            OneUiSwitch(checked = youtubeAdblockEnabled, onCheckedChange = {
-                                youtubeAdblockEnabled = it
-                                prefs.edit().putBoolean("youtube_adblock_enabled", it).apply()
-                                if (isYouTubeUrlMobile(currentUrl)) webViewRef?.reload()
-                            })
-                        }
-                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    antiAdblockStealthEnabled = !antiAdblockStealthEnabled
-                                    prefs.edit().putBoolean("anti_adblock_stealth", antiAdblockStealthEnabled).apply()
-                                    webViewRef?.evaluateJavascript("window.__nanamiAntiAdblockStealth = $antiAdblockStealthEnabled;", null)
-                                    if (!isStartPage) webViewRef?.reload()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Anti-Adblock Stealth", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (antiAdblockStealthEnabled) "Hide adblock from site detectors" else "Off (standard ad blocking)",
-                                    color = if (antiAdblockStealthEnabled) OneUiBlue else TextMuted,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            OneUiSwitch(checked = antiAdblockStealthEnabled, onCheckedChange = {
-                                antiAdblockStealthEnabled = it
-                                prefs.edit().putBoolean("anti_adblock_stealth", it).apply()
-                                webViewRef?.evaluateJavascript("window.__nanamiAntiAdblockStealth = $it;", null)
-                                if (!isStartPage) webViewRef?.reload()
-                            })
-                        }
-                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(RailDivider))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    skipTimersEnabled = !skipTimersEnabled
-                                    prefs.edit().putBoolean("skip_timers", skipTimersEnabled).apply()
-                                    webViewRef?.evaluateJavascript("window.__nanamiSkipTimers = $skipTimersEnabled;", null)
-                                    if (!isStartPage) webViewRef?.reload()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Skip page timers", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (skipTimersEnabled) "Fast-forward wait countdowns" else "Off (normal wait timers)",
-                                    color = if (skipTimersEnabled) OneUiBlue else TextMuted,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            OneUiSwitch(checked = skipTimersEnabled, onCheckedChange = {
-                                skipTimersEnabled = it
-                                prefs.edit().putBoolean("skip_timers", it).apply()
-                                webViewRef?.evaluateJavascript("window.__nanamiSkipTimers = $it;", null)
-                                if (!isStartPage) webViewRef?.reload()
-                            })
-                        }
-                    }
 
-                    // Site Security Audit One UI Card
-                    val okCol = Color(0xFF3ECF8E)
-                    val okBg = Color(0xFF153025)
-                    val warnCol = Color(0xFFFFB84D)
-                    val warnBg = Color(0xFF332714)
-                    val badCol = Color(0xFFFF6B6B)
-                    val badBg = Color(0xFF361A1E)
-                    val gradeBg = when (auditGrade) {
-                        "A+", "A" -> okBg
-                        "B" -> MasterOnBg
-                        "C", "?" -> warnBg
-                        "D", "F" -> badBg
-                        else -> MasterOnBg
-                    }
-                    val gradeFg = when (auditGrade) {
-                        "A+", "A" -> okCol
-                        "B" -> OneUiBlue
-                        "C", "?" -> warnCol
-                        "D", "F" -> badCol
-                        else -> OneUiBlue
-                    }
-                    Column(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg).padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Site security audit", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    when {
-                                        host.isEmpty() -> "Open a website to inspect headers"
-                                        auditBusy -> "Auditing security headers..."
-                                        auditSummary.isNotBlank() -> auditSummary
-                                        else -> host
-                                    },
-                                    color = TextMuted,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (host.isNotEmpty() && (auditBusy || auditGrade.isNotBlank())) {
-                                Box(
-                                    modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(gradeBg).padding(horizontal = 10.dp, vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(if (auditBusy) "..." else auditGrade, color = gradeFg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        // Site Security Audit One UI Card
+                        val okCol = Color(0xFF3ECF8E)
+                        val okBg = Color(0xFF153025)
+                        val warnCol = Color(0xFFFFB84D)
+                        val warnBg = Color(0xFF332714)
+                        val badCol = Color(0xFFFF6B6B)
+                        val badBg = Color(0xFF361A1E)
+                        val gradeBg = when (auditGrade) {
+                            "A+", "A" -> okBg
+                            "B" -> MasterOnBg
+                            "C", "?" -> warnBg
+                            "D", "F" -> badBg
+                            else -> MasterOnBg
+                        }
+                        val gradeFg = when (auditGrade) {
+                            "A+", "A" -> okCol
+                            "B" -> OneUiBlue
+                            "C", "?" -> warnCol
+                            "D", "F" -> badCol
+                            else -> OneUiBlue
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Site security audit", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        when {
+                                            host.isEmpty() -> "Open a website to inspect headers"
+                                            auditBusy -> "Auditing security headers..."
+                                            auditSummary.isNotBlank() -> auditSummary
+                                            else -> host
+                                        },
+                                        color = TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (host.isNotEmpty() && (auditBusy || auditGrade.isNotBlank())) {
+                                    Box(
+                                        modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(gradeBg).padding(horizontal = 10.dp, vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(if (auditBusy) "..." else auditGrade, color = gradeFg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
-                        }
-                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(RailDivider))
-                        @Composable
-                        fun AuditItemRow(label: String, value: String, color: Color) {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(label, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                Text(value, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(RailDivider))
+                            @Composable
+                            fun AuditItemRow(label: String, value: String, color: Color) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(label, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    Text(value, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            if (host.isEmpty()) {
+                                AuditItemRow("HTTPS encryption", "-", TextMuted)
+                                AuditItemRow("HSTS transport lock", "-", TextMuted)
+                                AuditItemRow("Content Security Policy", "-", TextMuted)
+                                AuditItemRow("Clickjacking guard", "-", TextMuted)
+                                AuditItemRow("MIME sniff & Referrer", "-", TextMuted)
+                            } else if (auditBusy) {
+                                AuditItemRow("HTTPS encryption", if (auditHttps) "Active" else "HTTP", if (auditHttps) okCol else badCol)
+                                AuditItemRow("HSTS transport lock", "Checking...", TextMuted)
+                                AuditItemRow("Content Security Policy", "Checking...", TextMuted)
+                                AuditItemRow("Clickjacking guard", "Checking...", TextMuted)
+                                AuditItemRow("MIME sniff & Referrer", "Checking...", TextMuted)
+                            } else {
+                                AuditItemRow("HTTPS encryption", if (auditHttps) "Active" else "Insecure", if (auditHttps) okCol else badCol)
+                                AuditItemRow("HSTS transport lock", if (auditFailed) "Unknown" else if (auditHsts) "Enabled" else "Missing", if (auditFailed) TextMuted else if (auditHsts) okCol else warnCol)
+                                AuditItemRow("Content Security Policy", if (auditFailed) "Unknown" else if (auditCsp) "Active" else "Missing", if (auditFailed) TextMuted else if (auditCsp) okCol else warnCol)
+                                AuditItemRow("Clickjacking guard", if (auditFailed) "Unknown" else if (auditFrame) "Protected" else "Missing", if (auditFailed) TextMuted else if (auditFrame) okCol else warnCol)
+                                val mrText = if (auditFailed) "Unknown" else if (auditNoSniff && auditReferrer) "Hardened" else if (auditNoSniff || auditReferrer) "Partial" else "Missing"
+                                val mrCol = if (auditFailed) TextMuted else if (auditNoSniff && auditReferrer) okCol else warnCol
+                                AuditItemRow("MIME sniff & Referrer", mrText, mrCol)
                             }
                         }
-                        if (host.isEmpty()) {
-                            AuditItemRow("HTTPS encryption", "-", TextMuted)
-                            AuditItemRow("HSTS transport lock", "-", TextMuted)
-                            AuditItemRow("Content Security Policy", "-", TextMuted)
-                            AuditItemRow("Clickjacking guard", "-", TextMuted)
-                            AuditItemRow("MIME sniff & Referrer", "-", TextMuted)
-                        } else if (auditBusy) {
-                            AuditItemRow("HTTPS encryption", if (auditHttps) "Active" else "HTTP", if (auditHttps) okCol else badCol)
-                            AuditItemRow("HSTS transport lock", "Checking...", TextMuted)
-                            AuditItemRow("Content Security Policy", "Checking...", TextMuted)
-                            AuditItemRow("Clickjacking guard", "Checking...", TextMuted)
-                            AuditItemRow("MIME sniff & Referrer", "Checking...", TextMuted)
-                        } else {
-                            AuditItemRow("HTTPS encryption", if (auditHttps) "Active" else "Insecure", if (auditHttps) okCol else badCol)
-                            AuditItemRow("HSTS transport lock", if (auditFailed) "Unknown" else if (auditHsts) "Enabled" else "Missing", if (auditFailed) TextMuted else if (auditHsts) okCol else warnCol)
-                            AuditItemRow("Content Security Policy", if (auditFailed) "Unknown" else if (auditCsp) "Active" else "Missing", if (auditFailed) TextMuted else if (auditCsp) okCol else warnCol)
-                            AuditItemRow("Clickjacking guard", if (auditFailed) "Unknown" else if (auditFrame) "Protected" else "Missing", if (auditFailed) TextMuted else if (auditFrame) okCol else warnCol)
-                            val mrText = if (auditFailed) "Unknown" else if (auditNoSniff && auditReferrer) "Hardened" else if (auditNoSniff || auditReferrer) "Partial" else "Missing"
-                            val mrCol = if (auditFailed) TextMuted else if (auditNoSniff && auditReferrer) okCol else warnCol
-                            AuditItemRow("MIME sniff & Referrer", mrText, mrCol)
+
+                        val shieldSummary = buildList {
+                            if (youtubeAdblockEnabled) add("YouTube")
+                            if (antiAdblockStealthEnabled) add("Stealth")
+                            if (skipTimersEnabled) add("Skip timers")
+                        }.joinToString(" • ").ifBlank { "All extra protections off" }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(CardBg)
+                                .clickable { shieldOptionsMode = true }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Shield Options", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(shieldSummary, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Rounded.ChevronRight, null, tint = TextMuted, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -6401,6 +6783,82 @@ fun NanamiBrowserScreen(
                             val openTarget = targetUrl
                             pendingNewWindowUrl = null
                             onOpenNewWindow(openTarget)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Always-Ask Save Download Prompt Card
+        AnimatedVisibility(
+            visible = pendingDownloadPrompt != null,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.96f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.96f),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 18.dp)
+        ) {
+            pendingDownloadPrompt?.let { dl ->
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(PanelBg)
+                        .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Save download", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Folder: $downloadFolderLabel",
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardBg)
+                            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        if (pendingDownloadFilenameInput.isEmpty()) {
+                            Text("File name", color = TextMuted, fontSize = 13.sp)
+                        }
+                        BasicTextField(
+                            value = pendingDownloadFilenameInput,
+                            onValueChange = { pendingDownloadFilenameInput = it },
+                            singleLine = true,
+                            cursorBrush = SolidColor(OneUiBlue),
+                            textStyle = LocalTextStyle.current.copy(color = TextPrimary, fontSize = 13.sp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    DrawerTabChip("Choose different folder...", false, Modifier.fillMaxWidth()) {
+                        val name = pendingDownloadFilenameInput.trim().ifBlank { dl.suggestedFilename }
+                        runCatching { saveDownloadPickerLauncher.launch(name) }
+                            .onFailure { Toast.makeText(context, "Could not open file picker", Toast.LENGTH_SHORT).show() }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DrawerTabChip("Cancel", false, Modifier.weight(1f)) {
+                            pendingDownloadPrompt = null
+                        }
+                        DrawerTabChip("Download", true, Modifier.weight(1f)) {
+                            val name = pendingDownloadFilenameInput.trim().ifBlank { dl.suggestedFilename }
+                            pendingDownloadPrompt = null
+                            NanamiDownloadManager.startDownload(
+                                context = context,
+                                url = dl.url,
+                                suggestedFilename = name,
+                                mimeType = dl.mimeType,
+                                userAgent = dl.userAgent,
+                                cookieHeader = dl.cookieHeader,
+                                autoOpenWhenDone = name.endsWith(".apk", ignoreCase = true),
+                                sourcePageUrl = dl.sourcePageUrl,
+                                hasCustomFilename = true
+                            )
+                            activeDrawer = ActiveDrawer.Downloads
                         }
                     }
                 }
@@ -7758,24 +8216,64 @@ private fun AndroidDownloadCard(
         else -> "Canceled"
     }
 
+    val showCopy = item.displayPath.isNotBlank()
+    val showDelete = item.status == AndroidDownloadStatus.Completed && !item.fileMissing
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(if (isActive) MasterOnBg else CardBg)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                item.filename,
-                color = if (item.fileMissing) TextMuted else TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    item.filename,
+                    color = if (item.fileMissing) TextMuted else TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(subText, color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (showCopy || showDelete) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (showCopy) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF232734))
+                                .clickable(onClick = onCopyPath),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, "Copy path", tint = TextMuted, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    if (showDelete) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0x22FF6B6B))
+                                .combinedClickable(
+                                    onClick = { onDeleteFile(false) },
+                                    onLongClick = { onDeleteFile(true) }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, "Delete file", tint = Color(0xFFFF6B6B), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
         }
 
         if (isActive || item.status == AndroidDownloadStatus.Paused) {
@@ -7871,48 +8369,6 @@ private fun AndroidDownloadCard(
                 Modifier.fillMaxWidth(),
                 onClick = onRecapture
             )
-        }
-
-        val showCopy = item.displayPath.isNotBlank()
-        val showDelete = item.status == AndroidDownloadStatus.Completed && !item.fileMissing
-        if (showCopy || showDelete) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (showCopy) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF232734))
-                            .clickable(onClick = onCopyPath),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, null, tint = TextPrimary, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy path", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                if (showDelete) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x22FF6B6B))
-                            .combinedClickable(
-                                onClick = { onDeleteFile(false) },
-                                onLongClick = { onDeleteFile(true) }
-                            ),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Delete file", color = Color(0xFFFF6B6B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
         }
     }
 }

@@ -274,28 +274,48 @@ void ShieldPanel::ComputeLayout() {
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
+    m_backRect = { pad, Scale(12), pad + closeSz, Scale(12) + closeSz };
 
-    int contentTotalH = Scale(60) + Scale(54) + Scale(18) + Scale(56) * 5 + Scale(16) + Scale(196) + Scale(14);
+    m_masterRect = {};
+    m_statsRowRect = {};
+    m_auditCardRect = {};
+    m_optionsEntryRect = {};
+    m_groupRect = {};
+    m_youtubeRowRect = {};
+    m_stealthRowRect = {};
+    m_skipTimersRowRect = {};
+    m_updateRowRect = {};
+
+    int rowH = Scale(56);
+    if (m_optionsMode) {
+        int contentTotalH = Scale(60) + rowH * 4 + Scale(16);
+        m_maxScrollY = (std::max)(0, contentTotalH - h);
+        m_scrollY = (std::clamp)(m_scrollY, 0, m_maxScrollY);
+
+        int groupTop = Scale(60) - m_scrollY;
+        m_youtubeRowRect = { pad, groupTop, w - pad, groupTop + rowH };
+        m_stealthRowRect = { pad, groupTop + rowH, w - pad, groupTop + rowH * 2 };
+        m_skipTimersRowRect = { pad, groupTop + rowH * 2, w - pad, groupTop + rowH * 3 };
+        m_updateRowRect = { pad, groupTop + rowH * 3, w - pad, groupTop + rowH * 4 };
+        m_groupRect = { pad, groupTop, w - pad, groupTop + rowH * 4 };
+        return;
+    }
+
+    int contentTotalH = Scale(60) + Scale(54) + Scale(12) + Scale(54) + Scale(14) + Scale(196) + Scale(14) + Scale(54) + Scale(16);
     m_maxScrollY = (std::max)(0, contentTotalH - h);
     m_scrollY = (std::clamp)(m_scrollY, 0, m_maxScrollY);
 
-    int yOff = -m_scrollY;
-    // Top Samsung One UI Master Toggle Pill
-    m_masterRect = { pad, Scale(60) + yOff, w - pad, Scale(114) + yOff };
+    int y = Scale(60) - m_scrollY;
+    m_masterRect = { pad, y, w - pad, y + Scale(54) };
+    y = m_masterRect.bottom + Scale(12);
 
-    // Grouped One UI Rounded Card (5 rows: Blocked stats + Block YouTube ads + Anti-Adblock Stealth + Skip page timers + Update filters)
-    int groupTop = Scale(132) + yOff;
-    int rowH = Scale(56);
-    m_statsRowRect = { pad, groupTop, w - pad, groupTop + rowH };
-    m_youtubeRowRect = { pad, groupTop + rowH, w - pad, groupTop + rowH * 2 };
-    m_stealthRowRect = { pad, groupTop + rowH * 2, w - pad, groupTop + rowH * 3 };
-    m_skipTimersRowRect = { pad, groupTop + rowH * 3, w - pad, groupTop + rowH * 4 };
-    m_updateRowRect = { pad, groupTop + rowH * 4, w - pad, groupTop + rowH * 5 };
-    m_groupRect = { pad, groupTop, w - pad, groupTop + rowH * 5 };
+    m_statsRowRect = { pad, y, w - pad, y + Scale(54) };
+    y = m_statsRowRect.bottom + Scale(14);
 
-    int auditTop = m_groupRect.bottom + Scale(16);
-    int auditH = Scale(196);
-    m_auditCardRect = { pad, auditTop, w - pad, auditTop + auditH };
+    m_auditCardRect = { pad, y, w - pad, y + Scale(196) };
+    y = m_auditCardRect.bottom + Scale(14);
+
+    m_optionsEntryRect = { pad, y, w - pad, y + Scale(54) };
 }
 
 void ShieldPanel::DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const {
@@ -344,6 +364,8 @@ void ShieldPanel::Show(int railWidthPx, const std::wstring& host, bool paused, b
     m_blockedOnPage = blockedOnPage;
     m_totalRules = totalRules;
     m_updating = updating;
+    m_optionsMode = false;
+    m_scrollY = 0;
     m_hovered = HitZone::None;
     m_isHiding = false;
     m_scrollY = 0;
@@ -378,6 +400,7 @@ void ShieldPanel::Hide() {
     m_lastHideTick = GetTickCount64();
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
+    m_optionsMode = false;
     m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
@@ -390,11 +413,18 @@ bool ShieldPanel::IsVisible() const {
 ShieldPanel::HitZone ShieldPanel::HitTest(int x, int y) const {
     auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
     if (inRect(m_closeRect)) return HitZone::Close;
+    if (m_optionsMode) {
+        if (inRect(m_backRect)) return HitZone::Back;
+        if (y < Scale(52)) return HitZone::None;
+        if (inRect(m_youtubeRowRect)) return HitZone::YouTubeToggle;
+        if (inRect(m_stealthRowRect)) return HitZone::StealthToggle;
+        if (inRect(m_skipTimersRowRect)) return HitZone::SkipTimersToggle;
+        if (inRect(m_updateRowRect)) return HitZone::UpdateRow;
+        return HitZone::None;
+    }
+    if (y < Scale(52)) return HitZone::None;
     if (inRect(m_masterRect)) return HitZone::MasterToggle;
-    if (inRect(m_youtubeRowRect)) return HitZone::YouTubeToggle;
-    if (inRect(m_stealthRowRect)) return HitZone::StealthToggle;
-    if (inRect(m_skipTimersRowRect)) return HitZone::SkipTimersToggle;
-    if (inRect(m_updateRowRect)) return HitZone::UpdateRow;
+    if (inRect(m_optionsEntryRect)) return HitZone::OptionsEntry;
     return HitZone::None;
 }
 
@@ -421,141 +451,142 @@ void ShieldPanel::Paint(HDC screenDc) {
     int savedBody = SaveDC(hdc);
     IntersectClipRect(hdc, m_rightSide ? 1 : 0, bodyTop, m_rightSide ? w : (w - 1), h);
 
-    // Samsung One UI Master Toggle Pill Bar
-    bool isOn = !m_paused;
-    COLORREF masterCol = isOn
-        ? (m_hovered == HitZone::MasterToggle ? kMasterOnHover : kMasterOnBg)
-        : (m_hovered == HitZone::MasterToggle ? kCardHover : kCardBg);
-    FillSmoothRoundRect(hdc, m_masterRect, static_cast<float>(Scale(18)), masterCol);
+    if (m_optionsMode) {
+        // Grouped Samsung One UI Rounded Card: Block YouTube ads, Anti-Adblock Stealth, Skip page timers, Update filters
+        FillSmoothRoundRect(hdc, m_groupRect, static_cast<float>(Scale(16)), kCardBg);
 
-    std::wstring masterLabel = isOn ? L"On" : L"Off";
-    std::wstring masterSub = m_host.empty()
-        ? L"Block ads and trackers"
-        : (isOn ? L"Active on " + m_host : L"Paused on " + m_host);
+        if (m_hovered == HitZone::YouTubeToggle) {
+            FillSmoothRoundRect(hdc, m_youtubeRowRect, static_cast<float>(Scale(16)), kCardHover);
+            RECT botFill{ m_youtubeRowRect.left, m_youtubeRowRect.bottom - Scale(10), m_youtubeRowRect.right, m_youtubeRowRect.bottom };
+            FillRect(hdc, &botFill, m_cardHoverBrush);
+        } else if (m_hovered == HitZone::StealthToggle) {
+            FillRect(hdc, &m_stealthRowRect, m_cardHoverBrush);
+        } else if (m_hovered == HitZone::SkipTimersToggle) {
+            FillRect(hdc, &m_skipTimersRowRect, m_cardHoverBrush);
+        } else if (m_hovered == HitZone::UpdateRow) {
+            FillSmoothRoundRect(hdc, m_updateRowRect, static_cast<float>(Scale(16)), kCardHover);
+            RECT topFill{ m_updateRowRect.left, m_updateRowRect.top, m_updateRowRect.right, m_updateRowRect.top + Scale(10) };
+            FillRect(hdc, &topFill, m_cardHoverBrush);
+        }
 
-    SelectObject(hdc, m_masterFont);
-    SetTextColor(hdc, isOn ? kOneUiBlue : kTextPrimary);
-    RECT mTitleRc{ m_masterRect.left + Scale(18), m_masterRect.top + Scale(8), m_masterRect.right - Scale(68), m_masterRect.top + Scale(30) };
-    DrawTextW(hdc, masterLabel.c_str(), -1, &mTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        int ytSwW = Scale(38);
+        int ytSwH = Scale(22);
+        int ytSwX = m_youtubeRowRect.right - Scale(14) - ytSwW;
 
-    SelectObject(hdc, m_subFont);
-    SetTextColor(hdc, kTextMuted);
-    RECT mSubRc{ m_masterRect.left + Scale(18), m_masterRect.top + Scale(30), m_masterRect.right - Scale(68), m_masterRect.bottom - Scale(7) };
-    DrawTextW(hdc, masterSub.c_str(), -1, &mSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        // Row 1: Block YouTube ads
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT ytTitle{ m_youtubeRowRect.left + Scale(16), m_youtubeRowRect.top + Scale(10), m_youtubeRowRect.right - Scale(64), m_youtubeRowRect.top + Scale(30) };
+        DrawTextW(hdc, L"Block YouTube ads", -1, &ytTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    int swW = Scale(42);
-    int swH = Scale(24);
-    int swX = m_masterRect.right - Scale(16) - swW;
-    int swY = m_masterRect.top + ((m_masterRect.bottom - m_masterRect.top) - swH) / 2;
-    DrawOneUiSwitch(hdc, { swX, swY, swX + swW, swY + swH }, isOn);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, m_youtubeBlockOn ? kOneUiBlue : kTextMuted);
+        RECT ytSub{ m_youtubeRowRect.left + Scale(16), m_youtubeRowRect.top + Scale(30), m_youtubeRowRect.right - Scale(64), m_youtubeRowRect.bottom - Scale(8) };
+        DrawTextW(hdc, m_youtubeBlockOn ? L"Turn off if playback is blocked" : L"Off (YouTube ads allowed)", -1, &ytSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    // Grouped Samsung One UI Rounded Card
-    FillSmoothRoundRect(hdc, m_groupRect, static_cast<float>(Scale(16)), kCardBg);
+        int ytSwY = m_youtubeRowRect.top + ((m_youtubeRowRect.bottom - m_youtubeRowRect.top) - ytSwH) / 2;
+        DrawOneUiSwitch(hdc, { ytSwX, ytSwY, ytSwX + ytSwW, ytSwY + ytSwH }, m_youtubeBlockOn);
 
-    if (m_hovered == HitZone::YouTubeToggle) {
-        FillRect(hdc, &m_youtubeRowRect, m_cardHoverBrush);
-    } else if (m_hovered == HitZone::StealthToggle) {
-        FillRect(hdc, &m_stealthRowRect, m_cardHoverBrush);
-    } else if (m_hovered == HitZone::SkipTimersToggle) {
-        FillRect(hdc, &m_skipTimersRowRect, m_cardHoverBrush);
-    } else if (m_hovered == HitZone::UpdateRow) {
-        FillSmoothRoundRect(hdc, m_updateRowRect, static_cast<float>(Scale(16)), kCardHover);
-        RECT topFill{ m_updateRowRect.left, m_updateRowRect.top, m_updateRowRect.right, m_updateRowRect.top + Scale(10) };
-        FillRect(hdc, &topFill, m_cardHoverBrush);
-    }
+        RECT insetDivSt{ m_groupRect.left + Scale(16), m_stealthRowRect.top, m_groupRect.right - Scale(16), m_stealthRowRect.top + 1 };
+        FillRect(hdc, &insetDivSt, m_divBrush);
 
-    // Row 1: Blocked on this page
-    SelectObject(hdc, m_titleFont);
-    SetTextColor(hdc, kTextPrimary);
-    RECT r1Title{ m_statsRowRect.left + Scale(16), m_statsRowRect.top + Scale(10), m_statsRowRect.right - Scale(56), m_statsRowRect.top + Scale(30) };
-    DrawTextW(hdc, L"Blocked on this page", -1, &r1Title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        // Row 2: Anti-Adblock Stealth
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT stTitle{ m_stealthRowRect.left + Scale(16), m_stealthRowRect.top + Scale(10), m_stealthRowRect.right - Scale(64), m_stealthRowRect.top + Scale(30) };
+        DrawTextW(hdc, L"Anti-Adblock Stealth", -1, &stTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    SelectObject(hdc, m_subFont);
-    SetTextColor(hdc, kTextMuted);
-    RECT r1Sub{ m_statsRowRect.left + Scale(16), m_statsRowRect.top + Scale(30), m_statsRowRect.right - Scale(56), m_statsRowRect.bottom - Scale(8) };
-    DrawTextW(hdc, isOn ? L"Ads and trackers blocked" : L"Paused for this site", -1, &r1Sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, m_stealthOn ? kOneUiBlue : kTextMuted);
+        RECT stSub{ m_stealthRowRect.left + Scale(16), m_stealthRowRect.top + Scale(30), m_stealthRowRect.right - Scale(64), m_stealthRowRect.bottom - Scale(8) };
+        DrawTextW(hdc, m_stealthOn ? L"Hide adblock from site detectors" : L"Off (standard ad blocking)", -1, &stSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    std::wstring blockedStr = std::to_wstring(m_blockedOnPage);
-    SelectObject(hdc, m_valFont);
-    SetTextColor(hdc, isOn ? kOneUiBlue : kTextMuted);
-    RECT r1Val{ m_statsRowRect.right - Scale(56), m_statsRowRect.top, m_statsRowRect.right - Scale(16), m_statsRowRect.bottom };
-    DrawTextW(hdc, blockedStr.c_str(), -1, &r1Val, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        int stSwY = m_stealthRowRect.top + ((m_stealthRowRect.bottom - m_stealthRowRect.top) - ytSwH) / 2;
+        DrawOneUiSwitch(hdc, { ytSwX, stSwY, ytSwX + ytSwW, stSwY + ytSwH }, m_stealthOn);
 
-    RECT insetDiv1{ m_groupRect.left + Scale(16), m_youtubeRowRect.top, m_groupRect.right - Scale(16), m_youtubeRowRect.top + 1 };
-    FillRect(hdc, &insetDiv1, m_divBrush);
+        RECT insetDivTm{ m_groupRect.left + Scale(16), m_skipTimersRowRect.top, m_groupRect.right - Scale(16), m_skipTimersRowRect.top + 1 };
+        FillRect(hdc, &insetDivTm, m_divBrush);
 
-    // Row 2: Block YouTube ads (separate toggle for anti-adblock safety)
-    SelectObject(hdc, m_titleFont);
-    SetTextColor(hdc, kTextPrimary);
-    RECT ytTitle{ m_youtubeRowRect.left + Scale(16), m_youtubeRowRect.top + Scale(10), m_youtubeRowRect.right - Scale(64), m_youtubeRowRect.top + Scale(30) };
-    DrawTextW(hdc, L"Block YouTube ads", -1, &ytTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        // Row 3: Skip page timers
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT tmTitle{ m_skipTimersRowRect.left + Scale(16), m_skipTimersRowRect.top + Scale(10), m_skipTimersRowRect.right - Scale(64), m_skipTimersRowRect.top + Scale(30) };
+        DrawTextW(hdc, L"Skip page timers", -1, &tmTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    SelectObject(hdc, m_subFont);
-    SetTextColor(hdc, m_youtubeBlockOn ? kOneUiBlue : kTextMuted);
-    RECT ytSub{ m_youtubeRowRect.left + Scale(16), m_youtubeRowRect.top + Scale(30), m_youtubeRowRect.right - Scale(64), m_youtubeRowRect.bottom - Scale(8) };
-    DrawTextW(hdc, m_youtubeBlockOn ? L"Turn off if playback is blocked" : L"Off (YouTube ads allowed)", -1, &ytSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, m_skipTimersOn ? kOneUiBlue : kTextMuted);
+        RECT tmSub{ m_skipTimersRowRect.left + Scale(16), m_skipTimersRowRect.top + Scale(30), m_skipTimersRowRect.right - Scale(64), m_skipTimersRowRect.bottom - Scale(8) };
+        DrawTextW(hdc, m_skipTimersOn ? L"Fast-forward wait countdowns" : L"Off (normal wait timers)", -1, &tmSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    int ytSwW = Scale(38);
-    int ytSwH = Scale(22);
-    int ytSwX = m_youtubeRowRect.right - Scale(14) - ytSwW;
-    int ytSwY = m_youtubeRowRect.top + ((m_youtubeRowRect.bottom - m_youtubeRowRect.top) - ytSwH) / 2;
-    DrawOneUiSwitch(hdc, { ytSwX, ytSwY, ytSwX + ytSwW, ytSwY + ytSwH }, m_youtubeBlockOn);
+        int tmSwY = m_skipTimersRowRect.top + ((m_skipTimersRowRect.bottom - m_skipTimersRowRect.top) - ytSwH) / 2;
+        DrawOneUiSwitch(hdc, { ytSwX, tmSwY, ytSwX + ytSwW, tmSwY + ytSwH }, m_skipTimersOn);
 
-    RECT insetDivSt{ m_groupRect.left + Scale(16), m_stealthRowRect.top, m_groupRect.right - Scale(16), m_stealthRowRect.top + 1 };
-    FillRect(hdc, &insetDivSt, m_divBrush);
+        RECT insetDiv2{ m_groupRect.left + Scale(16), m_updateRowRect.top, m_groupRect.right - Scale(16), m_updateRowRect.top + 1 };
+        FillRect(hdc, &insetDiv2, m_divBrush);
 
-    // Row 3: Anti-Adblock Stealth (disguises adblock from site detectors)
-    SelectObject(hdc, m_titleFont);
-    SetTextColor(hdc, kTextPrimary);
-    RECT stTitle{ m_stealthRowRect.left + Scale(16), m_stealthRowRect.top + Scale(10), m_stealthRowRect.right - Scale(64), m_stealthRowRect.top + Scale(30) };
-    DrawTextW(hdc, L"Anti-Adblock Stealth", -1, &stTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        // Row 4: Update filters
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT r2Title{ m_updateRowRect.left + Scale(16), m_updateRowRect.top + Scale(10), m_updateRowRect.right - Scale(34), m_updateRowRect.top + Scale(30) };
+        DrawTextW(hdc, m_updating ? L"Updating filters..." : L"Update filters", -1, &r2Title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    SelectObject(hdc, m_subFont);
-    SetTextColor(hdc, m_stealthOn ? kOneUiBlue : kTextMuted);
-    RECT stSub{ m_stealthRowRect.left + Scale(16), m_stealthRowRect.top + Scale(30), m_stealthRowRect.right - Scale(64), m_stealthRowRect.bottom - Scale(8) };
-    DrawTextW(hdc, m_stealthOn ? L"Hide adblock from site detectors" : L"Off (standard ad blocking)", -1, &stSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT r2Sub{ m_updateRowRect.left + Scale(16), m_updateRowRect.top + Scale(30), m_updateRowRect.right - Scale(34), m_updateRowRect.bottom - Scale(8) };
+        DrawTextW(hdc, L"Check for the latest block lists", -1, &r2Sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    int stSwY = m_stealthRowRect.top + ((m_stealthRowRect.bottom - m_stealthRowRect.top) - ytSwH) / 2;
-    DrawOneUiSwitch(hdc, { ytSwX, stSwY, ytSwX + ytSwW, stSwY + ytSwH }, m_stealthOn);
+        RECT chevRc{ m_updateRowRect.right - Scale(28), m_updateRowRect.top, m_updateRowRect.right - Scale(10), m_updateRowRect.bottom };
+        SelectObject(hdc, m_smallIconFont);
+        SetTextColor(hdc, kTextMuted);
+        DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        // Samsung One UI Master Toggle Pill Bar
+        bool isOn = !m_paused;
+        COLORREF masterCol = isOn
+            ? (m_hovered == HitZone::MasterToggle ? kMasterOnHover : kMasterOnBg)
+            : (m_hovered == HitZone::MasterToggle ? kCardHover : kCardBg);
+        FillSmoothRoundRect(hdc, m_masterRect, static_cast<float>(Scale(18)), masterCol);
 
-    RECT insetDivTm{ m_groupRect.left + Scale(16), m_skipTimersRowRect.top, m_groupRect.right - Scale(16), m_skipTimersRowRect.top + 1 };
-    FillRect(hdc, &insetDivTm, m_divBrush);
+        std::wstring masterLabel = isOn ? L"On" : L"Off";
+        std::wstring masterSub = m_host.empty()
+            ? L"Block ads and trackers"
+            : (isOn ? L"Active on " + m_host : L"Paused on " + m_host);
 
-    // Row 4: Skip page timers (fast-forwards artificial wait countdowns)
-    SelectObject(hdc, m_titleFont);
-    SetTextColor(hdc, kTextPrimary);
-    RECT tmTitle{ m_skipTimersRowRect.left + Scale(16), m_skipTimersRowRect.top + Scale(10), m_skipTimersRowRect.right - Scale(64), m_skipTimersRowRect.top + Scale(30) };
-    DrawTextW(hdc, L"Skip page timers", -1, &tmTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, m_masterFont);
+        SetTextColor(hdc, isOn ? kOneUiBlue : kTextPrimary);
+        RECT mTitleRc{ m_masterRect.left + Scale(18), m_masterRect.top + Scale(8), m_masterRect.right - Scale(68), m_masterRect.top + Scale(30) };
+        DrawTextW(hdc, masterLabel.c_str(), -1, &mTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    SelectObject(hdc, m_subFont);
-    SetTextColor(hdc, m_skipTimersOn ? kOneUiBlue : kTextMuted);
-    RECT tmSub{ m_skipTimersRowRect.left + Scale(16), m_skipTimersRowRect.top + Scale(30), m_skipTimersRowRect.right - Scale(64), m_skipTimersRowRect.bottom - Scale(8) };
-    DrawTextW(hdc, m_skipTimersOn ? L"Fast-forward wait countdowns" : L"Off (normal wait timers)", -1, &tmSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT mSubRc{ m_masterRect.left + Scale(18), m_masterRect.top + Scale(30), m_masterRect.right - Scale(68), m_masterRect.bottom - Scale(7) };
+        DrawTextW(hdc, masterSub.c_str(), -1, &mSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    int tmSwY = m_skipTimersRowRect.top + ((m_skipTimersRowRect.bottom - m_skipTimersRowRect.top) - ytSwH) / 2;
-    DrawOneUiSwitch(hdc, { ytSwX, tmSwY, ytSwX + ytSwW, tmSwY + ytSwH }, m_skipTimersOn);
+        int swW = Scale(42);
+        int swH = Scale(24);
+        int swX = m_masterRect.right - Scale(16) - swW;
+        int swY = m_masterRect.top + ((m_masterRect.bottom - m_masterRect.top) - swH) / 2;
+        DrawOneUiSwitch(hdc, { swX, swY, swX + swW, swY + swH }, isOn);
 
-    RECT insetDiv2{ m_groupRect.left + Scale(16), m_updateRowRect.top, m_groupRect.right - Scale(16), m_updateRowRect.top + 1 };
-    FillRect(hdc, &insetDiv2, m_divBrush);
+        // Compact Blocked on this page card
+        FillSmoothRoundRect(hdc, m_statsRowRect, static_cast<float>(Scale(16)), kCardBg);
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT r1Title{ m_statsRowRect.left + Scale(16), m_statsRowRect.top + Scale(9), m_statsRowRect.right - Scale(56), m_statsRowRect.top + Scale(29) };
+        DrawTextW(hdc, L"Blocked on this page", -1, &r1Title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    // Row 3: Update filters
-    SelectObject(hdc, m_titleFont);
-    SetTextColor(hdc, kTextPrimary);
-    RECT r2Title{ m_updateRowRect.left + Scale(16), m_updateRowRect.top + Scale(10), m_updateRowRect.right - Scale(34), m_updateRowRect.top + Scale(30) };
-    DrawTextW(hdc, m_updating ? L"Updating filters..." : L"Update filters", -1, &r2Title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT r1Sub{ m_statsRowRect.left + Scale(16), m_statsRowRect.top + Scale(29), m_statsRowRect.right - Scale(56), m_statsRowRect.bottom - Scale(7) };
+        DrawTextW(hdc, isOn ? L"Ads and trackers blocked" : L"Paused for this site", -1, &r1Sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    SelectObject(hdc, m_subFont);
-    SetTextColor(hdc, kTextMuted);
-    RECT r2Sub{ m_updateRowRect.left + Scale(16), m_updateRowRect.top + Scale(30), m_updateRowRect.right - Scale(34), m_updateRowRect.bottom - Scale(8) };
-    DrawTextW(hdc, L"Check for the latest block lists", -1, &r2Sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        std::wstring blockedStr = std::to_wstring(m_blockedOnPage);
+        SelectObject(hdc, m_valFont);
+        SetTextColor(hdc, isOn ? kOneUiBlue : kTextMuted);
+        RECT r1Val{ m_statsRowRect.right - Scale(56), m_statsRowRect.top, m_statsRowRect.right - Scale(16), m_statsRowRect.bottom };
+        DrawTextW(hdc, blockedStr.c_str(), -1, &r1Val, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    RECT chevRc{ m_updateRowRect.right - Scale(28), m_updateRowRect.top, m_updateRowRect.right - Scale(10), m_updateRowRect.bottom };
-    SelectObject(hdc, m_smallIconFont);
-    SetTextColor(hdc, kTextMuted);
-    DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    // Site Security Audit One UI Card (always drawn; panel scrolls when window is short)
-    if (true) {
+        // Site Security Audit One UI Card (immediately visible without scrolling!)
         FillSmoothRoundRect(hdc, m_auditCardRect, static_cast<float>(Scale(16)), kCardBg);
 
         int ax = m_auditCardRect.left + Scale(16);
@@ -575,7 +606,6 @@ void ShieldPanel::Paint(HDC screenDc) {
         RECT aSubRc{ ax, ay + Scale(20), aRight - Scale(46), ay + Scale(36) };
         DrawTextW(hdc, aSub.c_str(), -1, &aSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        // Grade badge pill on top right
         if (!m_host.empty() && (m_audit.audited || m_audit.auditing)) {
             std::wstring gText = m_audit.auditing ? L"..." : (m_audit.grade.empty() ? L"?" : m_audit.grade);
             COLORREF gBg = kMasterOnBg;
@@ -596,7 +626,6 @@ void ShieldPanel::Paint(HDC screenDc) {
         FillRect(hdc, &aDiv, m_divBrush);
 
         auto drawAuditRow = [&](int rowIdx, const wchar_t* label, const wchar_t* val, int state) {
-            // state: 0 muted, 1 ok, 2 warn, 3 bad
             int ry = ay + Scale(52) + rowIdx * Scale(25);
             COLORREF col = (state == 1) ? kOkGreen : (state == 2 ? kWarnAmber : (state == 3 ? kBadRed : kTextMuted));
             const wchar_t* glyph = (state == 1) ? L"\uE73E" : (state == 2 ? L"\uE7BA" : (state == 3 ? L"\uE711" : L"\uE946"));
@@ -633,10 +662,33 @@ void ShieldPanel::Paint(HDC screenDc) {
             drawAuditRow(1, L"HSTS transport lock", m_audit.failed ? L"Unknown" : (m_audit.hasHsts ? L"Enabled" : L"Missing"), m_audit.failed ? 0 : (m_audit.hasHsts ? 1 : 2));
             drawAuditRow(2, L"Content Security Policy", m_audit.failed ? L"Unknown" : (m_audit.hasCsp ? L"Active" : L"Missing"), m_audit.failed ? 0 : (m_audit.hasCsp ? 1 : 2));
             drawAuditRow(3, L"Clickjacking guard", m_audit.failed ? L"Unknown" : (m_audit.hasFrameGuard ? L"Protected" : L"Missing"), m_audit.failed ? 0 : (m_audit.hasFrameGuard ? 1 : 2));
-            int mrState = m_audit.failed ? 0 : ((m_audit.hasNoSniff && m_audit.hasReferrerPolicy) ? 1 : ((m_audit.hasNoSniff || m_audit.hasReferrerPolicy) ? 2 : 2));
+            int mrState = m_audit.failed ? 0 : ((m_audit.hasNoSniff && m_audit.hasReferrerPolicy) ? 1 : 2);
             const wchar_t* mrVal = m_audit.failed ? L"Unknown" : ((m_audit.hasNoSniff && m_audit.hasReferrerPolicy) ? L"Hardened" : ((m_audit.hasNoSniff || m_audit.hasReferrerPolicy) ? L"Partial" : L"Missing"));
             drawAuditRow(4, L"MIME sniff & Referrer", mrVal, mrState);
         }
+
+        // Compact Shield Options entry row
+        FillSmoothRoundRect(hdc, m_optionsEntryRect, static_cast<float>(Scale(16)), m_hovered == HitZone::OptionsEntry ? kCardHover : kCardBg);
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT oTitle{ m_optionsEntryRect.left + Scale(16), m_optionsEntryRect.top + Scale(9), m_optionsEntryRect.right - Scale(34), m_optionsEntryRect.top + Scale(29) };
+        DrawTextW(hdc, L"Shield Options", -1, &oTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        std::wstring optSub;
+        if (m_youtubeBlockOn) optSub += L"YouTube";
+        if (m_stealthOn) { if (!optSub.empty()) optSub += L" \u2022 "; optSub += L"Stealth"; }
+        if (m_skipTimersOn) { if (!optSub.empty()) optSub += L" \u2022 "; optSub += L"Skip timers"; }
+        if (optSub.empty()) optSub = L"Filters & extra protections";
+
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT oSub{ m_optionsEntryRect.left + Scale(16), m_optionsEntryRect.top + Scale(29), m_optionsEntryRect.right - Scale(34), m_optionsEntryRect.bottom - Scale(7) };
+        DrawTextW(hdc, optSub.c_str(), -1, &oSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        RECT oChev{ m_optionsEntryRect.right - Scale(28), m_optionsEntryRect.top, m_optionsEntryRect.right - Scale(10), m_optionsEntryRect.bottom };
+        SelectObject(hdc, m_smallIconFont);
+        SetTextColor(hdc, kTextMuted);
+        DrawTextW(hdc, L"\uE76C", 1, &oChev, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
     RestoreDC(hdc, savedBody);
@@ -644,10 +696,18 @@ void ShieldPanel::Paint(HDC screenDc) {
     // Sticky header bar above scrolled cards
     RECT hdrBg = m_rightSide ? RECT{ 1, 0, w, bodyTop } : RECT{ 0, 0, w - 1, bodyTop };
     FillRect(hdc, &hdrBg, m_bgBrush);
+    if (m_optionsMode) {
+        if (m_hovered == HitZone::Back) {
+            FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kCardHover);
+        }
+        SelectObject(hdc, m_smallIconFont);
+        SetTextColor(hdc, m_hovered == HitZone::Back ? kTextPrimary : kTextMuted);
+        DrawTextW(hdc, L"\uE72B", 1, &m_backRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     SelectObject(hdc, m_headerFont);
     SetTextColor(hdc, kTextPrimary);
-    RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
-    DrawTextW(hdc, L"Ad Blocking", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RECT titleRc{ m_optionsMode ? (m_backRect.right + Scale(8)) : Scale(16), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, m_optionsMode ? L"Shield Options" : L"Ad Blocking", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if (m_hovered == HitZone::Close) {
         FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
@@ -698,7 +758,15 @@ LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                Hide();
+                if (m_optionsMode) {
+                    m_optionsMode = false;
+                    m_scrollY = 0;
+                    m_hovered = HitZone::None;
+                    ComputeLayout();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else {
+                    Hide();
+                }
                 return 0;
             }
             break;
@@ -743,6 +811,18 @@ LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             HitZone hit = HitTest(x, y);
             if (hit == HitZone::Close) {
                 Hide();
+            } else if (hit == HitZone::Back) {
+                m_optionsMode = false;
+                m_scrollY = 0;
+                m_hovered = HitZone::None;
+                ComputeLayout();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (hit == HitZone::OptionsEntry) {
+                m_optionsMode = true;
+                m_scrollY = 0;
+                m_hovered = HitZone::None;
+                ComputeLayout();
+                InvalidateRect(hwnd, nullptr, FALSE);
             } else if (hit == HitZone::MasterToggle && !m_host.empty()) {
                 if (m_onToggle) m_onToggle();
             } else if (hit == HitZone::YouTubeToggle) {

@@ -1,5 +1,6 @@
 package io.maru.nanamibrowser.download
 
+import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -11,7 +12,9 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -113,7 +116,9 @@ object NanamiDownloadManager {
         @Volatile var userAgent: String,
         @Volatile var cookieHeader: String,
         val autoOpenWhenDone: Boolean,
-        val ytFormat: String = ""
+        val ytFormat: String = "",
+        @Volatile var customDestUri: String = "",
+        @Volatile var hasCustomFilename: Boolean = false
     ) {
         @Volatile var status: AndroidDownloadStatus = AndroidDownloadStatus.Connecting
         val running = AtomicBoolean(false)
@@ -144,6 +149,12 @@ object NanamiDownloadManager {
     val seedTorrentsOnWifi: StateFlow<Boolean> = _seedTorrentsOnWifi.asStateFlow()
     private val _singleNodeDownload = MutableStateFlow(false)
     val singleNodeDownload: StateFlow<Boolean> = _singleNodeDownload.asStateFlow()
+    private val _askDownloadLocation = MutableStateFlow(false)
+    val askDownloadLocation: StateFlow<Boolean> = _askDownloadLocation.asStateFlow()
+    private val _customDownloadTreeUri = MutableStateFlow("")
+    val customDownloadTreeUri: StateFlow<String> = _customDownloadTreeUri.asStateFlow()
+    private val _downloadFolderLabel = MutableStateFlow("Downloads (default)")
+    val downloadFolderLabel: StateFlow<String> = _downloadFolderLabel.asStateFlow()
     private val _onWifiNetwork = MutableStateFlow(true)
     val onWifiNetwork: StateFlow<Boolean> = _onWifiNetwork.asStateFlow()
     private val lastServiceActive = AtomicBoolean(false)
@@ -156,6 +167,98 @@ object NanamiDownloadManager {
             .edit()
             .putBoolean("single_node_download", enabled)
             .apply()
+    }
+
+    fun setAskDownloadLocation(context: Context, enabled: Boolean) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        _askDownloadLocation.value = enabled
+        appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("ask_download_location", enabled)
+            .apply()
+    }
+
+    private fun formatTreeUriLabel(treeUri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull().orEmpty()
+        if (docId.isBlank()) return treeUri.lastPathSegment?.ifBlank { "Custom folder" } ?: "Custom folder"
+        val parts = docId.split(":", limit = 2)
+        val root = parts.getOrNull(0).orEmpty()
+        val rel = parts.getOrNull(1).orEmpty().trim('/')
+        val prefix = when {
+            root.equals("primary", ignoreCase = true) -> "Internal storage"
+            root.isBlank() -> ""
+            else -> "External ($root)"
+        }
+        return when {
+            prefix.isNotEmpty() && rel.isNotEmpty() -> "$prefix / $rel"
+            rel.isNotEmpty() -> rel
+            prefix.isNotEmpty() -> prefix
+            else -> "Custom folder"
+        }
+    }
+
+    fun setCustomDownloadFolder(context: Context, treeUri: Uri?) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val prefs = appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+        if (treeUri == null) {
+            _customDownloadTreeUri.value = ""
+            _downloadFolderLabel.value = "Downloads (default)"
+            prefs.edit()
+                .remove("custom_download_tree_uri")
+                .remove("custom_download_label")
+                .apply()
+            return
+        }
+        runCatching {
+            appCtx.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        val label = formatTreeUriLabel(treeUri)
+        _customDownloadTreeUri.value = treeUri.toString()
+        _downloadFolderLabel.value = label
+        prefs.edit()
+            .putString("custom_download_tree_uri", treeUri.toString())
+            .putString("custom_download_label", label)
+            .apply()
+    }
+
+    fun openDownloadsFolder(context: Context) {
+        val customUriStr = _customDownloadTreeUri.value
+        if (customUriStr.isNotBlank()) {
+            val openedCustom = runCatching {
+                val treeUri = Uri.parse(customUriStr)
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (openedCustom) return
+        }
+        val openedDownloads = runCatching {
+            context.startActivity(
+                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        }.getOrDefault(false)
+        if (!openedDownloads) {
+            Toast.makeText(context, "Could not open Downloads folder", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun resolveDisplayNameForUri(context: Context, uri: Uri): String {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0).orEmpty() else ""
+            }.orEmpty()
+        }.getOrDefault("")
     }
 
     fun pauseAllActive(context: Context) {
@@ -333,6 +436,9 @@ object NanamiDownloadManager {
         val prefs = appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
         _seedTorrentsOnWifi.value = prefs.getBoolean("seed_torrents_on_wifi", false)
         _singleNodeDownload.value = prefs.getBoolean("single_node_download", false)
+        _askDownloadLocation.value = prefs.getBoolean("ask_download_location", false)
+        _customDownloadTreeUri.value = prefs.getString("custom_download_tree_uri", "").orEmpty()
+        _downloadFolderLabel.value = prefs.getString("custom_download_label", "").orEmpty().ifBlank { "Downloads (default)" }
         registerWifiMonitor(appCtx)
         syncTorrentSeedingPolicy(appCtx)
         val raw = prefs.getString("downloads_v1", null) ?: return
@@ -461,6 +567,20 @@ object NanamiDownloadManager {
         if (t.mediaUri.isNotBlank() && ctx != null) {
             val uri = runCatching { Uri.parse(t.mediaUri) }.getOrNull()
             if (uri != null) {
+                if (DocumentsContract.isDocumentUri(ctx, uri)) {
+                    val existsDoc = runCatching {
+                        ctx.contentResolver.query(
+                            uri,
+                            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                            null, null, null
+                        )?.use { it.moveToFirst() } ?: false
+                    }.getOrElse {
+                        runCatching {
+                            ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                        }.getOrDefault(false)
+                    }
+                    return !existsDoc
+                }
                 val existsInMedia = runCatching {
                     val cols = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_TRASHED)
@@ -547,10 +667,12 @@ object NanamiDownloadManager {
         }
         val list = synchronized(tasksLock) {
             tasks.map { t ->
-                val dispPath = if (t.mediaUri.isNotBlank()) {
-                    "/storage/emulated/0/Download/${t.filename}"
-                } else {
-                    t.filePath
+                val dispPath = when {
+                    t.mediaUri.isNotBlank() && t.mediaUri.contains("com.android.externalstorage.documents") ->
+                        "${_downloadFolderLabel.value} / ${t.filename}"
+                    t.mediaUri.isNotBlank() ->
+                        "/storage/emulated/0/Download/${t.filename}"
+                    else -> t.filePath
                 }
                 val segSnaps = synchronized(t.segsLock) {
                     t.segments.map { AndroidSegmentProgress(it.start, it.end.get(), it.downloaded.get()) }
@@ -603,7 +725,9 @@ object NanamiDownloadManager {
         userAgent: String = "",
         cookieHeader: String = "",
         autoOpenWhenDone: Boolean = false,
-        sourcePageUrl: String = ""
+        sourcePageUrl: String = "",
+        customDestUri: String = "",
+        hasCustomFilename: Boolean = false
     ): Int {
         val appCtx = context.applicationContext
         ensureLoaded(appCtx)
@@ -626,7 +750,9 @@ object NanamiDownloadManager {
             mimeType = resolvedMime,
             userAgent = userAgent.ifBlank { "NanamiBrowser/Rotator" },
             cookieHeader = cookieHeader,
-            autoOpenWhenDone = autoOpenWhenDone
+            autoOpenWhenDone = autoOpenWhenDone,
+            customDestUri = customDestUri,
+            hasCustomFilename = hasCustomFilename
         )
 
         synchronized(tasksLock) {
@@ -1037,7 +1163,9 @@ object NanamiDownloadManager {
         if (mediaUri.isNotBlank()) {
             val uri = runCatching { Uri.parse(mediaUri) }.getOrNull()
             if (uri != null) {
-                if (!permanent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (DocumentsContract.isDocumentUri(appCtx, uri)) {
+                    runCatching { DocumentsContract.deleteDocument(appCtx.contentResolver, uri) }
+                } else if (!permanent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val trashed = runCatching {
                         val cv = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
                         appCtx.contentResolver.update(uri, cv, null, null) > 0
@@ -1284,7 +1412,7 @@ object NanamiDownloadManager {
                     task.finalUrl = probe.finalUrl
                     task.supportsRanges.set(probe.supportsRanges)
                     if (probe.contentLength > 0) task.totalBytes.set(probe.contentLength)
-                    if (probe.dispFilename.isNotBlank() && !isRecapture) {
+                    if (probe.dispFilename.isNotBlank() && !isRecapture && !task.hasCustomFilename && task.customDestUri.isBlank()) {
                         val dlDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appCtx.cacheDir
                         val fresh = deduplicateFile(dlDir, sanitizeFilename(probe.dispFilename))
                         task.filename = fresh.name
@@ -1614,14 +1742,32 @@ object NanamiDownloadManager {
                         if (task.totalBytes.get() <= 0 && actualDl > 0) task.totalBytes.set(actualDl)
                         task.fileMissing = false
                         task.status = AndroidDownloadStatus.Completed
-                        // Mirror non-APK downloads to public Android Downloads so they appear in My Files too
-                        if (!task.filename.endsWith(".apk", ignoreCase = true) && task.filePath.isNotBlank()) {
+                        // Export to explicitly chosen SAF file, custom Downloads folder, or public Android Downloads
+                        if (task.filePath.isNotBlank()) {
                             val srcFile = File(task.filePath)
-                            val exportedUri = exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType)
-                            task.mediaUri = exportedUri
-                            if (exportedUri.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                runCatching { srcFile.delete() }
-                                task.filePath = ""
+                            val isApkFile = task.filename.endsWith(".apk", ignoreCase = true)
+                            if (task.customDestUri.isNotBlank()) {
+                                val copied = exportToCustomUri(appCtx, srcFile, task.customDestUri)
+                                if (copied) {
+                                    task.mediaUri = task.customDestUri
+                                    if (!isApkFile) {
+                                        runCatching { srcFile.delete() }
+                                        task.filePath = ""
+                                    }
+                                }
+                            } else if (!isApkFile) {
+                                val customTree = _customDownloadTreeUri.value
+                                val exportedUri = if (customTree.isNotBlank()) {
+                                    exportToSafTree(appCtx, customTree, srcFile, task.filename, task.mimeType)
+                                        .ifBlank { exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType) }
+                                } else {
+                                    exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType)
+                                }
+                                task.mediaUri = exportedUri
+                                if (exportedUri.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    runCatching { srcFile.delete() }
+                                    task.filePath = ""
+                                }
                             }
                         }
                     }
@@ -1639,6 +1785,36 @@ object NanamiDownloadManager {
                     }
                 }
             }
+    }
+
+    private fun exportToCustomUri(context: Context, src: File, destUriStr: String): Boolean {
+        if (!src.exists() || destUriStr.isBlank()) return false
+        return runCatching {
+            val uri = Uri.parse(destUriStr)
+            context.contentResolver.openOutputStream(uri, "w")?.use { out ->
+                src.inputStream().use { inp -> inp.copyTo(out) }
+            } ?: return false
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun exportToSafTree(context: Context, treeUriStr: String, src: File, filename: String, mimeType: String): String {
+        if (!src.exists() || treeUriStr.isBlank()) return ""
+        return runCatching {
+            val treeUri = Uri.parse(treeUriStr)
+            val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val docUri = DocumentsContract.createDocument(
+                context.contentResolver,
+                parentDocUri,
+                mimeType.ifBlank { "application/octet-stream" },
+                filename
+            ) ?: return ""
+            context.contentResolver.openOutputStream(docUri, "w")?.use { out ->
+                src.inputStream().use { inp -> inp.copyTo(out) }
+            }
+            docUri.toString()
+        }.getOrDefault("")
     }
 
     private fun exportToPublicDownloads(context: Context, src: File, filename: String, mimeType: String): String {

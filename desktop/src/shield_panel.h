@@ -46,7 +46,7 @@ public:
     void Reposition(int railWidthPx);
 
 private:
-    enum class HitZone { None, Close, MasterToggle, YouTubeToggle, StealthToggle, SkipTimersToggle, UpdateRow };
+    enum class HitZone { None, Close, Back, OptionsEntry, MasterToggle, YouTubeToggle, StealthToggle, SkipTimersToggle, UpdateRow };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -74,6 +74,7 @@ private:
     bool m_isHiding = false;
     ULONGLONG m_lastHideTick = 0;
     bool m_trackingMouse = false;
+    bool m_optionsMode = false;
     HitZone m_hovered = HitZone::None;
     int m_scrollY = 0;
     int m_maxScrollY = 0;
@@ -105,6 +106,8 @@ private:
     GdiDoubleBuffer m_buf;
 
     RECT m_closeRect{};
+    RECT m_backRect{};
+    RECT m_optionsEntryRect{};
     RECT m_masterRect{};
     RECT m_groupRect{};
     RECT m_statsRowRect{};

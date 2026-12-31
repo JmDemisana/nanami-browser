@@ -525,7 +525,7 @@ void DownloadManager::TerminateTaskChildTree(const std::shared_ptr<DownloadTask>
     }
 }
 
-std::wstring DownloadManager::GetDownloadsFolder() const {
+std::wstring DownloadManager::GetDefaultDownloadsFolder() const {
     PWSTR dlPath = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &dlPath)) && dlPath) {
         std::wstring out(dlPath);
@@ -535,6 +535,35 @@ std::wstring DownloadManager::GetDownloadsFolder() const {
     std::wstring fallback = GetAppDataRoot() + L"\\Downloads";
     CreateDirectoryW(fallback.c_str(), nullptr);
     return fallback;
+}
+
+std::wstring DownloadManager::GetDownloadsFolder() const {
+    std::wstring custom = LoadCustomDownloadsFolder();
+    if (!custom.empty()) {
+        DWORD attrs = GetFileAttributesW(custom.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            return custom;
+        }
+        if (CreateDirectoryW(custom.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) {
+            return custom;
+        }
+    }
+    return GetDefaultDownloadsFolder();
+}
+
+void DownloadManager::SetCustomDownloadsFolder(const std::wstring& folderPath) {
+    SaveCustomDownloadsFolder(folderPath);
+    if (m_isClientProxy) {
+        {
+            std::lock_guard<std::mutex> lk(m_cacheMutex);
+            m_cachedDownloadsFolder = GetDownloadsFolder();
+        }
+        std::vector<std::string> resp;
+        nanami_dl_ipc::CallDownloadDaemonRpc({ "SET_DOWNLOAD_DIR", WideToUtf8(folderPath) }, resp, false);
+        RequestRemoteRefresh();
+        return;
+    }
+    NotifyChanged(true);
 }
 
 void DownloadManager::LoadHistory() {
@@ -782,7 +811,8 @@ int DownloadManager::StartDownload(
     const std::wstring& suggestedFilename,
     const std::wstring& userAgent,
     const std::wstring& cookieHeader,
-    const std::wstring& sourcePageUrl
+    const std::wstring& sourcePageUrl,
+    const std::wstring& customSavePath
 ) {
     if (m_isClientProxy) {
         std::vector<std::string> resp;
@@ -792,7 +822,8 @@ int DownloadManager::StartDownload(
                 WideToUtf8(suggestedFilename),
                 WideToUtf8(userAgent),
                 WideToUtf8(cookieHeader),
-                WideToUtf8(sourcePageUrl)
+                WideToUtf8(sourcePageUrl),
+                WideToUtf8(customSavePath)
             }, resp, true) && resp.size() >= 2 && resp[0] == "OK") {
             PullRemoteState(false);
             return std::atoi(resp[1].c_str());
@@ -806,8 +837,16 @@ int DownloadManager::StartDownload(
         task->url = url;
         task->finalUrl = url;
         task->sourcePageUrl = sourcePageUrl;
-        task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
-        task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+        if (!customSavePath.empty()) {
+            size_t sl = customSavePath.find_last_of(L"\\/");
+            std::wstring base = (sl == std::wstring::npos) ? customSavePath : customSavePath.substr(sl + 1);
+            task->filename = base.empty() ? (suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename)) : base;
+            task->savePath = customSavePath;
+            task->hasExplicitSavePath = true;
+        } else {
+            task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
+            task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+        }
         task->partPath = PartFilePathFor(task->savePath);
         task->userAgent = userAgent;
         task->cookieHeader = cookieHeader;
@@ -883,7 +922,8 @@ int DownloadManager::RegisterExternalDownload(
     int64_t totalBytes,
     std::wstring& outSavePath,
     std::function<void()> onCancel,
-    const std::wstring& sourcePageUrl
+    const std::wstring& sourcePageUrl,
+    const std::wstring& customSavePath
 ) {
     if (m_isClientProxy) {
         std::vector<std::string> resp;
@@ -893,7 +933,8 @@ int DownloadManager::RegisterExternalDownload(
                 WideToUtf8(suggestedFilename),
                 std::to_string(totalBytes),
                 WideToUtf8(sourcePageUrl),
-                std::to_string(GetCurrentProcessId())
+                std::to_string(GetCurrentProcessId()),
+                WideToUtf8(customSavePath)
             }, resp, true) && resp.size() >= 3 && resp[0] == "OK") {
             outSavePath = Utf8ToWide(resp[2]);
             PullRemoteState(false);
@@ -908,8 +949,16 @@ int DownloadManager::RegisterExternalDownload(
         task->url = url;
         task->finalUrl = url;
         task->sourcePageUrl = sourcePageUrl;
-        task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
-        task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+        if (!customSavePath.empty()) {
+            size_t sl = customSavePath.find_last_of(L"\\/");
+            std::wstring base = (sl == std::wstring::npos) ? customSavePath : customSavePath.substr(sl + 1);
+            task->filename = base.empty() ? (suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename)) : base;
+            task->savePath = customSavePath;
+            task->hasExplicitSavePath = true;
+        } else {
+            task->filename = suggestedFilename.empty() ? GuessFilenameFromUrl(url) : SanitizeFilename(suggestedFilename);
+            task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
+        }
         outSavePath = task->savePath;
         task->totalBytes = totalBytes > 0 ? totalBytes : 0;
         task->status = static_cast<int>(DownloadStatus::Downloading);
@@ -1727,7 +1776,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
                 task->finalUrl = probe.finalUrl;
                 task->supportsRanges = probe.supportsRanges;
                 if (probe.contentLength > 0) task->totalBytes = probe.contentLength;
-                if (!probe.dispFilename.empty()) {
+                if (!probe.dispFilename.empty() && !task->hasExplicitSavePath) {
                     std::lock_guard<std::mutex> lk(m_mutex);
                     task->filename = probe.dispFilename;
                     task->savePath = DeduplicatePath(GetDownloadsFolder(), task->filename);
@@ -2748,12 +2797,14 @@ std::vector<std::string> DownloadManager::DispatchRpc(const std::vector<std::str
         return out;
     }
     if (op == "START_HTTP" && req.size() >= 6) {
+        std::wstring customPath = (req.size() >= 7) ? Utf8ToWide(req[6]) : L"";
         int id = StartDownload(
             Utf8ToWide(req[1]),
             Utf8ToWide(req[2]),
             Utf8ToWide(req[3]),
             Utf8ToWide(req[4]),
-            Utf8ToWide(req[5])
+            Utf8ToWide(req[5]),
+            customPath
         );
         return { "OK", std::to_string(id) };
     }
@@ -2769,7 +2820,8 @@ std::vector<std::string> DownloadManager::DispatchRpc(const std::vector<std::str
         std::wstring savePath;
         int64_t total = _strtoi64(req[3].c_str(), nullptr, 10);
         DWORD pid = static_cast<DWORD>(std::strtoul(req[5].c_str(), nullptr, 10));
-        int id = RegisterExternalDownload(Utf8ToWide(req[1]), Utf8ToWide(req[2]), total, savePath, nullptr, Utf8ToWide(req[4]));
+        std::wstring customPath = (req.size() >= 7) ? Utf8ToWide(req[6]) : L"";
+        int id = RegisterExternalDownload(Utf8ToWide(req[1]), Utf8ToWide(req[2]), total, savePath, nullptr, Utf8ToWide(req[4]), customPath);
         if (id > 0) {
             std::lock_guard<std::mutex> lk(m_mutex);
             for (auto& t : m_tasks) {
@@ -2852,6 +2904,10 @@ std::vector<std::string> DownloadManager::DispatchRpc(const std::vector<std::str
     }
     if (op == "SET_SINGLE_NODE" && req.size() >= 2) {
         SetSingleNodeMode(req[1] == "1");
+        return { "OK" };
+    }
+    if (op == "SET_DOWNLOAD_DIR" && req.size() >= 2) {
+        SetCustomDownloadsFolder(Utf8ToWide(req[1]));
         return { "OK" };
     }
     return { "ERR" };

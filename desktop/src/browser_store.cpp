@@ -289,6 +289,35 @@ void SaveSingleNodeDownloadEnabled(bool enabled) {
     WritePrivateProfileStringW(L"Downloads", L"SingleNodeDownload", enabled ? L"1" : L"0", SettingsIniPath().c_str());
 }
 
+bool LoadAskDownloadLocation() {
+    return GetPrivateProfileIntW(L"Downloads", L"AskLocation", 0, SettingsIniPath().c_str()) != 0;
+}
+
+void SaveAskDownloadLocation(bool enabled) {
+    WritePrivateProfileStringW(L"Downloads", L"AskLocation", enabled ? L"1" : L"0", SettingsIniPath().c_str());
+}
+
+std::wstring LoadCustomDownloadsFolder() {
+    wchar_t buf[MAX_PATH * 2]{};
+    DWORD n = GetPrivateProfileStringW(L"Downloads", L"CustomFolder", L"", buf, MAX_PATH * 2, SettingsIniPath().c_str());
+    if (n == 0) return {};
+    std::wstring s(buf, n);
+    while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) {
+        if (s.size() == 3 && s[1] == L':') break; // keep drive root like D:\
+        s.pop_back();
+    }
+    return s;
+}
+
+void SaveCustomDownloadsFolder(const std::wstring& folderPath) {
+    WritePrivateProfileStringW(
+        L"Downloads",
+        L"CustomFolder",
+        folderPath.empty() ? nullptr : folderPath.c_str(),
+        SettingsIniPath().c_str()
+    );
+}
+
 bool LoadAlwaysFocusEnabled() {
     return GetPrivateProfileIntW(L"Browser", L"AlwaysInFocus", 0, SettingsIniPath().c_str()) != 0;
 }

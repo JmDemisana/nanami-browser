@@ -87,6 +87,83 @@ constexpr UINT WM_APP_DOWNLOADS_CHANGED = WM_APP + 8;
 constexpr UINT WM_APP_EXT_DOWNLOAD_DONE = WM_APP + 9;
 constexpr UINT WM_APP_OPEN_FIND = WM_APP + 10;
 constexpr UINT WM_APP_UPDATE_STAGED = WM_APP + 11;
+constexpr UINT WM_APP_ASK_DOWNLOAD_SAVE = WM_APP + 12;
+
+struct PendingSaveAsDownload {
+    bool isExternalWebView = false;
+    std::wstring url;
+    std::wstring suggestedName;
+    std::wstring ua;
+    std::wstring cookieHdr;
+    std::wstring sourcePage;
+    int64_t totalBytes = 0;
+    ICoreWebView2DownloadStartingEventArgs* args = nullptr;
+    ICoreWebView2DownloadOperation* op = nullptr;
+    ICoreWebView2Deferral* deferral = nullptr;
+
+    ~PendingSaveAsDownload() {
+        if (deferral) { deferral->Release(); deferral = nullptr; }
+        if (op) { op->Release(); op = nullptr; }
+        if (args) { args->Release(); args = nullptr; }
+    }
+};
+
+std::wstring PromptPickDownloadsFolder(HWND owner, const std::wstring& initialDir) {
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) {
+        return {};
+    }
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+        dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    }
+    dlg->SetTitle(L"Choose Downloads folder");
+    if (!initialDir.empty()) {
+        IShellItem* initItem = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initialDir.c_str(), nullptr, IID_PPV_ARGS(&initItem))) && initItem) {
+            dlg->SetFolder(initItem);
+            initItem->Release();
+        }
+    }
+    std::wstring result;
+    if (SUCCEEDED(dlg->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+            PWSTR pathPtr = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &pathPtr)) && pathPtr) {
+                result = pathPtr;
+                CoTaskMemFree(pathPtr);
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return result;
+}
+
+bool PromptSaveDownloadFilePath(HWND owner, const std::wstring& defaultDir, const std::wstring& suggestedName, std::wstring& outPath) {
+    wchar_t fileBuf[MAX_PATH * 2]{};
+    std::wstring safeName = suggestedName.empty() ? L"download.bin" : suggestedName;
+    for (auto& ch : safeName) {
+        if (ch == L'<' || ch == L'>' || ch == L':' || ch == L'"' || ch == L'/' || ch == L'\\' || ch == L'|' || ch == L'?' || ch == L'*') {
+            ch = L'_';
+        }
+    }
+    wcsncpy_s(fileBuf, safeName.c_str(), _TRUNCATE);
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = L"All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(fileBuf));
+    ofn.lpstrInitialDir = defaultDir.empty() ? nullptr : defaultDir.c_str();
+    ofn.lpstrTitle = L"Save download as";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetSaveFileNameW(&ofn)) return false;
+    outPath = fileBuf;
+    return !outPath.empty();
+}
 
 struct UpdateStageResult {
     bool ok = false;
@@ -1054,6 +1131,8 @@ public:
         }, /*daemonHost=*/false);
         bool savedSeedWifi = LoadSeedTorrentsOnWifiEnabled();
         bool savedSingleNode = LoadSingleNodeDownloadEnabled();
+        bool savedAskLoc = LoadAskDownloadLocation();
+        std::wstring savedCustomDir = LoadCustomDownloadsFolder();
         m_downloads = std::make_unique<DownloadsPanel>(
             *m_downloadManager,
             [this](int id, int act) { HandleDownloadAction(id, act); },
@@ -1111,11 +1190,33 @@ public:
                     m_downloadManager->SetSingleNodeMode(singleNode);
                 }
             },
+            [this](bool askLoc) {
+                SaveAskDownloadLocation(askLoc);
+            },
+            [this](bool resetToDefault) {
+                if (!m_downloadManager) return;
+                if (resetToDefault) {
+                    m_downloadManager->SetCustomDownloadsFolder(L"");
+                    if (m_downloads) {
+                        m_downloads->SetDownloadLocationInfo(m_downloadManager->GetDownloadsFolder(), false);
+                    }
+                    return;
+                }
+                std::wstring picked = PromptPickDownloadsFolder(m_hwnd, m_downloadManager->GetDownloadsFolder());
+                if (!picked.empty()) {
+                    m_downloadManager->SetCustomDownloadsFolder(picked);
+                    if (m_downloads) {
+                        m_downloads->SetDownloadLocationInfo(picked, true);
+                    }
+                }
+            },
             [this]() { FocusWebView(); }
         );
         m_downloads->Create(m_hInstance, m_hwnd);
         m_downloads->SetSeedTorrentsOnWifi(savedSeedWifi);
         m_downloads->SetSingleNodeMode(savedSingleNode);
+        m_downloads->SetAskLocation(savedAskLoc);
+        m_downloads->SetDownloadLocationInfo(m_downloadManager->GetDownloadsFolder(), !savedCustomDir.empty());
 
         m_prompt = std::make_unique<PromptCard>();
         m_prompt->Create(m_hInstance, m_hwnd);
@@ -1564,6 +1665,120 @@ private:
         InvalidateRailOnly();
     }
 
+    void AttachExternalWebViewDownload(
+        ICoreWebView2DownloadStartingEventArgs* args,
+        ICoreWebView2DownloadOperation* op,
+        const std::wstring& uri,
+        const std::wstring& suggestedName,
+        int64_t totalBytes,
+        const std::wstring& sourcePage,
+        int activeRecaptureId,
+        const std::wstring& customSavePath
+    ) {
+        if (!args || !op || !m_downloadManager) return;
+        op->AddRef();
+        std::wstring savePath;
+        struct NativeDlTracker {
+            ICoreWebView2DownloadOperation* op = nullptr;
+            int dlId = 0;
+            ULONGLONG prevTick = 0;
+            int64_t prevBytes = 0;
+            double speed = 0.0;
+            ~NativeDlTracker() {
+                if (op) { op->Release(); op = nullptr; }
+            }
+        };
+        auto tracker = std::make_shared<NativeDlTracker>();
+        tracker->op = op;
+        tracker->prevTick = GetTickCount64();
+
+        if (activeRecaptureId > 0 && m_downloadManager->ReattachExternalDownload(
+                activeRecaptureId,
+                uri,
+                suggestedName,
+                totalBytes,
+                savePath,
+                [tracker]() {
+                    if (tracker->op) tracker->op->Cancel();
+                },
+                sourcePage)) {
+            tracker->dlId = activeRecaptureId;
+        } else {
+            tracker->dlId = m_downloadManager->RegisterExternalDownload(
+                uri,
+                suggestedName,
+                totalBytes,
+                savePath,
+                [tracker]() {
+                    if (tracker->op) tracker->op->Cancel();
+                },
+                sourcePage,
+                customSavePath
+            );
+        }
+        if (!savePath.empty()) {
+            args->put_ResultFilePath(savePath.c_str());
+        }
+
+        EventRegistrationToken bTok{}, sTok{};
+        auto* bytesCb = MakeCallback<
+            ICoreWebView2BytesReceivedChangedEventHandler,
+            ICoreWebView2DownloadOperation*,
+            IUnknown*
+        >([this, tracker](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
+            if (!sender || !m_downloadManager) return S_OK;
+            INT64 rec = 0, tot = 0;
+            sender->get_BytesReceived(&rec);
+            sender->get_TotalBytesToReceive(&tot);
+            ULONGLONG now = GetTickCount64();
+            ULONGLONG dt = now - tracker->prevTick;
+            if (dt >= 250) {
+                double inst = static_cast<double>(rec - tracker->prevBytes) * 1000.0 / static_cast<double>(dt);
+                tracker->speed = (tracker->speed <= 0.1) ? inst : (tracker->speed * 0.6 + inst * 0.4);
+                tracker->prevBytes = rec;
+                tracker->prevTick = now;
+                if (!m_downloadManager->UpdateExternalDownloadProgress(tracker->dlId, rec, tot, tracker->speed)) {
+                    sender->Cancel();
+                }
+            }
+            return S_OK;
+        });
+        op->add_BytesReceivedChanged(bytesCb, &bTok);
+        bytesCb->Release();
+
+        auto* stateCb = MakeCallback<
+            ICoreWebView2StateChangedEventHandler,
+            ICoreWebView2DownloadOperation*,
+            IUnknown*
+        >([this, tracker](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
+            if (!sender || !m_downloadManager) return S_OK;
+            COREWEBVIEW2_DOWNLOAD_STATE st{};
+            sender->get_State(&st);
+            if (st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
+                INT64 rec = 0, tot = 0;
+                sender->get_BytesReceived(&rec);
+                sender->get_TotalBytesToReceive(&tot);
+                m_downloadManager->UpdateExternalDownloadProgress(tracker->dlId, rec, tot, 0.0);
+                m_downloadManager->CompleteExternalDownload(tracker->dlId, true, false);
+                if (tracker->op) { tracker->op->Release(); tracker->op = nullptr; }
+            } else if (st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) {
+                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason{};
+                sender->get_InterruptReason(&reason);
+                bool wasCanceled = (reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED);
+                m_downloadManager->CompleteExternalDownload(tracker->dlId, false, wasCanceled, L"Download interrupted");
+                if (tracker->op) { tracker->op->Release(); tracker->op = nullptr; }
+            }
+            return S_OK;
+        });
+        op->add_StateChanged(stateCb, &sTok);
+        stateCb->Release();
+
+        if (m_downloads && !m_downloads->IsVisible()) {
+            HideAllOverlays();
+            m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+        }
+    }
+
     void StartSplitDownloadWithCookies(const std::wstring& url, const std::wstring& suggestedFilename, int recaptureId = 0) {
         if (!m_downloadManager || url.empty()) return;
         std::wstring ua = ComposeUserAgent(m_mobileSiteMode ? 4 : m_devicePresetIndex, m_browserPresetIndex);
@@ -1599,6 +1814,16 @@ private:
                     }
                     if (recaptureId > 0) {
                         m_downloadManager->RecaptureDownloadLink(recaptureId, url, ua, cookieHdr, sourcePage);
+                    } else if (LoadAskDownloadLocation()) {
+                        auto* req = new PendingSaveAsDownload();
+                        req->isExternalWebView = false;
+                        req->url = url;
+                        req->suggestedName = suggestedFilename;
+                        req->ua = ua;
+                        req->cookieHdr = cookieHdr;
+                        req->sourcePage = sourcePage;
+                        PostMessageW(m_hwnd, WM_APP_ASK_DOWNLOAD_SAVE, 0, reinterpret_cast<LPARAM>(req));
+                        return S_OK;
                     } else {
                         m_downloadManager->StartDownload(url, suggestedFilename, ua, cookieHdr, sourcePage);
                     }
@@ -1618,6 +1843,15 @@ private:
         }
         if (recaptureId > 0) {
             m_downloadManager->RecaptureDownloadLink(recaptureId, url, ua, L"", sourcePage);
+        } else if (LoadAskDownloadLocation()) {
+            auto* req = new PendingSaveAsDownload();
+            req->isExternalWebView = false;
+            req->url = url;
+            req->suggestedName = suggestedFilename;
+            req->ua = ua;
+            req->sourcePage = sourcePage;
+            PostMessageW(m_hwnd, WM_APP_ASK_DOWNLOAD_SAVE, 0, reinterpret_cast<LPARAM>(req));
+            return;
         } else {
             m_downloadManager->StartDownload(url, suggestedFilename, ua, L"", sourcePage);
         }
@@ -5460,107 +5694,29 @@ html:not(.nanami-has-kg) #rhs {
                 // hiding Edge's native bar and tracking progress in Nanami's Downloads panel!
                 if (op && m_downloadManager) {
                     args->put_Handled(TRUE);
-                    op->AddRef();
-                    std::wstring savePath;
                     std::wstring sourcePage = m_isStartPage ? L"" : m_currentUrl;
-                    struct NativeDlTracker {
-                        ICoreWebView2DownloadOperation* op = nullptr;
-                        int dlId = 0;
-                        ULONGLONG prevTick = 0;
-                        int64_t prevBytes = 0;
-                        double speed = 0.0;
-                        ~NativeDlTracker() {
-                            if (op) { op->Release(); op = nullptr; }
-                        }
-                    };
-                    auto tracker = std::make_shared<NativeDlTracker>();
-                    tracker->op = op;
-                    tracker->prevTick = GetTickCount64();
 
-                    if (activeRecaptureId > 0 && m_downloadManager->ReattachExternalDownload(
-                            activeRecaptureId,
-                            uri,
-                            suggestedName,
-                            totalBytes,
-                            savePath,
-                            [tracker]() {
-                                if (tracker->op) tracker->op->Cancel();
-                            },
-                            sourcePage)) {
-                        tracker->dlId = activeRecaptureId;
-                    } else {
-                        tracker->dlId = m_downloadManager->RegisterExternalDownload(
-                            uri,
-                            suggestedName,
-                            totalBytes,
-                            savePath,
-                            [tracker]() {
-                                if (tracker->op) tracker->op->Cancel();
-                            },
-                            sourcePage
-                        );
-                    }
-                    if (!savePath.empty()) {
-                        args->put_ResultFilePath(savePath.c_str());
+                    if (activeRecaptureId == 0 && LoadAskDownloadLocation()) {
+                        ICoreWebView2Deferral* deferral = nullptr;
+                        if (SUCCEEDED(args->GetDeferral(&deferral)) && deferral) {
+                            auto* req = new PendingSaveAsDownload();
+                            req->isExternalWebView = true;
+                            req->url = uri;
+                            req->suggestedName = suggestedName;
+                            req->sourcePage = sourcePage;
+                            req->totalBytes = totalBytes;
+                            args->AddRef();
+                            req->args = args;
+                            op->AddRef();
+                            req->op = op;
+                            req->deferral = deferral;
+                            PostMessageW(m_hwnd, WM_APP_ASK_DOWNLOAD_SAVE, 0, reinterpret_cast<LPARAM>(req));
+                            op->Release();
+                            return S_OK;
+                        }
                     }
 
-                    EventRegistrationToken bTok{}, sTok{};
-                    auto* bytesCb = MakeCallback<
-                        ICoreWebView2BytesReceivedChangedEventHandler,
-                        ICoreWebView2DownloadOperation*,
-                        IUnknown*
-                    >([this, tracker](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
-                        if (!sender || !m_downloadManager) return S_OK;
-                        INT64 rec = 0, tot = 0;
-                        sender->get_BytesReceived(&rec);
-                        sender->get_TotalBytesToReceive(&tot);
-                        ULONGLONG now = GetTickCount64();
-                        ULONGLONG dt = now - tracker->prevTick;
-                        if (dt >= 250) {
-                            double inst = static_cast<double>(rec - tracker->prevBytes) * 1000.0 / static_cast<double>(dt);
-                            tracker->speed = (tracker->speed <= 0.1) ? inst : (tracker->speed * 0.6 + inst * 0.4);
-                            tracker->prevBytes = rec;
-                            tracker->prevTick = now;
-                            if (!m_downloadManager->UpdateExternalDownloadProgress(tracker->dlId, rec, tot, tracker->speed)) {
-                                sender->Cancel();
-                            }
-                        }
-                        return S_OK;
-                    });
-                    op->add_BytesReceivedChanged(bytesCb, &bTok);
-                    bytesCb->Release();
-
-                    auto* stateCb = MakeCallback<
-                        ICoreWebView2StateChangedEventHandler,
-                        ICoreWebView2DownloadOperation*,
-                        IUnknown*
-                    >([this, tracker](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
-                        if (!sender || !m_downloadManager) return S_OK;
-                        COREWEBVIEW2_DOWNLOAD_STATE st{};
-                        sender->get_State(&st);
-                        if (st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
-                            INT64 rec = 0, tot = 0;
-                            sender->get_BytesReceived(&rec);
-                            sender->get_TotalBytesToReceive(&tot);
-                            m_downloadManager->UpdateExternalDownloadProgress(tracker->dlId, rec, tot, 0.0);
-                            m_downloadManager->CompleteExternalDownload(tracker->dlId, true, false);
-                            if (tracker->op) { tracker->op->Release(); tracker->op = nullptr; }
-                        } else if (st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) {
-                            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason{};
-                            sender->get_InterruptReason(&reason);
-                            bool wasCanceled = (reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED);
-                            m_downloadManager->CompleteExternalDownload(tracker->dlId, false, wasCanceled, L"Download interrupted");
-                            if (tracker->op) { tracker->op->Release(); tracker->op = nullptr; }
-                        }
-                        return S_OK;
-                    });
-                    op->add_StateChanged(stateCb, &sTok);
-                    stateCb->Release();
-
-                    if (m_downloads && !m_downloads->IsVisible()) {
-                        HideAllOverlays();
-                        m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
-                    }
+                    AttachExternalWebViewDownload(args, op, uri, suggestedName, totalBytes, sourcePage, activeRecaptureId, L"");
                     op->Release();
                 } else if (op) {
                     op->Release();
@@ -7465,6 +7621,10 @@ html:not(.nanami-has-kg) #rhs {
                 if (!toggleOff && m_downloads) {
                     SyncNavigationState();
                     UpdateWindowTitle();
+                    if (m_downloadManager) {
+                        m_downloads->SetAskLocation(LoadAskDownloadLocation());
+                        m_downloads->SetDownloadLocationInfo(m_downloadManager->GetDownloadsFolder(), !LoadCustomDownloadsFolder().empty());
+                    }
                     m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
                 }
                 break;
@@ -8107,6 +8267,40 @@ html:not(.nanami-has-kg) #rhs {
                     m_downloads->RefreshLive();
                 }
                 InvalidateRailOnly();
+                return 0;
+            }
+
+            case WM_APP_ASK_DOWNLOAD_SAVE: {
+                std::unique_ptr<PendingSaveAsDownload> req(reinterpret_cast<PendingSaveAsDownload*>(lParam));
+                if (!req || !m_downloadManager) return 0;
+                std::wstring chosenPath;
+                bool picked = PromptSaveDownloadFilePath(
+                    m_hwnd,
+                    m_downloadManager->GetDownloadsFolder(),
+                    req->suggestedName,
+                    chosenPath
+                );
+                if (req->isExternalWebView) {
+                    if (picked && req->args && req->op) {
+                        AttachExternalWebViewDownload(
+                            req->args, req->op, req->url, req->suggestedName,
+                            req->totalBytes, req->sourcePage, 0, chosenPath
+                        );
+                    } else if (req->args) {
+                        req->args->put_Cancel(TRUE);
+                    }
+                    if (req->deferral) req->deferral->Complete();
+                } else if (picked) {
+                    m_downloadManager->StartDownload(
+                        req->url, req->suggestedName, req->ua, req->cookieHdr, req->sourcePage, chosenPath
+                    );
+                    if (m_downloads && !m_downloads->IsVisible()) {
+                        HideAllOverlays();
+                        m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+                    } else if (m_downloads) {
+                        m_downloads->RefreshLive();
+                    }
+                }
                 return 0;
             }
 

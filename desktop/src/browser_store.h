@@ -101,6 +101,10 @@ bool LoadSeedTorrentsOnWifiEnabled();
 void SaveSeedTorrentsOnWifiEnabled(bool enabled);
 bool LoadSingleNodeDownloadEnabled();
 void SaveSingleNodeDownloadEnabled(bool enabled);
+bool LoadAskDownloadLocation();
+void SaveAskDownloadLocation(bool enabled);
+std::wstring LoadCustomDownloadsFolder();
+void SaveCustomDownloadsFolder(const std::wstring& folderPath);
 
 // History & Bookmarks persistence
 void RecordHistoryVisit(const std::wstring& title, const std::wstring& url);

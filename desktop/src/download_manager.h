@@ -85,7 +85,8 @@ public:
         const std::wstring& suggestedFilename,
         const std::wstring& userAgent,
         const std::wstring& cookieHeader,
-        const std::wstring& sourcePageUrl = L""
+        const std::wstring& sourcePageUrl = L"",
+        const std::wstring& customSavePath = L""
     );
 
     bool RecaptureDownloadLink(
@@ -111,7 +112,8 @@ public:
         int64_t totalBytes,
         std::wstring& outSavePath,
         std::function<void()> onCancel,
-        const std::wstring& sourcePageUrl = L""
+        const std::wstring& sourcePageUrl = L"",
+        const std::wstring& customSavePath = L""
     );
     bool ReattachExternalDownload(
         int id,
@@ -136,7 +138,9 @@ public:
 
     std::vector<DownloadItemSnapshot> GetSnapshots() const;
     bool HasActiveDownloads() const;
+    std::wstring GetDefaultDownloadsFolder() const;
     std::wstring GetDownloadsFolder() const;
+    void SetCustomDownloadsFolder(const std::wstring& folderPath);
 
 private:
     struct SegmentRuntime {
@@ -158,6 +162,7 @@ private:
         std::wstring userAgent;
         std::wstring cookieHeader;
         std::wstring ytFormat; // empty for regular HTTP, else "mp4" / "m4a" / "mp3"
+        bool hasExplicitSavePath = false;
 
         std::atomic<int> status{ static_cast<int>(DownloadStatus::Connecting) };
         std::atomic<bool> running{ false };

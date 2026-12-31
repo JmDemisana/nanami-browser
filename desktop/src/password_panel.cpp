@@ -378,7 +378,7 @@ void PasswordPanel::ApplyFilter() {
 
 void PasswordPanel::LayoutChildEdits() {
     if (m_searchEdit) {
-        if (!m_syncMode && m_revealed && IsWindowVisible(m_hwnd)) {
+        if (!m_syncMode && !m_optionsMode && m_revealed && IsWindowVisible(m_hwnd)) {
             int padX = Scale(12);
             int editH = Scale(20);
             int editY = m_searchRect.top + ((m_searchRect.bottom - m_searchRect.top) - editH) / 2;
@@ -450,22 +450,26 @@ void PasswordPanel::ComputeLayout() {
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
     m_backRect = { pad, Scale(12), pad + closeSz, Scale(12) + closeSz };
 
-    // Vault view layout
+    // Main Vault view layout (clean & uncrowded: Reveal switch + Search + big list + Password Options row)
     m_revealRect = { pad, Scale(56), w - pad, Scale(98) };
-    m_afInAppRect = { pad, Scale(106), w - pad, Scale(140) };
-    m_afOsRect = { pad, Scale(144), w - pad, Scale(184) };
-    m_searchRect = { pad, Scale(192), w - pad, Scale(226) };
+    m_searchRect = { pad, Scale(106), w - pad, Scale(140) };
 
-    int btnH = Scale(32);
-    int btnGap = Scale(6);
-    int expBottom = h - Scale(12);
-    m_exportRect = { pad, expBottom - btnH, w - pad, expBottom };
-    m_importRect = { pad, m_exportRect.top - btnGap - btnH, w - pad, m_exportRect.top - btnGap };
-    m_syncBtnRect = { pad, m_importRect.top - btnGap - btnH, w - pad, m_importRect.top - btnGap };
+    int optEntryH = Scale(46);
+    m_optionsEntryRect = { pad, h - Scale(12) - optEntryH, w - pad, h - Scale(12) };
+
+    // Password Options sub-page layout
+    m_afInAppRect = { pad, Scale(78), w - pad, Scale(114) };
+    m_afOsRect = { pad, Scale(120), w - pad, Scale(162) };
+    int btnH = Scale(34);
+    int btnGap = Scale(8);
+    int sec2Top = Scale(194);
+    m_syncBtnRect = { pad, sec2Top, w - pad, sec2Top + btnH };
+    m_importRect = { pad, m_syncBtnRect.bottom + btnGap, w - pad, m_syncBtnRect.bottom + btnGap + btnH };
+    m_exportRect = { pad, m_importRect.bottom + btnGap, w - pad, m_importRect.bottom + btnGap + btnH };
 
     m_itemRects.clear();
-    int listTop = m_revealed ? Scale(234) : Scale(192);
-    int listBottom = m_syncBtnRect.top - Scale(10);
+    int listTop = m_revealed ? Scale(148) : Scale(108);
+    int listBottom = m_optionsEntryRect.top - Scale(10);
     int rowH = Scale(52);
     int gap = Scale(6);
 
@@ -534,6 +538,7 @@ void PasswordPanel::Show(int railWidthPx, const std::wstring& currentHost, const
     m_codeInput.clear();
     if (m_codeEdit) SetWindowTextW(m_codeEdit, L"");
     m_authError.clear();
+    m_optionsMode = false;
     m_syncMode = false;
     m_syncStatus.clear();
     m_syncStatusError = false;
@@ -569,6 +574,7 @@ void PasswordPanel::Hide() {
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
     m_revealed = false;
+    m_optionsMode = false;
     m_syncMode = false;
     m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
@@ -881,6 +887,88 @@ void PasswordPanel::PaintSyncView(HDC hdc, int w, int h) {
     }
 }
 
+void PasswordPanel::PaintOptionsView(HDC hdc, int w, int) {
+    if (m_hoveredSpecial == 5) {
+        FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kRowHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hoveredSpecial == 5 ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE72B", 1, &m_backRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, m_headerFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ m_backRect.right + Scale(8), Scale(12), w - Scale(52), Scale(42) };
+    DrawTextW(hdc, L"Password Options", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    if (m_hoveredSpecial == 1) {
+        FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kRowHover);
+    }
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
+    DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, kTextMuted);
+    RECT sec1{ Scale(16), Scale(56), w - Scale(16), Scale(74) };
+    DrawTextW(hdc, L"Autofill provider", -1, &sec1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    auto drawRadioRow = [&](const RECT& rcRow, bool active, bool hovered, const wchar_t* label, const wchar_t* subLbl) {
+        COLORREF bg = active ? kAccentPill : (hovered ? kRowHover : kRowBg);
+        FillSmoothRoundRect(hdc, rcRow, static_cast<float>(Scale(12)), bg);
+
+        int rSz = Scale(14);
+        int rx = rcRow.left + Scale(12);
+        int ry = rcRow.top + ((rcRow.bottom - rcRow.top) - rSz) / 2;
+        RECT outerRc{ rx, ry, rx + rSz, ry + rSz };
+        FillSmoothRoundRect(hdc, outerRc, static_cast<float>(rSz) * 0.5f, active ? kAccentFg : RGB(0x32, 0x36, 0x44));
+        int inSz = Scale(6);
+        int inPad = (rSz - inSz) / 2;
+        RECT innerRc{ rx + inPad, ry + inPad, rx + inPad + inSz, ry + inPad + inSz };
+        FillSmoothRoundRect(hdc, innerRc, static_cast<float>(inSz) * 0.5f, active ? kThumbWhite : kRowBg);
+
+        int txLeft = rx + rSz + Scale(10);
+        if (subLbl && subLbl[0]) {
+            RECT r1{ txLeft, rcRow.top + Scale(5), rcRow.right - Scale(10), rcRow.top + Scale(21) };
+            SelectObject(hdc, m_titleFont);
+            SetTextColor(hdc, active ? kAccentFg : kTextPrimary);
+            DrawTextW(hdc, label, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            RECT r2{ txLeft, rcRow.top + Scale(21), rcRow.right - Scale(10), rcRow.bottom - Scale(4) };
+            SelectObject(hdc, m_subFont);
+            SetTextColor(hdc, kTextMuted);
+            DrawTextW(hdc, subLbl, -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        } else {
+            RECT r1{ txLeft, rcRow.top, rcRow.right - Scale(10), rcRow.bottom };
+            SelectObject(hdc, m_titleFont);
+            SetTextColor(hdc, active ? kAccentFg : kTextPrimary);
+            DrawTextW(hdc, label, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+    };
+    drawRadioRow(m_afInAppRect, !m_useOsAutofill, m_hoveredSpecial == 9, L"In-app Password Autofill", nullptr);
+    drawRadioRow(m_afOsRect, m_useOsAutofill, m_hoveredSpecial == 10, L"OS & External Autofill", L"For accounts with passkeys");
+
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, kTextMuted);
+    RECT sec2{ Scale(16), Scale(172), w - Scale(16), Scale(190) };
+    DrawTextW(hdc, L"Sync & Backup", -1, &sec2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    FillSmoothRoundRect(hdc, m_syncBtnRect, static_cast<float>(Scale(12)), m_hoveredSpecial == 4 ? kRowHover : kAccentPill);
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, kAccentFg);
+    RECT syncCopy = m_syncBtnRect;
+    DrawTextW(hdc, L"Sync devices on Wi-Fi", -1, &syncCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    FillSmoothRoundRect(hdc, m_importRect, static_cast<float>(Scale(12)), m_hoveredSpecial == 2 ? kRowHover : kRowBg);
+    SetTextColor(hdc, kTextPrimary);
+    RECT impCopy = m_importRect;
+    DrawTextW(hdc, L"Import from other browsers", -1, &impCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    COLORREF expBg = !m_revealed ? RGB(0x13, 0x15, 0x1B) : (m_hoveredSpecial == 8 ? kRowHover : kRowBg);
+    FillSmoothRoundRect(hdc, m_exportRect, static_cast<float>(Scale(12)), expBg);
+    SetTextColor(hdc, m_revealed ? kTextPrimary : RGB(0x5A, 0x60, 0x70));
+    RECT expCopy = m_exportRect;
+    DrawTextW(hdc, m_revealed ? L"Export to other browsers" : L"Export to other browsers (unlock first)", -1, &expCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
 void PasswordPanel::Paint(HDC screenDc) {
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
@@ -901,6 +989,14 @@ void PasswordPanel::Paint(HDC screenDc) {
 
     if (m_syncMode) {
         PaintSyncView(hdc, w, h);
+        SelectObject(hdc, oldFont);
+        SelectObject(hdc, oldPen);
+        m_buf.End(screenDc, w, h);
+        return;
+    }
+
+    if (m_optionsMode) {
+        PaintOptionsView(hdc, w, h);
         SelectObject(hdc, oldFont);
         SelectObject(hdc, oldPen);
         m_buf.End(screenDc, w, h);
@@ -938,41 +1034,6 @@ void PasswordPanel::Paint(HDC screenDc) {
     int swY = m_revealRect.top + ((m_revealRect.bottom - m_revealRect.top) - swH) / 2;
     DrawOneUiToggleAnimated(m_hwnd, hdc, 1, { swX, swY, swX + swW, swY + swH }, m_revealed, kAccentFg, kSwitchOff, kThumbWhite, Scale(3));
 
-    // Mutually exclusive Autofill choice: In-app Password Autofill vs OS & External Autofill (for passkeys)
-    auto drawRadioRow = [&](const RECT& rcRow, bool active, bool hovered, const wchar_t* label, const wchar_t* subLbl) {
-        COLORREF bg = active ? kAccentPill : (hovered ? kRowHover : kRowBg);
-        FillSmoothRoundRect(hdc, rcRow, static_cast<float>(Scale(12)), bg);
-
-        int rSz = Scale(14);
-        int rx = rcRow.left + Scale(12);
-        int ry = rcRow.top + ((rcRow.bottom - rcRow.top) - rSz) / 2;
-        RECT outerRc{ rx, ry, rx + rSz, ry + rSz };
-        FillSmoothRoundRect(hdc, outerRc, static_cast<float>(rSz) * 0.5f, active ? kAccentFg : RGB(0x32, 0x36, 0x44));
-        int inSz = Scale(6);
-        int inPad = (rSz - inSz) / 2;
-        RECT innerRc{ rx + inPad, ry + inPad, rx + inPad + inSz, ry + inPad + inSz };
-        FillSmoothRoundRect(hdc, innerRc, static_cast<float>(inSz) * 0.5f, active ? kThumbWhite : kRowBg);
-
-        int txLeft = rx + rSz + Scale(10);
-        if (subLbl && subLbl[0]) {
-            RECT r1{ txLeft, rcRow.top + Scale(4), rcRow.right - Scale(10), rcRow.top + Scale(20) };
-            SelectObject(hdc, m_titleFont);
-            SetTextColor(hdc, active ? kAccentFg : kTextPrimary);
-            DrawTextW(hdc, label, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            RECT r2{ txLeft, rcRow.top + Scale(19), rcRow.right - Scale(10), rcRow.bottom - Scale(3) };
-            SelectObject(hdc, m_subFont);
-            SetTextColor(hdc, kTextMuted);
-            DrawTextW(hdc, subLbl, -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        } else {
-            RECT r1{ txLeft, rcRow.top, rcRow.right - Scale(10), rcRow.bottom };
-            SelectObject(hdc, m_titleFont);
-            SetTextColor(hdc, active ? kAccentFg : kTextPrimary);
-            DrawTextW(hdc, label, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        }
-    };
-    drawRadioRow(m_afInAppRect, !m_useOsAutofill, m_hoveredSpecial == 9, L"In-app Password Autofill", nullptr);
-    drawRadioRow(m_afOsRect, m_useOsAutofill, m_hoveredSpecial == 10, L"OS & External Autofill", L"For accounts with passkeys");
-
     // Rounded search box frame when revealed
     if (m_revealed) {
         FillSmoothRoundRect(hdc, m_searchRect, static_cast<float>(Scale(12)), kRowBg);
@@ -984,8 +1045,8 @@ void PasswordPanel::Paint(HDC screenDc) {
         }
     }
 
-    int listTop = m_revealed ? Scale(234) : Scale(192);
-    int listBottom = m_syncBtnRect.top - Scale(10);
+    int listTop = m_revealed ? Scale(148) : Scale(108);
+    int listBottom = m_optionsEntryRect.top - Scale(10);
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, 0, listTop, w - 1, listBottom);
 
@@ -995,7 +1056,7 @@ void PasswordPanel::Paint(HDC screenDc) {
         RECT emptyRc{ Scale(18), listTop + Scale(24), w - Scale(18), listTop + Scale(130) };
         DrawTextW(
             hdc,
-            L"No saved passwords yet.\n\nSync missing logins from another device or import a CSV below.",
+            L"No saved passwords yet.\n\nOpen Password Options below to sync from another device or import a CSV.",
             -1, &emptyRc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
         );
     } else if (!m_revealed) {
@@ -1041,23 +1102,23 @@ void PasswordPanel::Paint(HDC screenDc) {
 
     RestoreDC(hdc, saved);
 
-    // Footer: [Sync devices] / [Import from other browsers] / [Export to other browsers (unlocked only)]
-    FillSmoothRoundRect(hdc, m_syncBtnRect, static_cast<float>(Scale(12)), m_hoveredSpecial == 4 ? kRowHover : kAccentPill);
+    // Compact footer -> Password Options sub-page
+    FillSmoothRoundRect(hdc, m_optionsEntryRect, static_cast<float>(Scale(14)), m_hoveredSpecial == 11 ? kRowHover : kRowBg);
     SelectObject(hdc, m_titleFont);
-    SetTextColor(hdc, kAccentFg);
-    RECT syncCopy = m_syncBtnRect;
-    DrawTextW(hdc, L"Sync devices", -1, &syncCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    FillSmoothRoundRect(hdc, m_importRect, static_cast<float>(Scale(12)), m_hoveredSpecial == 2 ? kRowHover : kRowBg);
     SetTextColor(hdc, kTextPrimary);
-    RECT impCopy = m_importRect;
-    DrawTextW(hdc, L"Import from other browsers", -1, &impCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RECT oTitle{ m_optionsEntryRect.left + Scale(12), m_optionsEntryRect.top + Scale(5), m_optionsEntryRect.right - Scale(28), m_optionsEntryRect.top + Scale(23) };
+    DrawTextW(hdc, L"Password Options", -1, &oTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    COLORREF expBg = !m_revealed ? RGB(0x13, 0x15, 0x1B) : (m_hoveredSpecial == 8 ? kRowHover : kRowBg);
-    FillSmoothRoundRect(hdc, m_exportRect, static_cast<float>(Scale(12)), expBg);
-    SetTextColor(hdc, m_revealed ? kTextPrimary : RGB(0x5A, 0x60, 0x70));
-    RECT expCopy = m_exportRect;
-    DrawTextW(hdc, m_revealed ? L"Export to other browsers" : L"Export to other browsers (locked)", -1, &expCopy, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, kTextMuted);
+    std::wstring oSubTxt = std::wstring(m_useOsAutofill ? L"OS Autofill" : L"In-app Autofill") + L" \u2022 Sync, import & export";
+    RECT oSub{ m_optionsEntryRect.left + Scale(12), m_optionsEntryRect.top + Scale(23), m_optionsEntryRect.right - Scale(28), m_optionsEntryRect.bottom - Scale(4) };
+    DrawTextW(hdc, oSubTxt.c_str(), -1, &oSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, kTextMuted);
+    RECT oChev{ m_optionsEntryRect.right - Scale(26), m_optionsEntryRect.top, m_optionsEntryRect.right - Scale(8), m_optionsEntryRect.bottom };
+    DrawTextW(hdc, L"\uE76C", 1, &oChev, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
@@ -1335,6 +1396,12 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     ComputeLayout();
                     LayoutChildEdits();
                     InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (m_optionsMode) {
+                    m_optionsMode = false;
+                    m_hoveredSpecial = 0;
+                    ComputeLayout();
+                    LayoutChildEdits();
+                    InvalidateRect(hwnd, nullptr, FALSE);
                 } else {
                     Hide();
                 }
@@ -1343,7 +1410,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             break;
 
         case WM_MOUSEWHEEL: {
-            if (!m_syncMode) {
+            if (!m_syncMode && !m_optionsMode) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wParam);
                 int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
                 if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
@@ -1375,16 +1442,19 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                         }
                     }
                 }
-            } else {
-                if (inRect(m_importRect)) newSpec = 2;
-                else if (inRect(m_exportRect) && m_revealed) newSpec = 8;
-                else if (inRect(m_revealRect)) newSpec = 3;
+            } else if (m_optionsMode) {
+                if (inRect(m_backRect)) newSpec = 5;
                 else if (inRect(m_afInAppRect)) newSpec = 9;
                 else if (inRect(m_afOsRect)) newSpec = 10;
                 else if (inRect(m_syncBtnRect)) newSpec = 4;
+                else if (inRect(m_importRect)) newSpec = 2;
+                else if (inRect(m_exportRect) && m_revealed) newSpec = 8;
+            } else {
+                if (inRect(m_optionsEntryRect)) newSpec = 11;
+                else if (inRect(m_revealRect)) newSpec = 3;
                 else if (m_revealed) {
-                    int listTop = Scale(234);
-                    int listBottom = m_syncBtnRect.top - Scale(10);
+                    int listTop = Scale(148);
+                    int listBottom = m_optionsEntryRect.top - Scale(10);
                     if (y >= listTop && y <= listBottom) {
                         for (size_t i = 0; i < m_itemRects.size(); ++i) {
                             if (inRect(m_itemRects[i])) {
@@ -1477,7 +1547,53 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return 0;
             }
 
-            if (inRect(m_revealRect)) {
+            if (m_optionsMode) {
+                if (inRect(m_backRect)) {
+                    m_optionsMode = false;
+                    m_hoveredSpecial = 0;
+                    ComputeLayout();
+                    LayoutChildEdits();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (inRect(m_afInAppRect)) {
+                    if (m_useOsAutofill) {
+                        m_useOsAutofill = false;
+                        if (m_onAutofillModeChanged) m_onAutofillModeChanged(false);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                } else if (inRect(m_afOsRect)) {
+                    if (!m_useOsAutofill) {
+                        m_useOsAutofill = true;
+                        if (m_onAutofillModeChanged) m_onAutofillModeChanged(true);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                } else if (inRect(m_syncBtnRect)) {
+                    m_syncMode = true;
+                    m_hoveredSpecial = 0;
+                    m_hoveredRow = -1;
+                    m_vaultPeers = m_core.VaultGetPeers();
+                    m_selectedPeerIdx = (m_vaultPeers.size() == 1) ? 0 : -1;
+                    ComputeLayout();
+                    LayoutChildEdits();
+                    UpdateSyncTimer();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (inRect(m_importRect)) {
+                    Hide();
+                    if (m_onImportCsv) m_onImportCsv();
+                } else if (inRect(m_exportRect) && m_revealed) {
+                    Hide();
+                    if (m_onExportCsv) m_onExportCsv();
+                }
+                return 0;
+            }
+
+            if (inRect(m_optionsEntryRect)) {
+                m_optionsMode = true;
+                m_hoveredSpecial = 0;
+                m_hoveredRow = -1;
+                ComputeLayout();
+                LayoutChildEdits();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (inRect(m_revealRect)) {
                 if (m_revealed) {
                     m_revealed = false;
                     m_searchQuery.clear();
@@ -1488,39 +1604,11 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 } else {
                     BeginWindowsHelloUnlock(1);
                 }
-            } else if (inRect(m_afInAppRect)) {
-                if (m_useOsAutofill) {
-                    m_useOsAutofill = false;
-                    if (m_onAutofillModeChanged) m_onAutofillModeChanged(false);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-            } else if (inRect(m_afOsRect)) {
-                if (!m_useOsAutofill) {
-                    m_useOsAutofill = true;
-                    if (m_onAutofillModeChanged) m_onAutofillModeChanged(true);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
             } else if (m_revealed && inRect(m_searchRect)) {
                 if (m_searchEdit) SetFocus(m_searchEdit);
-            } else if (inRect(m_syncBtnRect)) {
-                m_syncMode = true;
-                m_hoveredSpecial = 0;
-                m_hoveredRow = -1;
-                m_vaultPeers = m_core.VaultGetPeers();
-                m_selectedPeerIdx = (m_vaultPeers.size() == 1) ? 0 : -1;
-                ComputeLayout();
-                LayoutChildEdits();
-                UpdateSyncTimer();
-                InvalidateRect(hwnd, nullptr, FALSE);
-            } else if (inRect(m_importRect)) {
-                Hide();
-                if (m_onImportCsv) m_onImportCsv();
-            } else if (inRect(m_exportRect) && m_revealed) {
-                Hide();
-                if (m_onExportCsv) m_onExportCsv();
             } else if (m_revealed) {
-                int listTop = Scale(234);
-                int listBottom = m_syncBtnRect.top - Scale(10);
+                int listTop = Scale(148);
+                int listBottom = m_optionsEntryRect.top - Scale(10);
                 if (y >= listTop && y <= listBottom) {
                     for (size_t i = 0; i < m_itemRects.size() && i < m_filteredCreds.size(); ++i) {
                         if (inRect(m_itemRects[i])) {

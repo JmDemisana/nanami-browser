@@ -17,6 +17,8 @@ public:
     using YouTubeCallback = std::function<void(const std::wstring& format)>; // "mp4" | "m4a" | "mp3"
     using SeedToggleCallback = std::function<void(bool enabled)>;
     using SingleNodeToggleCallback = std::function<void(bool enabled)>;
+    using AskLocationToggleCallback = std::function<void(bool enabled)>;
+    using ChangeFolderCallback = std::function<void(bool resetToDefault)>;
     using DismissCallback = std::function<void()>;
 
     DownloadsPanel(
@@ -26,6 +28,8 @@ public:
         YouTubeCallback onYouTube,
         SeedToggleCallback onSeedToggle,
         SingleNodeToggleCallback onSingleNodeToggle,
+        AskLocationToggleCallback onAskLocationToggle,
+        ChangeFolderCallback onChangeFolder,
         DismissCallback onDismiss
     );
     ~DownloadsPanel();
@@ -35,6 +39,8 @@ public:
     void SetPageContext(const std::wstring& url, const std::wstring& title);
     void SetSeedTorrentsOnWifi(bool enabled);
     void SetSingleNodeMode(bool enabled);
+    void SetAskLocation(bool enabled);
+    void SetDownloadLocationInfo(const std::wstring& folderPath, bool isCustom);
     void SetRecapturingDownloadId(int id);
     void Show(int railWidthPx, const std::wstring& currentUrl = L"", const std::wstring& currentTitle = L"");
     void RefreshLive();
@@ -78,13 +84,28 @@ private:
     YouTubeCallback m_onYouTube;
     SeedToggleCallback m_onSeedToggle;
     SingleNodeToggleCallback m_onSingleNodeToggle;
+    AskLocationToggleCallback m_onAskLocationToggle;
+    ChangeFolderCallback m_onChangeFolder;
     DismissCallback m_onDismiss;
 
+    bool m_optionsMode = false;
+    bool m_suppressDeactivate = false;
+    bool m_askLocation = false;
+    std::wstring m_downloadFolderPath;
+    bool m_hasCustomFolder = false;
     bool m_singleNode = false;
     RECT m_singleNodeCardRect{};
     bool m_seedOnWifi = false;
     bool m_seedNetOk = true;
     RECT m_seedCardRect{};
+    RECT m_askLocationCardRect{};
+    RECT m_folderCardRect{};
+    RECT m_changeFolderBtnRect{};
+    RECT m_resetFolderBtnRect{};
+    RECT m_optionsEntryRect{};
+    RECT m_backRect{};
+    int m_optionsScroll = 0;
+    int m_optionsMaxScroll = 0;
     int m_recapturingId = 0;
 
     bool m_isYtVideo = false;
@@ -114,7 +135,7 @@ private:
     RECT m_folderBtnRect{};
     RECT m_clearBtnRect{};
 
-    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear, 4=ytMp4, 5=ytM4a, 6=ytMp3, 7=seedWifi, 8=singleNode
+    int m_hoveredSpecial = 0; // 1=close, 2=folder, 3=clear, 4=ytMp4, 5=ytM4a, 6=ytMp3, 7=seedWifi, 8=singleNode, 9=optionsEntry, 10=back, 11=askLocation, 12=changeFolder, 13=resetFolder
     int m_hoveredCard = -1;
     int m_hoveredCardBtn = 0; // 1=primary, 2=secondary, 3=copyPath, 4=deleteFile, 5=clearEntry, 6=recapture
     int m_copiedCardId = 0;

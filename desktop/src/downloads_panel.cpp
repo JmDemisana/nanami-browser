@@ -95,6 +95,8 @@ DownloadsPanel::DownloadsPanel(
     YouTubeCallback onYouTube,
     SeedToggleCallback onSeedToggle,
     SingleNodeToggleCallback onSingleNodeToggle,
+    AskLocationToggleCallback onAskLocationToggle,
+    ChangeFolderCallback onChangeFolder,
     DismissCallback onDismiss
 )
     : m_manager(manager),
@@ -103,6 +105,8 @@ DownloadsPanel::DownloadsPanel(
       m_onYouTube(std::move(onYouTube)),
       m_onSeedToggle(std::move(onSeedToggle)),
       m_onSingleNodeToggle(std::move(onSingleNodeToggle)),
+      m_onAskLocationToggle(std::move(onAskLocationToggle)),
+      m_onChangeFolder(std::move(onChangeFolder)),
       m_onDismiss(std::move(onDismiss)) {}
 
 DownloadsPanel::~DownloadsPanel() {
@@ -218,6 +222,22 @@ void DownloadsPanel::SetSingleNodeMode(bool enabled) {
     }
 }
 
+void DownloadsPanel::SetAskLocation(bool enabled) {
+    m_askLocation = enabled;
+    if (IsVisible()) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void DownloadsPanel::SetDownloadLocationInfo(const std::wstring& folderPath, bool isCustom) {
+    m_downloadFolderPath = folderPath;
+    m_hasCustomFolder = isCustom;
+    if (IsVisible()) {
+        ComputeLayout();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
 void DownloadsPanel::SetRecapturingDownloadId(int id) {
     m_recapturingId = id;
     if (IsVisible()) {
@@ -237,6 +257,8 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
     m_singleNode = m_manager.IsSingleNodeModeEnabled();
     m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
     m_items = m_manager.GetSnapshots();
+    m_optionsMode = false;
+    m_optionsScroll = 0;
     m_scrollOffset = 0;
     m_hoveredSpecial = 0;
     m_hoveredCard = -1;
@@ -269,6 +291,7 @@ void DownloadsPanel::Hide() {
     m_lastHideTick = GetTickCount64();
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
+    m_optionsMode = false;
     m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
@@ -287,23 +310,119 @@ void DownloadsPanel::ComputeLayout() {
 
     int closeSz = Scale(28);
     m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
+    m_backRect = { pad, Scale(12), pad + closeSz, Scale(12) + closeSz };
 
-    // YouTube / YouTube Music quick download card right below the header
-    int ytCardTop = Scale(52);
-    int ytCardH = Scale(94);
-    m_ytCardRect = { pad, ytCardTop, w - pad, ytCardTop + ytCardH };
-    int ytInnerL = m_ytCardRect.left + Scale(10);
-    int ytInnerR = m_ytCardRect.right - Scale(10);
-    int ytBtnH = Scale(28);
-    int ytGap = Scale(7);
-    m_ytMp4Rect = { ytInnerL, ytCardTop + Scale(24), ytInnerR, ytCardTop + Scale(24) + ytBtnH };
-    int row2Top = m_ytMp4Rect.bottom + ytGap;
-    int halfW = (ytInnerR - ytInnerL - ytGap) / 2;
-    m_ytM4aRect = { ytInnerL, row2Top, ytInnerL + halfW, row2Top + ytBtnH };
-    m_ytMp3Rect = { m_ytM4aRect.right + ytGap, row2Top, ytInnerR, row2Top + ytBtnH };
+    m_ytCardRect = {};
+    m_ytMp4Rect = {};
+    m_ytM4aRect = {};
+    m_ytMp3Rect = {};
+    m_folderCardRect = {};
+    m_folderBtnRect = {};
+    m_changeFolderBtnRect = {};
+    m_resetFolderBtnRect = {};
+    m_askLocationCardRect = {};
+    m_singleNodeCardRect = {};
+    m_seedCardRect = {};
+    m_clearBtnRect = {};
+    m_optionsEntryRect = {};
 
-    int footerH = Scale(154);
-    m_listViewport = { 0, m_ytCardRect.bottom + Scale(8), w, h - footerH };
+    if (m_optionsMode) {
+        m_cards.clear();
+        m_listViewport = { 0, Scale(52), w, h };
+
+        int y = Scale(58) - m_optionsScroll;
+        int startY = y;
+
+        // Downloads folder card (path + Open folder + Change location + optional Reset)
+        int fCardH = m_hasCustomFolder ? Scale(118) : Scale(86);
+        m_folderCardRect = { pad, y, w - pad, y + fCardH };
+        int fInnerL = m_folderCardRect.left + Scale(10);
+        int fInnerR = m_folderCardRect.right - Scale(10);
+        int fBtnH = Scale(28);
+        int fGap = Scale(7);
+        int fHalfW = (fInnerR - fInnerL - fGap) / 2;
+        int fRow1Top = m_folderCardRect.top + Scale(48);
+        m_folderBtnRect = { fInnerL, fRow1Top, fInnerL + fHalfW, fRow1Top + fBtnH };
+        m_changeFolderBtnRect = { m_folderBtnRect.right + fGap, fRow1Top, fInnerR, fRow1Top + fBtnH };
+        if (m_hasCustomFolder) {
+            int fRow2Top = fRow1Top + fBtnH + Scale(6);
+            m_resetFolderBtnRect = { fInnerL, fRow2Top, fInnerR, fRow2Top + Scale(26) };
+        }
+        y += fCardH + Scale(10);
+
+        int toggleH = Scale(46);
+        m_askLocationCardRect = { pad, y, w - pad, y + toggleH };
+        y += toggleH + Scale(8);
+
+        m_singleNodeCardRect = { pad, y, w - pad, y + toggleH };
+        y += toggleH + Scale(8);
+
+        m_seedCardRect = { pad, y, w - pad, y + toggleH };
+        y += toggleH + Scale(10);
+
+        // YouTube / YouTube Music card inside Options
+        int ytCardH = Scale(94);
+        m_ytCardRect = { pad, y, w - pad, y + ytCardH };
+        int ytInnerL = m_ytCardRect.left + Scale(10);
+        int ytInnerR = m_ytCardRect.right - Scale(10);
+        int ytBtnH = Scale(28);
+        int ytGap = Scale(7);
+        m_ytMp4Rect = { ytInnerL, m_ytCardRect.top + Scale(24), ytInnerR, m_ytCardRect.top + Scale(24) + ytBtnH };
+        int row2Top = m_ytMp4Rect.bottom + ytGap;
+        int halfW = (ytInnerR - ytInnerL - ytGap) / 2;
+        m_ytM4aRect = { ytInnerL, row2Top, ytInnerL + halfW, row2Top + ytBtnH };
+        m_ytMp3Rect = { m_ytM4aRect.right + ytGap, row2Top, ytInnerR, row2Top + ytBtnH };
+        y += ytCardH + Scale(10);
+
+        m_clearBtnRect = { pad, y, w - pad, y + Scale(34) };
+        y += Scale(34) + Scale(14);
+
+        int totalH = y - startY;
+        int viewH = (std::max)(1, static_cast<int>(m_listViewport.bottom - m_listViewport.top));
+        m_optionsMaxScroll = (std::max)(0, totalH - viewH);
+        int prevScroll = m_optionsScroll;
+        m_optionsScroll = (std::clamp)(m_optionsScroll, 0, m_optionsMaxScroll);
+        if (m_optionsScroll != prevScroll) {
+            int dy = prevScroll - m_optionsScroll;
+            OffsetRect(&m_folderCardRect, 0, dy);
+            OffsetRect(&m_folderBtnRect, 0, dy);
+            OffsetRect(&m_changeFolderBtnRect, 0, dy);
+            if (m_hasCustomFolder) OffsetRect(&m_resetFolderBtnRect, 0, dy);
+            OffsetRect(&m_askLocationCardRect, 0, dy);
+            OffsetRect(&m_singleNodeCardRect, 0, dy);
+            OffsetRect(&m_seedCardRect, 0, dy);
+            OffsetRect(&m_ytCardRect, 0, dy);
+            OffsetRect(&m_ytMp4Rect, 0, dy);
+            OffsetRect(&m_ytM4aRect, 0, dy);
+            OffsetRect(&m_ytMp3Rect, 0, dy);
+            OffsetRect(&m_clearBtnRect, 0, dy);
+        }
+        return;
+    }
+
+    int listTop = Scale(52);
+    // Only show the YouTube / YouTube Music quick card in the main view when a YouTube video/song is actually open
+    if (m_isYtVideo || m_isYtMusic) {
+        int ytCardTop = Scale(52);
+        int ytCardH = m_isYtVideo ? Scale(94) : Scale(60);
+        m_ytCardRect = { pad, ytCardTop, w - pad, ytCardTop + ytCardH };
+        int ytInnerL = m_ytCardRect.left + Scale(10);
+        int ytInnerR = m_ytCardRect.right - Scale(10);
+        int ytBtnH = Scale(28);
+        int ytGap = Scale(7);
+        int row2Top = ytCardTop + Scale(24);
+        if (m_isYtVideo) {
+            m_ytMp4Rect = { ytInnerL, ytCardTop + Scale(24), ytInnerR, ytCardTop + Scale(24) + ytBtnH };
+            row2Top = m_ytMp4Rect.bottom + ytGap;
+        }
+        int halfW = (ytInnerR - ytInnerL - ytGap) / 2;
+        m_ytM4aRect = { ytInnerL, row2Top, ytInnerL + halfW, row2Top + ytBtnH };
+        m_ytMp3Rect = { m_ytM4aRect.right + ytGap, row2Top, ytInnerR, row2Top + ytBtnH };
+        listTop = m_ytCardRect.bottom + Scale(8);
+    }
+
+    int footerH = Scale(62);
+    m_listViewport = { 0, listTop, w, h - footerH };
 
     m_cards.clear();
     int y = m_listViewport.top + Scale(6) - m_scrollOffset;
@@ -413,19 +532,7 @@ void DownloadsPanel::ComputeLayout() {
         }
     }
 
-    int toggleH = Scale(42);
-    int toggleGap = Scale(6);
-    int snTop = h - footerH + Scale(8);
-    m_singleNodeCardRect = { pad, snTop, w - pad, snTop + toggleH };
-    int seedTop = m_singleNodeCardRect.bottom + toggleGap;
-    m_seedCardRect = { pad, seedTop, w - pad, seedTop + toggleH };
-
-    int fGap = Scale(8);
-    int fBtnW = (w - pad * 2 - fGap) / 2;
-    int fTop = m_seedCardRect.bottom + Scale(8);
-    int fBot = h - Scale(10);
-    m_folderBtnRect = { pad, fTop, pad + fBtnW, fBot };
-    m_clearBtnRect = { pad + fBtnW + fGap, fTop, w - pad, fBot };
+    m_optionsEntryRect = { pad, h - footerH + Scale(8), w - pad, h - Scale(10) };
 }
 
 void DownloadsPanel::Paint(HDC screenDc) {
@@ -446,7 +553,158 @@ void DownloadsPanel::Paint(HDC screenDc) {
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
     HGDIOBJ oldFont = SelectObject(hdc, m_headerFont);
 
-    // Header
+    auto drawYtBtn = [&](const RECT& r, const wchar_t* label, bool enabled, bool hovered) {
+        COLORREF bg = !enabled ? RGB(0x14, 0x16, 0x1C) : (hovered ? kCardHover : kPillAccentBg);
+        COLORREF fg = !enabled ? RGB(0x55, 0x5B, 0x6C) : kOneUiBlue;
+        FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(8)), bg);
+        SelectObject(hdc, m_btnFont);
+        SetTextColor(hdc, fg);
+        RECT tr = r;
+        DrawTextW(hdc, label, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    };
+
+    auto drawToggleCard = [&](const RECT& cardRc, bool checked, bool hovered, const wchar_t* title, const wchar_t* sub, COLORREF subColor) {
+        COLORREF cardBg = checked ? (hovered ? RGB(0x1C, 0x2B, 0x45) : kActiveBg)
+                                  : (hovered ? kCardHover : kCardBg);
+        FillSmoothRoundRect(hdc, cardRc, static_cast<float>(Scale(14)), cardBg);
+        int swW = Scale(34);
+        int swH = Scale(18);
+        int swRight = cardRc.right - Scale(12);
+        int swTop = cardRc.top + ((cardRc.bottom - cardRc.top) - swH) / 2;
+        RECT swTrack{ swRight - swW, swTop, swRight, swTop + swH };
+        FillSmoothRoundRect(hdc, swTrack, static_cast<float>(swH / 2), checked ? kOneUiBlue : kTrackBg);
+        int thumbPad = Scale(3);
+        int thumbD = swH - thumbPad * 2;
+        int thumbX = checked ? (swTrack.right - thumbPad - thumbD) : (swTrack.left + thumbPad);
+        RECT swThumb{ thumbX, swTrack.top + thumbPad, thumbX + thumbD, swTrack.top + thumbPad + thumbD };
+        FillSmoothRoundRect(hdc, swThumb, static_cast<float>(thumbD / 2), RGB(0xFF, 0xFF, 0xFF));
+
+        SelectObject(hdc, m_btnFont);
+        SetTextColor(hdc, checked ? kOneUiBlue : kTextPrimary);
+        RECT tRc{ cardRc.left + Scale(12), cardRc.top + Scale(6), swTrack.left - Scale(8), cardRc.top + Scale(23) };
+        DrawTextW(hdc, title, -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, subColor);
+        RECT sRc{ cardRc.left + Scale(12), cardRc.top + Scale(23), swTrack.left - Scale(8), cardRc.bottom - Scale(5) };
+        DrawTextW(hdc, sub, -1, &sRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    };
+
+    if (m_optionsMode) {
+        // Back button + "Download Options" header
+        if (m_hoveredSpecial == 10) {
+            FillSmoothRoundRect(hdc, m_backRect, static_cast<float>(Scale(8)), kCardHover);
+        }
+        SelectObject(hdc, m_smallIconFont);
+        SetTextColor(hdc, m_hoveredSpecial == 10 ? kTextPrimary : kTextMuted);
+        DrawTextW(hdc, L"\uE72B", 1, &m_backRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        SelectObject(hdc, m_headerFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT titleRc{ m_backRect.right + Scale(8), Scale(12), w - Scale(52), Scale(42) };
+        DrawTextW(hdc, L"Download Options", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        if (m_hoveredSpecial == 1) {
+            FillSmoothRoundRect(hdc, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
+        }
+        SelectObject(hdc, m_smallIconFont);
+        SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
+        DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        int savedOpt = SaveDC(hdc);
+        IntersectClipRect(hdc, m_listViewport.left, m_listViewport.top, m_listViewport.right, m_listViewport.bottom);
+
+        // Downloads folder card
+        FillSmoothRoundRect(hdc, m_folderCardRect, static_cast<float>(Scale(16)), kCardBg);
+        SelectObject(hdc, m_titleFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT fTitle{ m_folderCardRect.left + Scale(12), m_folderCardRect.top + Scale(9), m_folderCardRect.right - Scale(12), m_folderCardRect.top + Scale(26) };
+        DrawTextW(hdc, L"Downloads folder", -1, &fTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, m_hasCustomFolder ? kOneUiBlue : kTextMuted);
+        std::wstring shownFolder = m_downloadFolderPath.empty() ? m_manager.GetDownloadsFolder() : m_downloadFolderPath;
+        RECT fPath{ m_folderCardRect.left + Scale(12), m_folderCardRect.top + Scale(26), m_folderCardRect.right - Scale(12), m_folderCardRect.top + Scale(43) };
+        DrawTextW(hdc, shownFolder.c_str(), -1, &fPath, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS | DT_NOPREFIX);
+
+        FillSmoothRoundRect(hdc, m_folderBtnRect, static_cast<float>(Scale(8)), m_hoveredSpecial == 2 ? kCardHover : kPillBg);
+        SelectObject(hdc, m_btnFont);
+        SetTextColor(hdc, kTextPrimary);
+        RECT fr = m_folderBtnRect;
+        DrawTextW(hdc, L"Open folder", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        FillSmoothRoundRect(hdc, m_changeFolderBtnRect, static_cast<float>(Scale(8)), m_hoveredSpecial == 12 ? kCardHover : kPillAccentBg);
+        SetTextColor(hdc, kOneUiBlue);
+        RECT chgR = m_changeFolderBtnRect;
+        DrawTextW(hdc, L"Change location", -1, &chgR, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        if (m_hasCustomFolder) {
+            FillSmoothRoundRect(hdc, m_resetFolderBtnRect, static_cast<float>(Scale(8)), m_hoveredSpecial == 13 ? kCardHover : kPillBg);
+            SetTextColor(hdc, kTextMuted);
+            RECT rstR = m_resetFolderBtnRect;
+            DrawTextW(hdc, L"Reset to default Downloads", -1, &rstR, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+
+        // Always ask where to save
+        drawToggleCard(
+            m_askLocationCardRect,
+            m_askLocation,
+            m_hoveredSpecial == 11,
+            L"Always ask where to save",
+            m_askLocation ? L"Prompt before starting each download" : L"Save directly to Downloads folder",
+            kTextMuted
+        );
+
+        // Single-node download
+        drawToggleCard(
+            m_singleNodeCardRect,
+            m_singleNode,
+            m_hoveredSpecial == 8,
+            L"Single-node download",
+            m_singleNode ? L"Single connection (1 part)" : L"Multi-part (up to 8 connections)",
+            kTextMuted
+        );
+
+        // Seed torrents on non-metered networks
+        const wchar_t* seedSub = !m_seedOnWifi
+            ? L"Auto-stops seeding when finished"
+            : (m_seedNetOk ? L"Seeding downloads on non-metered networks" : L"Paused on metered network");
+        drawToggleCard(
+            m_seedCardRect,
+            m_seedOnWifi,
+            m_hoveredSpecial == 7,
+            L"Seed on non-metered networks",
+            seedSub,
+            (m_seedOnWifi && !m_seedNetOk) ? kAmberFg : kTextMuted
+        );
+
+        // YouTube / YTM Downloader card
+        FillSmoothRoundRect(hdc, m_ytCardRect, static_cast<float>(Scale(16)), kCardBg);
+        SelectObject(hdc, m_subFont);
+        bool canAudio = (m_isYtVideo || m_isYtMusic);
+        SetTextColor(hdc, canAudio ? kOneUiBlue : kTextMuted);
+        RECT ytHdrRc{ m_ytCardRect.left + Scale(12), m_ytCardRect.top + Scale(6), m_ytCardRect.right - Scale(12), m_ytCardRect.top + Scale(22) };
+        const wchar_t* ytHdrTxt = m_isYtVideo ? L"YouTube video detected" : (m_isYtMusic ? L"YouTube Music detected" : L"Open a YouTube or YTM video to download");
+        DrawTextW(hdc, ytHdrTxt, -1, &ytHdrRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        drawYtBtn(m_ytMp4Rect, L"Download YouTube Video (MP4)", m_isYtVideo, m_hoveredSpecial == 4);
+        drawYtBtn(m_ytM4aRect, L"Download M4A", canAudio, m_hoveredSpecial == 5);
+        drawYtBtn(m_ytMp3Rect, L"Download MP3", canAudio, m_hoveredSpecial == 6);
+
+        // Clear finished
+        FillSmoothRoundRect(hdc, m_clearBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 3 ? kCardHover : kCardBg);
+        SelectObject(hdc, m_btnFont);
+        SetTextColor(hdc, kTextMuted);
+        RECT cr = m_clearBtnRect;
+        DrawTextW(hdc, L"Clear finished downloads", -1, &cr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        RestoreDC(hdc, savedOpt);
+        SelectObject(hdc, oldFont);
+        SelectObject(hdc, oldPen);
+        m_buf.End(screenDc, w, h);
+        return;
+    }
+
+    // Main Downloads Header
     SetTextColor(hdc, kTextPrimary);
     RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
     DrawTextW(hdc, L"Downloads", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -458,27 +716,18 @@ void DownloadsPanel::Paint(HDC screenDc) {
     SetTextColor(hdc, m_hoveredSpecial == 1 ? kTextPrimary : kTextMuted);
     DrawTextW(hdc, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // YouTube / YouTube Music Downloader Card (yt-dlp)
-    FillSmoothRoundRect(hdc, m_ytCardRect, static_cast<float>(Scale(16)), kCardBg);
-    SelectObject(hdc, m_subFont);
-    bool canAudio = (m_isYtVideo || m_isYtMusic);
-    SetTextColor(hdc, canAudio ? kOneUiBlue : kTextMuted);
-    RECT ytHdrRc{ m_ytCardRect.left + Scale(12), m_ytCardRect.top + Scale(6), m_ytCardRect.right - Scale(12), m_ytCardRect.top + Scale(22) };
-    const wchar_t* ytHdrTxt = m_isYtVideo ? L"YouTube video detected" : (m_isYtMusic ? L"YouTube Music detected" : L"Open a YouTube or YTM video to download");
-    DrawTextW(hdc, ytHdrTxt, -1, &ytHdrRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-    auto drawYtBtn = [&](const RECT& r, const wchar_t* label, bool enabled, bool hovered) {
-        COLORREF bg = !enabled ? RGB(0x14, 0x16, 0x1C) : (hovered ? kCardHover : kPillAccentBg);
-        COLORREF fg = !enabled ? RGB(0x55, 0x5B, 0x6C) : kOneUiBlue;
-        FillSmoothRoundRect(hdc, r, static_cast<float>(Scale(8)), bg);
-        SelectObject(hdc, m_btnFont);
-        SetTextColor(hdc, fg);
-        RECT tr = r;
-        DrawTextW(hdc, label, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    };
-    drawYtBtn(m_ytMp4Rect, L"Download YouTube Video (MP4)", m_isYtVideo, m_hoveredSpecial == 4);
-    drawYtBtn(m_ytM4aRect, L"Download M4A", canAudio, m_hoveredSpecial == 5);
-    drawYtBtn(m_ytMp3Rect, L"Download MP3", canAudio, m_hoveredSpecial == 6);
+    // YouTube / YouTube Music quick card (only shown when on a YouTube / YTM video!)
+    if (m_isYtVideo || m_isYtMusic) {
+        FillSmoothRoundRect(hdc, m_ytCardRect, static_cast<float>(Scale(16)), kCardBg);
+        SelectObject(hdc, m_subFont);
+        SetTextColor(hdc, kOneUiBlue);
+        RECT ytHdrRc{ m_ytCardRect.left + Scale(12), m_ytCardRect.top + Scale(6), m_ytCardRect.right - Scale(12), m_ytCardRect.top + Scale(22) };
+        const wchar_t* ytHdrTxt = m_isYtVideo ? L"YouTube video detected" : L"YouTube Music detected";
+        DrawTextW(hdc, ytHdrTxt, -1, &ytHdrRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (m_isYtVideo) drawYtBtn(m_ytMp4Rect, L"Download YouTube Video (MP4)", true, m_hoveredSpecial == 4);
+        drawYtBtn(m_ytM4aRect, L"Download M4A", true, m_hoveredSpecial == 5);
+        drawYtBtn(m_ytMp3Rect, L"Download MP3", true, m_hoveredSpecial == 6);
+    }
 
     // Scrollable list
     int saved = SaveDC(hdc);
@@ -681,68 +930,31 @@ void DownloadsPanel::Paint(HDC screenDc) {
 
     RestoreDC(hdc, saved);
 
-    // Footer divider, Single-node & Seed toggles & action buttons
+    // Compact footer -> Download Options sub-page
     RECT footDiv{ 0, m_listViewport.bottom, w, m_listViewport.bottom + 1 };
     FillRect(hdc, &footDiv, m_divBrush);
 
-    auto drawToggleCard = [&](const RECT& cardRc, bool checked, bool hovered, const wchar_t* title, const wchar_t* sub, COLORREF subColor) {
-        COLORREF cardBg = checked ? (hovered ? RGB(0x1C, 0x2B, 0x45) : kActiveBg)
-                                  : (hovered ? kCardHover : kCardBg);
-        FillSmoothRoundRect(hdc, cardRc, static_cast<float>(Scale(12)), cardBg);
-        int swW = Scale(34);
-        int swH = Scale(18);
-        int swRight = cardRc.right - Scale(10);
-        int swTop = cardRc.top + ((cardRc.bottom - cardRc.top) - swH) / 2;
-        RECT swTrack{ swRight - swW, swTop, swRight, swTop + swH };
-        FillSmoothRoundRect(hdc, swTrack, static_cast<float>(swH / 2), checked ? kOneUiBlue : kTrackBg);
-        int thumbPad = Scale(3);
-        int thumbD = swH - thumbPad * 2;
-        int thumbX = checked ? (swTrack.right - thumbPad - thumbD) : (swTrack.left + thumbPad);
-        RECT swThumb{ thumbX, swTrack.top + thumbPad, thumbX + thumbD, swTrack.top + thumbPad + thumbD };
-        FillSmoothRoundRect(hdc, swThumb, static_cast<float>(thumbD / 2), RGB(0xFF, 0xFF, 0xFF));
-
-        SelectObject(hdc, m_btnFont);
-        SetTextColor(hdc, checked ? kOneUiBlue : kTextPrimary);
-        RECT tRc{ cardRc.left + Scale(10), cardRc.top + Scale(5), swTrack.left - Scale(8), cardRc.top + Scale(21) };
-        DrawTextW(hdc, title, -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-        SelectObject(hdc, m_subFont);
-        SetTextColor(hdc, subColor);
-        RECT sRc{ cardRc.left + Scale(10), cardRc.top + Scale(21), swTrack.left - Scale(8), cardRc.bottom - Scale(4) };
-        DrawTextW(hdc, sub, -1, &sRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    };
-
-    drawToggleCard(
-        m_singleNodeCardRect,
-        m_singleNode,
-        m_hoveredSpecial == 8,
-        L"Single-node download",
-        m_singleNode ? L"Single connection (1 part)" : L"Multi-part (up to 8 connections)",
-        kTextMuted
-    );
-
-    const wchar_t* seedSub = !m_seedOnWifi
-        ? L"Auto-stops seeding when finished"
-        : (m_seedNetOk ? L"Seeding downloads on non-metered networks" : L"Paused on metered network");
-    drawToggleCard(
-        m_seedCardRect,
-        m_seedOnWifi,
-        m_hoveredSpecial == 7,
-        L"Seed on non-metered networks",
-        seedSub,
-        (m_seedOnWifi && !m_seedNetOk) ? kAmberFg : kTextMuted
-    );
-
-    FillSmoothRoundRect(hdc, m_folderBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 2 ? kCardHover : kCardBg);
-    SelectObject(hdc, m_btnFont);
+    FillSmoothRoundRect(hdc, m_optionsEntryRect, static_cast<float>(Scale(14)), m_hoveredSpecial == 9 ? kCardHover : kCardBg);
+    SelectObject(hdc, m_titleFont);
     SetTextColor(hdc, kTextPrimary);
-    RECT fr = m_folderBtnRect;
-    DrawTextW(hdc, L"Open folder", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RECT optTitle{ m_optionsEntryRect.left + Scale(12), m_optionsEntryRect.top + Scale(5), m_optionsEntryRect.right - Scale(30), m_optionsEntryRect.top + Scale(23) };
+    DrawTextW(hdc, L"Download Options", -1, &optTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    FillSmoothRoundRect(hdc, m_clearBtnRect, static_cast<float>(Scale(10)), m_hoveredSpecial == 3 ? kCardHover : kCardBg);
+    std::wstring optSub;
+    if (m_askLocation) optSub += L"Ask location";
+    if (m_singleNode) { if (!optSub.empty()) optSub += L" \u2022 "; optSub += L"Single-node"; }
+    if (m_seedOnWifi) { if (!optSub.empty()) optSub += L" \u2022 "; optSub += L"Seeding"; }
+    if (optSub.empty()) optSub = L"Folder, ask location, single-node & seeding";
+
+    SelectObject(hdc, m_subFont);
     SetTextColor(hdc, kTextMuted);
-    RECT cr = m_clearBtnRect;
-    DrawTextW(hdc, L"Clear finished", -1, &cr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RECT optSubRc{ m_optionsEntryRect.left + Scale(12), m_optionsEntryRect.top + Scale(23), m_optionsEntryRect.right - Scale(30), m_optionsEntryRect.bottom - Scale(4) };
+    DrawTextW(hdc, optSub.c_str(), -1, &optSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    SelectObject(hdc, m_smallIconFont);
+    SetTextColor(hdc, kTextMuted);
+    RECT chevRc{ m_optionsEntryRect.right - Scale(26), m_optionsEntryRect.top, m_optionsEntryRect.right - Scale(8), m_optionsEntryRect.bottom };
+    DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
@@ -765,11 +977,11 @@ LRESULT CALLBACK DownloadsPanel::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_ACTIVATE:
-            if (LOWORD(wParam) == WA_INACTIVE) Hide();
+            if (LOWORD(wParam) == WA_INACTIVE && !m_suppressDeactivate) Hide();
             return 0;
 
         case WM_KILLFOCUS:
-            Hide();
+            if (!m_suppressDeactivate) Hide();
             return 0;
 
         case WM_TIMER:
@@ -780,7 +992,14 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                Hide();
+                if (m_optionsMode) {
+                    m_optionsMode = false;
+                    m_hoveredSpecial = 0;
+                    ComputeLayout();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else {
+                    Hide();
+                }
                 return 0;
             }
             break;
@@ -789,9 +1008,13 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
             if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
-            m_scrollOffset -= step;
-            if (m_scrollOffset < 0) m_scrollOffset = 0;
-            if (m_scrollOffset > m_maxScroll) m_scrollOffset = m_maxScroll;
+            if (m_optionsMode) {
+                m_optionsScroll = (std::clamp)(m_optionsScroll - step, 0, m_optionsMaxScroll);
+            } else {
+                m_scrollOffset -= step;
+                if (m_scrollOffset < 0) m_scrollOffset = 0;
+                if (m_scrollOffset > m_maxScroll) m_scrollOffset = m_maxScroll;
+            }
             ComputeLayout();
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -806,21 +1029,34 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             int newCard = -1;
             int newBtn = 0;
             if (inRect(m_closeRect)) newSpec = 1;
-            else if (inRect(m_folderBtnRect)) newSpec = 2;
-            else if (inRect(m_clearBtnRect)) newSpec = 3;
-            else if (inRect(m_singleNodeCardRect)) newSpec = 8;
-            else if (inRect(m_seedCardRect)) newSpec = 7;
-            else if (m_isYtVideo && inRect(m_ytMp4Rect)) newSpec = 4;
-            else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) newSpec = 5;
-            else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) newSpec = 6;
-            else if (inRect(m_listViewport)) {
-                for (size_t i = 0; i < m_cards.size(); ++i) {
-                    if (m_cards[i].hasCopyPath && inRect(m_cards[i].copyPathBtn)) { newCard = static_cast<int>(i); newBtn = 3; break; }
-                    if (m_cards[i].hasDeleteFile && inRect(m_cards[i].deleteFileBtn)) { newCard = static_cast<int>(i); newBtn = 4; break; }
-                    if (m_cards[i].hasClearEntry && inRect(m_cards[i].clearEntryBtn)) { newCard = static_cast<int>(i); newBtn = 5; break; }
-                    if (inRect(m_cards[i].primaryBtn)) { newCard = static_cast<int>(i); newBtn = 1; break; }
-                    if (m_cards[i].hasSecondary && inRect(m_cards[i].secondaryBtn)) { newCard = static_cast<int>(i); newBtn = 2; break; }
-                    if (m_cards[i].hasRecapture && inRect(m_cards[i].recaptureBtn)) { newCard = static_cast<int>(i); newBtn = 6; break; }
+            else if (m_optionsMode) {
+                if (inRect(m_backRect)) newSpec = 10;
+                else if (inRect(m_listViewport)) {
+                    if (inRect(m_folderBtnRect)) newSpec = 2;
+                    else if (inRect(m_changeFolderBtnRect)) newSpec = 12;
+                    else if (m_hasCustomFolder && inRect(m_resetFolderBtnRect)) newSpec = 13;
+                    else if (inRect(m_askLocationCardRect)) newSpec = 11;
+                    else if (inRect(m_singleNodeCardRect)) newSpec = 8;
+                    else if (inRect(m_seedCardRect)) newSpec = 7;
+                    else if (inRect(m_clearBtnRect)) newSpec = 3;
+                    else if (m_isYtVideo && inRect(m_ytMp4Rect)) newSpec = 4;
+                    else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) newSpec = 5;
+                    else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) newSpec = 6;
+                }
+            } else {
+                if (inRect(m_optionsEntryRect)) newSpec = 9;
+                else if (m_isYtVideo && inRect(m_ytMp4Rect)) newSpec = 4;
+                else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) newSpec = 5;
+                else if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) newSpec = 6;
+                else if (inRect(m_listViewport)) {
+                    for (size_t i = 0; i < m_cards.size(); ++i) {
+                        if (m_cards[i].hasCopyPath && inRect(m_cards[i].copyPathBtn)) { newCard = static_cast<int>(i); newBtn = 3; break; }
+                        if (m_cards[i].hasDeleteFile && inRect(m_cards[i].deleteFileBtn)) { newCard = static_cast<int>(i); newBtn = 4; break; }
+                        if (m_cards[i].hasClearEntry && inRect(m_cards[i].clearEntryBtn)) { newCard = static_cast<int>(i); newBtn = 5; break; }
+                        if (inRect(m_cards[i].primaryBtn)) { newCard = static_cast<int>(i); newBtn = 1; break; }
+                        if (m_cards[i].hasSecondary && inRect(m_cards[i].secondaryBtn)) { newCard = static_cast<int>(i); newBtn = 2; break; }
+                        if (m_cards[i].hasRecapture && inRect(m_cards[i].recaptureBtn)) { newCard = static_cast<int>(i); newBtn = 6; break; }
+                    }
                 }
             }
 
@@ -855,25 +1091,90 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 Hide();
                 return 0;
             }
-            if (inRect(m_folderBtnRect)) {
-                if (m_onFooter) m_onFooter(true);
+            if (m_optionsMode) {
+                if (inRect(m_backRect)) {
+                    m_optionsMode = false;
+                    m_hoveredSpecial = 0;
+                    ComputeLayout();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (!inRect(m_listViewport)) return 0;
+                if (inRect(m_folderBtnRect)) {
+                    if (m_onFooter) m_onFooter(true);
+                    return 0;
+                }
+                if (inRect(m_changeFolderBtnRect)) {
+                    if (m_onChangeFolder) {
+                        m_suppressDeactivate = true;
+                        m_onChangeFolder(false);
+                        m_suppressDeactivate = false;
+                        if (IsVisible()) {
+                            SetForegroundWindow(m_hwnd);
+                            ComputeLayout();
+                            InvalidateRect(m_hwnd, nullptr, FALSE);
+                        }
+                    }
+                    return 0;
+                }
+                if (m_hasCustomFolder && inRect(m_resetFolderBtnRect)) {
+                    if (m_onChangeFolder) m_onChangeFolder(true);
+                    ComputeLayout();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (inRect(m_askLocationCardRect)) {
+                    m_askLocation = !m_askLocation;
+                    if (m_onAskLocationToggle) m_onAskLocationToggle(m_askLocation);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (inRect(m_singleNodeCardRect)) {
+                    m_singleNode = !m_singleNode;
+                    if (m_onSingleNodeToggle) m_onSingleNodeToggle(m_singleNode);
+                    RefreshLive();
+                    return 0;
+                }
+                if (inRect(m_seedCardRect)) {
+                    m_seedOnWifi = !m_seedOnWifi;
+                    m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
+                    if (m_onSeedToggle) m_onSeedToggle(m_seedOnWifi);
+                    RefreshLive();
+                    return 0;
+                }
+                if (inRect(m_clearBtnRect)) {
+                    if (m_onFooter) m_onFooter(false);
+                    return 0;
+                }
+                if (m_isYtVideo && inRect(m_ytMp4Rect)) {
+                    m_optionsMode = false;
+                    if (m_onYouTube) m_onYouTube(L"mp4");
+                    RefreshLive();
+                    return 0;
+                }
+                if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytM4aRect)) {
+                    m_optionsMode = false;
+                    if (m_onYouTube) m_onYouTube(L"m4a");
+                    RefreshLive();
+                    return 0;
+                }
+                if ((m_isYtVideo || m_isYtMusic) && inRect(m_ytMp3Rect)) {
+                    m_optionsMode = false;
+                    if (m_onYouTube) m_onYouTube(L"mp3");
+                    RefreshLive();
+                    return 0;
+                }
                 return 0;
             }
-            if (inRect(m_clearBtnRect)) {
-                if (m_onFooter) m_onFooter(false);
-                return 0;
-            }
-            if (inRect(m_singleNodeCardRect)) {
-                m_singleNode = !m_singleNode;
-                if (m_onSingleNodeToggle) m_onSingleNodeToggle(m_singleNode);
-                RefreshLive();
-                return 0;
-            }
-            if (inRect(m_seedCardRect)) {
-                m_seedOnWifi = !m_seedOnWifi;
-                m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
-                if (m_onSeedToggle) m_onSeedToggle(m_seedOnWifi);
-                RefreshLive();
+
+            if (inRect(m_optionsEntryRect)) {
+                m_optionsMode = true;
+                m_optionsScroll = 0;
+                m_hoveredSpecial = 0;
+                m_hoveredCard = -1;
+                m_hoveredCardBtn = 0;
+                ComputeLayout();
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             if (m_isYtVideo && inRect(m_ytMp4Rect)) {

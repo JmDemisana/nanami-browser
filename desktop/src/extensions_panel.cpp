@@ -190,33 +190,48 @@ void ExtensionsPanel::ComputeLayout() {
     int h = rc.bottom - rc.top;
     int pad = Scale(14);
 
-    m_closeRect = { w - Scale(42), Scale(12), w - Scale(12), Scale(42) };
+    int closeSz = Scale(28);
+    m_closeRect = { w - pad - closeSz, Scale(12), w - pad, Scale(12) + closeSz };
+    m_backRect = { pad, Scale(12), pad + closeSz, Scale(12) + closeSz };
+    m_storeBtnRect = {};
+    m_unpackedBtnRect = {};
+    m_urlBoxRect = {};
+    m_installBtnRect = {};
+    m_statusRect = {};
+    m_optionsEntryRect = {};
 
-    // Quick action buttons row: [Chrome Web Store] [Load unpacked]
-    int btnTop = Scale(52);
-    int btnH = Scale(34);
-    int gap = Scale(8);
-    int halfW = (w - pad * 2 - gap) / 2;
-    m_storeBtnRect = { pad, btnTop, pad + halfW, btnTop + btnH };
-    m_unpackedBtnRect = { pad + halfW + gap, btnTop, w - pad, btnTop + btnH };
+    if (m_optionsMode) {
+        m_rows.clear();
+        m_listViewport = {};
+        int y = Scale(60);
+        int btnH = Scale(38);
+        m_storeBtnRect = { pad, y, w - pad, y + btnH };
+        y += btnH + Scale(8);
+        m_unpackedBtnRect = { pad, y, w - pad, y + btnH };
+        y += btnH + Scale(28);
 
-    // Direct Chrome Web Store URL/ID install bar
-    int barTop = btnTop + btnH + Scale(10);
-    int barH = Scale(34);
-    int installW = Scale(72);
-    m_urlBoxRect = { pad, barTop, w - pad - installW - Scale(6), barTop + barH };
-    m_installBtnRect = { m_urlBoxRect.right + Scale(6), barTop, w - pad, barTop + barH };
+        int barH = Scale(36);
+        int installW = Scale(74);
+        m_urlBoxRect = { pad, y, w - pad - installW - Scale(6), y + barH };
+        m_installBtnRect = { m_urlBoxRect.right + Scale(6), y, w - pad, y + barH };
+        y += barH + Scale(10);
 
-    int listTop = barTop + barH + Scale(10);
+        if (!m_statusText.empty()) {
+            m_statusRect = { pad, y, w - pad, y + Scale(34) };
+        }
+        return;
+    }
+
+    int listTop = Scale(52);
     if (!m_statusText.empty()) {
         int stH = Scale(30);
         m_statusRect = { pad, listTop, w - pad, listTop + stH };
         listTop += stH + Scale(8);
-    } else {
-        m_statusRect = {};
     }
 
-    m_listViewport = { 0, listTop, w, h - Scale(12) };
+    int footerH = Scale(62);
+    m_listViewport = { 0, listTop, w, h - footerH };
+    m_optionsEntryRect = { pad, h - footerH + Scale(8), w - pad, h - Scale(10) };
 
     int cardH = Scale(88);
     int cardGap = Scale(8);
@@ -263,6 +278,10 @@ void ExtensionsPanel::ComputeLayout() {
 
 void ExtensionsPanel::LayoutUrlEdit() {
     if (!m_urlEdit) return;
+    if (!m_optionsMode || !IsWindowVisible(m_hwnd)) {
+        ShowWindow(m_urlEdit, SW_HIDE);
+        return;
+    }
     int innerPadX = Scale(10);
     int editH = Scale(18);
     int editY = m_urlBoxRect.top + ((m_urlBoxRect.bottom - m_urlBoxRect.top) - editH) / 2;
@@ -275,6 +294,7 @@ void ExtensionsPanel::LayoutUrlEdit() {
         editH,
         SWP_NOZORDER | SWP_NOACTIVATE
     );
+    ShowWindow(m_urlEdit, SW_SHOW);
 }
 
 void ExtensionsPanel::Show(int railWidthPx, std::vector<ExtensionEntry> extensions) {
@@ -284,6 +304,7 @@ void ExtensionsPanel::Show(int railWidthPx, std::vector<ExtensionEntry> extensio
         return;
     }
     m_extensions = std::move(extensions);
+    m_optionsMode = false;
     m_scrollY = 0;
     m_hoveredBtn = 0;
     m_hoveredRow = -1;
@@ -292,9 +313,10 @@ void ExtensionsPanel::Show(int railWidthPx, std::vector<ExtensionEntry> extensio
     Reposition(railWidthPx);
 
     ResetOneUiTogglesForWindow(m_hwnd);
-    if (m_urlEdit) ShowWindow(m_urlEdit, SW_SHOW);
+    if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
     if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);
+    LayoutUrlEdit();
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -339,6 +361,7 @@ void ExtensionsPanel::Hide() {
     if (m_urlEdit) ShowWindow(m_urlEdit, SW_HIDE);
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
+    m_optionsMode = false;
     m_lastHideTick = GetTickCount64();
     if (m_onDismiss) m_onDismiss();
     m_isHiding = false;
@@ -377,6 +400,63 @@ void ExtensionsPanel::Paint(HDC hdc) {
 
     // Header
     HGDIOBJ oldFont = SelectObject(mem, m_headerFont);
+    if (m_optionsMode) {
+        if (m_hoveredBtn == 6) {
+            FillSmoothRoundRect(mem, m_backRect, static_cast<float>(Scale(8)), kCardHover);
+        }
+        SelectObject(mem, m_smallIconFont);
+        SetTextColor(mem, m_hoveredBtn == 6 ? kTextPrimary : kTextMuted);
+        DrawTextW(mem, L"\uE72B", 1, &m_backRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        SelectObject(mem, m_headerFont);
+        SetTextColor(mem, kTextPrimary);
+        RECT titleRc{ m_backRect.right + Scale(8), Scale(12), w - Scale(52), Scale(42) };
+        DrawTextW(mem, L"Extension Options", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        if (m_hoveredBtn == 1) {
+            FillSmoothRoundRect(mem, m_closeRect, static_cast<float>(Scale(8)), kCardHover);
+        }
+        SelectObject(mem, m_smallIconFont);
+        SetTextColor(mem, m_hoveredBtn == 1 ? kTextPrimary : kTextMuted);
+        DrawTextW(mem, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        float pillR = static_cast<float>(Scale(12));
+        FillSmoothRoundRect(mem, m_storeBtnRect, pillR, m_hoveredBtn == 2 ? kCardHover : kStoreBadgeBg);
+        SelectObject(mem, m_titleFont);
+        SetTextColor(mem, kOneUiBlue);
+        DrawTextW(mem, L"Browse Chrome Web Store", -1, &m_storeBtnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        FillSmoothRoundRect(mem, m_unpackedBtnRect, pillR, m_hoveredBtn == 3 ? kCardHover : kCardBg);
+        SetTextColor(mem, kTextPrimary);
+        DrawTextW(mem, L"Load unpacked extension", -1, &m_unpackedBtnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        SelectObject(mem, m_subFont);
+        SetTextColor(mem, kTextMuted);
+        RECT lblRc{ Scale(16), m_urlBoxRect.top - Scale(20), w - Scale(16), m_urlBoxRect.top - Scale(4) };
+        DrawTextW(mem, L"Install by Chrome Web Store URL or ID", -1, &lblRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        FillSmoothRoundRect(mem, m_urlBoxRect, static_cast<float>(Scale(9)), kEditBg);
+        COLORREF installCol = m_busy ? kSwitchOff : (m_hoveredBtn == 4 ? kOneUiBlueHover : kOneUiBlue);
+        FillSmoothRoundRect(mem, m_installBtnRect, static_cast<float>(Scale(9)), installCol);
+        SelectObject(mem, m_subFont);
+        SetTextColor(mem, kThumbWhite);
+        DrawTextW(mem, m_busy ? L"..." : L"Install", -1, &m_installBtnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        if (!m_statusText.empty()) {
+            FillSmoothRoundRect(mem, m_statusRect, static_cast<float>(Scale(9)), kCardBg);
+            SelectObject(mem, m_subFont);
+            SetTextColor(mem, m_statusError ? kDangerCol : (m_busy ? kOneUiBlue : kSuccessCol));
+            RECT stText{ m_statusRect.left + Scale(10), m_statusRect.top, m_statusRect.right - Scale(10), m_statusRect.bottom };
+            DrawTextW(mem, m_statusText.c_str(), -1, &stText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+
+        if (mem != hdc) {
+            SelectObject(mem, oldFont);
+            m_buf.End(hdc, w, h);
+        }
+        return;
+    }
+
     SetTextColor(mem, kTextPrimary);
     RECT titleRc{ Scale(16), Scale(12), w - Scale(52), Scale(42) };
     DrawTextW(mem, L"Extensions", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -387,25 +467,6 @@ void ExtensionsPanel::Paint(HDC hdc) {
     SelectObject(mem, m_smallIconFont);
     SetTextColor(mem, m_hoveredBtn == 1 ? kTextPrimary : kTextMuted);
     DrawTextW(mem, L"\uE711", 1, &m_closeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    // Top quick-action pills: [Chrome Web Store] [Load unpacked]
-    float pillR = static_cast<float>(Scale(10));
-    FillSmoothRoundRect(mem, m_storeBtnRect, pillR, m_hoveredBtn == 2 ? kCardHover : kCardBg);
-    SelectObject(mem, m_subFont);
-    SetTextColor(mem, kOneUiBlue);
-    DrawTextW(mem, L"Chrome Web Store", -1, &m_storeBtnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    FillSmoothRoundRect(mem, m_unpackedBtnRect, pillR, m_hoveredBtn == 3 ? kCardHover : kCardBg);
-    SetTextColor(mem, kTextPrimary);
-    DrawTextW(mem, L"Load unpacked", -1, &m_unpackedBtnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    // Direct URL/ID input box + Install button
-    FillSmoothRoundRect(mem, m_urlBoxRect, static_cast<float>(Scale(9)), kEditBg);
-    COLORREF installCol = m_busy ? kSwitchOff : (m_hoveredBtn == 4 ? kOneUiBlueHover : kOneUiBlue);
-    FillSmoothRoundRect(mem, m_installBtnRect, static_cast<float>(Scale(9)), installCol);
-    SelectObject(mem, m_subFont);
-    SetTextColor(mem, kThumbWhite);
-    DrawTextW(mem, m_busy ? L"..." : L"Install", -1, &m_installBtnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     // Optional status banner
     if (!m_statusText.empty()) {
@@ -555,6 +616,25 @@ void ExtensionsPanel::Paint(HDC hdc) {
 
     RestoreDC(mem, saved);
 
+    // Compact footer -> Extension Options sub-page
+    RECT footDiv{ 0, m_listViewport.bottom, w, m_listViewport.bottom + 1 };
+    FillRect(mem, &footDiv, m_divBrush);
+    FillSmoothRoundRect(mem, m_optionsEntryRect, static_cast<float>(Scale(14)), m_hoveredBtn == 5 ? kCardHover : kCardBg);
+    SelectObject(mem, m_titleFont);
+    SetTextColor(mem, kTextPrimary);
+    RECT oTitle{ m_optionsEntryRect.left + Scale(12), m_optionsEntryRect.top + Scale(5), m_optionsEntryRect.right - Scale(28), m_optionsEntryRect.top + Scale(23) };
+    DrawTextW(mem, L"Extension Options", -1, &oTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    SelectObject(mem, m_subFont);
+    SetTextColor(mem, kTextMuted);
+    RECT oSub{ m_optionsEntryRect.left + Scale(12), m_optionsEntryRect.top + Scale(23), m_optionsEntryRect.right - Scale(28), m_optionsEntryRect.bottom - Scale(4) };
+    DrawTextW(mem, L"Web Store, load unpacked & install by ID", -1, &oSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    SelectObject(mem, m_smallIconFont);
+    SetTextColor(mem, kTextMuted);
+    RECT oChev{ m_optionsEntryRect.right - Scale(26), m_optionsEntryRect.top, m_optionsEntryRect.right - Scale(8), m_optionsEntryRect.bottom };
+    DrawTextW(mem, L"\uE76C", 1, &oChev, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
     if (mem != hdc) {
         SelectObject(mem, oldFont);
         m_buf.End(hdc, w, h);
@@ -569,7 +649,16 @@ LRESULT CALLBACK ExtensionsPanel::UrlEditProc(HWND hwnd, UINT msg, WPARAM wParam
             return 0;
         }
         if (wParam == VK_ESCAPE && self) {
-            self->Hide();
+            if (self->m_optionsMode) {
+                self->m_optionsMode = false;
+                self->m_hoveredBtn = 0;
+                self->ComputeLayout();
+                self->LayoutUrlEdit();
+                SetFocus(self->m_hwnd);
+                InvalidateRect(self->m_hwnd, nullptr, FALSE);
+            } else {
+                self->Hide();
+            }
             return 0;
         }
     } else if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
@@ -615,7 +704,15 @@ LRESULT ExtensionsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                Hide();
+                if (m_optionsMode) {
+                    m_optionsMode = false;
+                    m_hoveredBtn = 0;
+                    ComputeLayout();
+                    LayoutUrlEdit();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else {
+                    Hide();
+                }
                 return 0;
             }
             break;
@@ -645,21 +742,25 @@ LRESULT ExtensionsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
 
             int newBtn = 0;
-            if (inRect(m_closeRect)) newBtn = 1;
-            else if (inRect(m_storeBtnRect)) newBtn = 2;
-            else if (inRect(m_unpackedBtnRect)) newBtn = 3;
-            else if (inRect(m_installBtnRect)) newBtn = 4;
-
             int newRow = -1;
             int newAct = 0;
-            if (y >= m_listViewport.top && y <= m_listViewport.bottom) {
-                for (size_t i = 0; i < m_rows.size(); ++i) {
-                    if (inRect(m_rows[i].cardRect)) {
-                        newRow = static_cast<int>(i);
-                        if (m_rows[i].hasPage && inRect(m_rows[i].openRect)) newAct = 1;
-                        else if (inRect(m_rows[i].removeRect)) newAct = 2;
-                        else if (inRect(m_rows[i].toggleRect)) newAct = 3;
-                        break;
+            if (inRect(m_closeRect)) newBtn = 1;
+            else if (m_optionsMode) {
+                if (inRect(m_backRect)) newBtn = 6;
+                else if (inRect(m_storeBtnRect)) newBtn = 2;
+                else if (inRect(m_unpackedBtnRect)) newBtn = 3;
+                else if (inRect(m_installBtnRect)) newBtn = 4;
+            } else {
+                if (inRect(m_optionsEntryRect)) newBtn = 5;
+                else if (y >= m_listViewport.top && y <= m_listViewport.bottom) {
+                    for (size_t i = 0; i < m_rows.size(); ++i) {
+                        if (inRect(m_rows[i].cardRect)) {
+                            newRow = static_cast<int>(i);
+                            if (m_rows[i].hasPage && inRect(m_rows[i].openRect)) newAct = 1;
+                            else if (inRect(m_rows[i].removeRect)) newAct = 2;
+                            else if (inRect(m_rows[i].toggleRect)) newAct = 3;
+                            break;
+                        }
                     }
                 }
             }
@@ -695,29 +796,51 @@ LRESULT ExtensionsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 Hide();
                 return 0;
             }
-            if (inRect(m_storeBtnRect)) {
-                Hide();
-                if (m_onOpenStore) m_onOpenStore();
-                return 0;
-            }
-            if (inRect(m_unpackedBtnRect)) {
-                if (m_onLoadUnpacked) {
-                    m_suppressDeactivate = true;
-                    m_onLoadUnpacked();
-                    m_suppressDeactivate = false;
-                    if (IsVisible()) {
-                        SetForegroundWindow(m_hwnd);
-                        InvalidateRect(m_hwnd, nullptr, FALSE);
+            if (m_optionsMode) {
+                if (inRect(m_backRect)) {
+                    m_optionsMode = false;
+                    m_hoveredBtn = 0;
+                    ComputeLayout();
+                    LayoutUrlEdit();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (inRect(m_storeBtnRect)) {
+                    Hide();
+                    if (m_onOpenStore) m_onOpenStore();
+                    return 0;
+                }
+                if (inRect(m_unpackedBtnRect)) {
+                    if (m_onLoadUnpacked) {
+                        m_suppressDeactivate = true;
+                        m_onLoadUnpacked();
+                        m_suppressDeactivate = false;
+                        if (IsVisible()) {
+                            SetForegroundWindow(m_hwnd);
+                            InvalidateRect(m_hwnd, nullptr, FALSE);
+                        }
                     }
+                    return 0;
+                }
+                if (inRect(m_urlBoxRect) && m_urlEdit) {
+                    SetFocus(m_urlEdit);
+                    return 0;
+                }
+                if (inRect(m_installBtnRect)) {
+                    TriggerInstallFromEdit();
+                    return 0;
                 }
                 return 0;
             }
-            if (inRect(m_urlBoxRect) && m_urlEdit) {
-                SetFocus(m_urlEdit);
-                return 0;
-            }
-            if (inRect(m_installBtnRect)) {
-                TriggerInstallFromEdit();
+
+            if (inRect(m_optionsEntryRect)) {
+                m_optionsMode = true;
+                m_hoveredBtn = 0;
+                m_hoveredRow = -1;
+                m_hoveredRowAction = 0;
+                ComputeLayout();
+                LayoutUrlEdit();
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
 

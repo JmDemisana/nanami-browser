@@ -83,6 +83,7 @@ private:
     bool m_trackingMouse = false;
     bool m_isHiding = false;
     bool m_suppressDeactivate = false;
+    bool m_optionsMode = false;
     ULONGLONG m_lastHideTick = 0;
 
     std::vector<ExtensionEntry> m_extensions;
@@ -95,6 +96,8 @@ private:
     bool m_busy = false;
 
     RECT m_closeRect{};
+    RECT m_backRect{};
+    RECT m_optionsEntryRect{};
     RECT m_storeBtnRect{};
     RECT m_unpackedBtnRect{};
     RECT m_urlBoxRect{};
@@ -102,7 +105,7 @@ private:
     RECT m_statusRect{};
     RECT m_listViewport{};
 
-    int m_hoveredBtn = 0;      // 0 none, 1 close, 2 store, 3 unpacked, 4 install
+    int m_hoveredBtn = 0;      // 0 none, 1 close, 2 store, 3 unpacked, 4 install, 5 optionsEntry, 6 back
     int m_hoveredRow = -1;
     int m_hoveredRowAction = 0; // 0 none, 1 open, 2 remove, 3 toggle
 
