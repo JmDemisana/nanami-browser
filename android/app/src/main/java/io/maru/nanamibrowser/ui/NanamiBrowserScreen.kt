@@ -5623,7 +5623,7 @@ fun NanamiBrowserScreen(
                             }
                         }
                         item {
-                            Text("Sync & Backup", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 4.dp, top = 4.dp))
+                            Text("Sync & Backup", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp))
                         }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
