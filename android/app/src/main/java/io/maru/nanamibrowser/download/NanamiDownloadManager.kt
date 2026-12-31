@@ -94,6 +94,7 @@ object NanamiDownloadManager {
     private val nextId = AtomicInteger(1)
     private val initialized = AtomicBoolean(false)
     private val ytInitLock = Any()
+    private val ytUpdateLock = Any()
     @Volatile private var ytInitialized = false
 
     private class SegmentRuntime(val start: Long, endInitial: Long) {
@@ -853,6 +854,47 @@ object NanamiDownloadManager {
         }
     }
 
+    private fun ensureYoutubeDlUpdated(appCtx: Context, force: Boolean, onStatus: (String) -> Unit): Boolean {
+        synchronized(ytUpdateLock) {
+            val prefs = appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val lastCheck = prefs.getLong("ytdlp_last_update_ms", 0L)
+            val hasUpdatedBefore = !YoutubeDL.getInstance().version(appCtx).isNullOrBlank()
+            val stale = !hasUpdatedBefore || (now - lastCheck) >= 24L * 60L * 60L * 1000L
+            if (!force && !stale) return false
+
+            onStatus("Updating yt-dlp...")
+            val updatedOk = runCatching {
+                YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.NIGHTLY)
+                true
+            }.getOrElse {
+                runCatching {
+                    YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.STABLE)
+                    true
+                }.getOrDefault(false)
+            }
+            if (updatedOk) {
+                prefs.edit().putLong("ytdlp_last_update_ms", System.currentTimeMillis()).apply()
+            }
+            return updatedOk
+        }
+    }
+
+    private fun isRetryableYouTubeErrorMobile(msg: String): Boolean {
+        if (msg.isBlank()) return true
+        val low = msg.lowercase()
+        return low.contains("403") ||
+            low.contains("forbidden") ||
+            low.contains("sign in") ||
+            low.contains("nsig") ||
+            low.contains("cipher") ||
+            low.contains("po token") ||
+            low.contains("unable to extract") ||
+            low.contains("failed to extract") ||
+            low.contains("requested format") ||
+            low.contains("js challenge")
+    }
+
     private fun launchYouTubeTask(appCtx: Context, task: TaskRuntime) {
         scope.launch {
             task.pauseRequested.set(false)
@@ -863,11 +905,12 @@ object NanamiDownloadManager {
             task.errorMessage = ""
             task.status = AndroidDownloadStatus.Connecting
             task.statusDetail = "Initializing yt-dlp..."
-            val pid = "nanami_yt_${task.id}_${System.currentTimeMillis()}"
-            task.processId = pid
+            val basePid = "nanami_yt_${task.id}_${System.currentTimeMillis()}"
+            task.processId = basePid
             publishSnapshots()
 
             val workDir = File(appCtx.cacheDir, "ytdl_${task.id}_${System.currentTimeMillis()}").apply { mkdirs() }
+            val ytdlpCacheDir = File(appCtx.cacheDir, "ytdlp_cache").apply { mkdirs() }
             try {
                 ensureYoutubeDlReady(appCtx)
                 if (task.cancelRequested.get()) {
@@ -877,55 +920,128 @@ object NanamiDownloadManager {
                     return@launch
                 }
 
-                task.statusDetail = "Fetching YouTube stream..."
-                publishSnapshots()
+                var updatedThisRun = ensureYoutubeDlUpdated(appCtx, force = false) { st ->
+                    task.statusDetail = st
+                    publishSnapshots()
+                }
+                if (task.cancelRequested.get()) {
+                    task.status = AndroidDownloadStatus.Canceled
+                    task.statusDetail = ""
+                    publishSnapshots()
+                    return@launch
+                }
 
                 var liveRejected = false
-                val req = YoutubeDLRequest(task.url).apply {
-                    addOption("--no-playlist")
-                    addOption("--match-filter", "!is_live")
-                    addOption("-o", "${workDir.absolutePath}/%(title).100B.%(ext)s")
-                    when (task.ytFormat) {
-                        "mp4" -> {
-                            addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
-                            addOption("--merge-output-format", "mp4")
+
+                fun runAttempt(
+                    attemptIdx: Int,
+                    detailMsg: String,
+                    forceIpv4: Boolean,
+                    playerClients: String?
+                ): Throwable? {
+                    workDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                    val attemptPid = "${basePid}_a$attemptIdx"
+                    task.processId = attemptPid
+                    task.downloadedBytes.set(0)
+                    task.totalBytes.set(10000)
+                    task.status = AndroidDownloadStatus.Connecting
+                    task.statusDetail = detailMsg
+                    publishSnapshots()
+
+                    val req = YoutubeDLRequest(task.url).apply {
+                        addOption("--no-playlist")
+                        addOption("--match-filter", "!is_live")
+                        addOption("--retries", "3")
+                        addOption("--fragment-retries", "3")
+                        addOption("--cache-dir", ytdlpCacheDir.absolutePath)
+                        addOption("--remote-components", "ejs:github")
+                        if (forceIpv4) addOption("-4")
+                        if (!playerClients.isNullOrBlank()) {
+                            addOption("--extractor-args", "youtube:player_client=$playerClients")
                         }
-                        "mp3" -> {
-                            addOption("-f", "ba/b")
-                            addOption("-x")
-                            addOption("--audio-format", "mp3")
-                            addOption("--audio-quality", "0")
+                        addOption("-o", "${workDir.absolutePath}/%(title).100B.%(ext)s")
+                        when (task.ytFormat) {
+                            "mp4" -> {
+                                addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
+                                addOption("--merge-output-format", "mp4")
+                            }
+                            "mp3" -> {
+                                addOption("-f", "ba/b")
+                                addOption("-x")
+                                addOption("--audio-format", "mp3")
+                                addOption("--audio-quality", "0")
+                            }
+                            else -> {
+                                addOption("-f", "ba[ext=m4a]/ba[acodec^=mp4a]/ba")
+                                addOption("-x")
+                                addOption("--audio-format", "m4a")
+                            }
                         }
-                        else -> {
-                            addOption("-f", "ba[ext=m4a]/ba[acodec^=mp4a]/ba")
-                            addOption("-x")
-                            addOption("--audio-format", "m4a")
+                    }
+
+                    var lastYtPublishMs = 0L
+                    return try {
+                        YoutubeDL.getInstance().execute(req, attemptPid) { progress, _, line ->
+                            if (task.cancelRequested.get()) return@execute
+                            if (line.contains("does not pass filter") && line.contains("is_live")) {
+                                liveRejected = true
+                                return@execute
+                            }
+                            task.status = AndroidDownloadStatus.Downloading
+                            if (progress >= 0f) {
+                                val clamped = progress.coerceIn(0f, 100f)
+                                task.totalBytes.set(10000L)
+                                task.downloadedBytes.set((clamped * 100f).toLong())
+                                task.statusDetail = "${clamped.toInt()}%  •  yt-dlp"
+                            } else if (line.contains("[ExtractAudio]") || line.contains("[Merger]") || line.contains("[Fixup")) {
+                                task.statusDetail = if (task.ytFormat == "mp3") "Converting to MP3..." else "Finalizing file..."
+                            }
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastYtPublishMs >= 250L) {
+                                lastYtPublishMs = nowMs
+                                publishSnapshots()
+                            }
+                        }
+                        null
+                    } catch (err: Throwable) {
+                        err
+                    }
+                }
+
+                var attemptErr = runAttempt(1, "Fetching YouTube stream...", forceIpv4 = false, playerClients = null)
+
+                // Self-healing retry chain for HTTP 403 Forbidden / stale cipher / IPv6 blocks
+                if (attemptErr != null && !liveRejected && !task.cancelRequested.get()) {
+                    val errText = attemptErr.message.orEmpty()
+                    if (isRetryableYouTubeErrorMobile(errText)) {
+                        runCatching { ytdlpCacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+                        if (!updatedThisRun) {
+                            updatedThisRun = ensureYoutubeDlUpdated(appCtx, force = true) { st ->
+                                task.statusDetail = st
+                                publishSnapshots()
+                            }
+                        }
+                        if (!task.cancelRequested.get()) {
+                            attemptErr = runAttempt(
+                                2,
+                                "Retrying YouTube (IPv4 + fresh cache)...",
+                                forceIpv4 = true,
+                                playerClients = null
+                            )
+                        }
+                        if (attemptErr != null && !liveRejected && !task.cancelRequested.get()) {
+                            runCatching { ytdlpCacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+                            attemptErr = runAttempt(
+                                3,
+                                "Retrying YouTube (alternate client)...",
+                                forceIpv4 = false,
+                                playerClients = "visionos,web_safari,ios"
+                            )
                         }
                     }
                 }
 
-                var lastYtPublishMs = 0L
-                YoutubeDL.getInstance().execute(req, pid) { progress, _, line ->
-                    if (task.cancelRequested.get()) return@execute
-                    if (line.contains("does not pass filter") && line.contains("is_live")) {
-                        liveRejected = true
-                        return@execute
-                    }
-                    task.status = AndroidDownloadStatus.Downloading
-                    if (progress >= 0f) {
-                        val clamped = progress.coerceIn(0f, 100f)
-                        task.totalBytes.set(10000L)
-                        task.downloadedBytes.set((clamped * 100f).toLong())
-                        task.statusDetail = "${clamped.toInt()}%  •  yt-dlp"
-                    } else if (line.contains("[ExtractAudio]") || line.contains("[Merger]") || line.contains("[Fixup")) {
-                        task.statusDetail = if (task.ytFormat == "mp3") "Converting to MP3..." else "Finalizing file..."
-                    }
-                    val nowMs = System.currentTimeMillis()
-                    if (nowMs - lastYtPublishMs >= 250L) {
-                        lastYtPublishMs = nowMs
-                        publishSnapshots()
-                    }
-                }
+                if (attemptErr != null && !liveRejected) throw attemptErr
 
                 if (task.cancelRequested.get()) {
                     task.status = AndroidDownloadStatus.Canceled
