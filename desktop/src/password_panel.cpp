@@ -40,19 +40,7 @@ struct VaultPullResult {
 };
 
 HFONT CreatePwFluentFont(int px) {
-    HFONT f = CreateFontW(
-        -px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons"
-    );
-    if (!f) {
-        f = CreateFontW(
-            -px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets"
-        );
-    }
-    return f;
+    return NanamiCreateIconFont(px);
 }
 
 bool ContainsIgnoreCase(const std::wstring& hay, const std::wstring& needle) {

@@ -43,6 +43,48 @@ inline void FlushNanamiDWrite() {
     }
 }
 
+// Detects whether a font family is genuinely installed on the OS.
+// GDI's CreateFontW never returns nullptr for missing fonts (like Segoe Fluent Icons on Windows 10);
+// it silently substitutes a plain text font, causing icon glyphs to render as missing boxes.
+inline int CALLBACK NanamiFontEnumCallback(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lParam) {
+    if (lParam) *reinterpret_cast<bool*>(lParam) = true;
+    return 0;
+}
+
+inline bool IsNanamiFontInstalled(const wchar_t* faceName) {
+    if (!faceName || !*faceName) return false;
+    HDC hdc = GetDC(nullptr);
+    if (!hdc) return false;
+    LOGFONTW lf{};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy_s(lf.lfFaceName, faceName, _TRUNCATE);
+    bool found = false;
+    EnumFontFamiliesExW(hdc, &lf, NanamiFontEnumCallback, reinterpret_cast<LPARAM>(&found), 0);
+    ReleaseDC(nullptr, hdc);
+    return found;
+}
+
+inline const wchar_t* GetNanamiIconFontFace() {
+    static const wchar_t* s_face = []() -> const wchar_t* {
+        if (IsNanamiFontInstalled(L"Segoe Fluent Icons")) {
+            return L"Segoe Fluent Icons";
+        }
+        if (IsNanamiFontInstalled(L"Segoe MDL2 Assets")) {
+            return L"Segoe MDL2 Assets";
+        }
+        return L"Segoe UI Symbol";
+    }();
+    return s_face;
+}
+
+inline HFONT NanamiCreateIconFont(int pixelHeight) {
+    return CreateFontW(
+        -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, GetNanamiIconFontFace()
+    );
+}
+
 // Loads embedded Plus Jakarta Sans static TTFs into both GDI (EDIT controls) and DirectWrite (crisp modern text).
 inline void LoadNanamiEmbeddedFonts(HINSTANCE hInst) {
     static bool s_loaded = false;

@@ -35,19 +35,7 @@ constexpr COLORREF kDangerCol = RGB(0xFF, 0x6B, 0x6B);
 constexpr COLORREF kSuccessCol = RGB(0x3E, 0xCF, 0x8E);
 
 HFONT CreatePanelFluentFont(int px) {
-    HFONT f = CreateFontW(
-        -px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons"
-    );
-    if (!f) {
-        f = CreateFontW(
-            -px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets"
-        );
-    }
-    return f;
+    return NanamiCreateIconFont(px);
 }
 
 std::wstring ReadEditText(HWND edit) {

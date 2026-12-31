@@ -24,19 +24,7 @@ constexpr COLORREF kTextPrimary = RGB(0xF5, 0xF6, 0xFA);
 constexpr COLORREF kTextMuted = RGB(0x90, 0x97, 0xAA);
 
 HFONT CreateDlFluentFont(int px) {
-    HFONT f = CreateFontW(
-        -px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons"
-    );
-    if (!f) {
-        f = CreateFontW(
-            -px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets"
-        );
-    }
-    return f;
+    return NanamiCreateIconFont(px);
 }
 
 std::wstring FormatBytes(int64_t bytes) {

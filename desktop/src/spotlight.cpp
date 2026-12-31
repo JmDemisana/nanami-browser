@@ -61,19 +61,7 @@ void CopyTextLocalClipboard(const std::wstring& text) {
 }
 
 HFONT CreateFluentIconFont(int pixelHeight) {
-    HFONT f = CreateFontW(
-        -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons"
-    );
-    if (!f) {
-        f = CreateFontW(
-            -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets"
-        );
-    }
-    return f;
+    return NanamiCreateIconFont(pixelHeight);
 }
 
 } // namespace

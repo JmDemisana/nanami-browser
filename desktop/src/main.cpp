@@ -42,6 +42,7 @@
 #include "extension_manager.h"
 #include "extensions_panel.h"
 #include "find_bar.h"
+#include "gdi_buffer.h"
 #include "history_panel.h"
 #include "nav_history_popup.h"
 #include "password_panel.h"
@@ -223,19 +224,7 @@ TInterface* MakeCallback1(Fn fn) {
 }
 
 HFONT CreateFluentFont(int pixelHeight) {
-    HFONT f = CreateFontW(
-        -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe Fluent Icons"
-    );
-    if (!f) {
-        f = CreateFontW(
-            -pixelHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets"
-        );
-    }
-    return f;
+    return NanamiCreateIconFont(pixelHeight);
 }
 
 enum class RailAction {
@@ -789,7 +778,10 @@ public:
         if (m_dpi == 0) m_dpi = 96;
 
         BOOL darkTitleBar = TRUE;
-        DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkTitleBar, sizeof(darkTitleBar));
+        if (FAILED(DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkTitleBar, sizeof(darkTitleBar)))) {
+            // Fallback for Windows 10 1809-1909 (pre-20H1 dark title bar attribute)
+            DwmSetWindowAttribute(m_hwnd, 19, &darkTitleBar, sizeof(darkTitleBar));
+        }
 
         RebuildPaintResources();
         CreateTooltipControl();
@@ -8435,6 +8427,13 @@ LRESULT CALLBACK SpotlightDaemonWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     }
                 }
             }
+            return 0;
+
+        case WM_QUERYENDSESSION:
+            return TRUE;
+
+        case WM_ENDSESSION:
+            if (wParam) PostMessageW(hwnd, WM_CLOSE, 0, 0);
             return 0;
 
         case WM_CLOSE:

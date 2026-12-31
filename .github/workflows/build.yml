@@ -39,6 +39,7 @@ jobs:
       build_code: ${{ steps.calc.outputs.build_code }}
       build_label: ${{ steps.calc.outputs.build_label }}
       version_name: ${{ steps.calc.outputs.version_name }}
+      numeric_version: ${{ steps.calc.outputs.numeric_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -79,6 +80,7 @@ jobs:
             RELEASE_TAG="nanami-browser-rotator"
           fi
 
+          NUMERIC_VERSION="${NEXT_REL}.0.${SEQ}.0"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "next_release=$NEXT_REL" >> "$GITHUB_OUTPUT"
@@ -86,7 +88,8 @@ jobs:
           echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
           echo "build_label=$BUILD_LABEL" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "Resolved ($CHANNEL -> $RELEASE_TAG): $BUILD_LABEL (code=$BUILD_CODE, version=$VERSION_NAME)"
+          echo "numeric_version=$NUMERIC_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved ($CHANNEL -> $RELEASE_TAG): $BUILD_LABEL (code=$BUILD_CODE, version=$VERSION_NAME, num=$NUMERIC_VERSION)"
 
   test-core:
     name: Test Rust Core
@@ -168,8 +171,12 @@ jobs:
             desktop\packages\webview2\build\native\x64\WebView2LoaderStatic.lib ^
             user32.lib gdi32.lib gdiplus.lib d2d1.lib dwrite.lib dwmapi.lib comctl32.lib comdlg32.lib crypt32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib advapi32.lib version.lib uuid.lib windowscodecs.lib winhttp.lib ws2_32.lib bcrypt.lib runtimeobject.lib
 
-      - name: Package portable Windows zip
+      - name: Package portable Windows zip and installer exe
         shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.resolve-build.outputs.version_name }}
+          NUMERIC_VERSION: ${{ needs.resolve-build.outputs.numeric_version }}
+          BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
         run: |
           New-Item -ItemType Directory -Force dist\NanamiBrowser | Out-Null
           Copy-Item desktop\build\NanamiBrowser.exe dist\NanamiBrowser\
@@ -177,11 +184,30 @@ jobs:
           Get-ChildItem dist\NanamiBrowser | Format-Table Name, Length
           Compress-Archive -Path dist\NanamiBrowser\* -DestinationPath NanamiBrowser-win64.zip -Force
 
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) { $iscc = $defaultIscc }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc `
+            "/DMyAppVersion=$env:APP_VERSION" `
+            "/DMyNumericVersion=$env:NUMERIC_VERSION" `
+            "/DMyBuildLabel=$env:BUILD_LABEL" `
+            "desktop\installer\nanami_browser.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item NanamiBrowser-win64.zip, NanamiBrowser-x64-setup.exe | Format-Table Name, Length
+
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: NanamiBrowser-win64
-          path: NanamiBrowser-win64.zip
+          path: |
+            NanamiBrowser-win64.zip
+            NanamiBrowser-x64-setup.exe
 
   build-android:
     name: Build Android arm64 APK
@@ -272,9 +298,11 @@ jobs:
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           SHORT_SHA=$(git rev-parse --short HEAD)
           WIN_URL=""
+          WIN_INSTALLER_URL=""
           ANDROID_URL=""
           if [ "$HAS_WIN" = "true" ]; then
             WIN_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/NanamiBrowser-win64.zip"
+            WIN_INSTALLER_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/NanamiBrowser-x64-setup.exe"
           fi
           if [ "$HAS_ANDROID" = "true" ]; then
             ANDROID_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/NanamiBrowser-android-arm64.apk"
@@ -290,6 +318,7 @@ jobs:
             "commit": "${SHORT_SHA}",
             "publishedAt": "${PUBLISHED_AT}",
             "windowsUrl": "${WIN_URL}",
+            "windowsInstallerUrl": "${WIN_INSTALLER_URL}",
             "androidUrl": "${ANDROID_URL}"
           }
           EOF
