@@ -5979,7 +5979,7 @@ html:not(.nanami-has-kg) #rhs {
             if (args && SUCCEEDED(args->get_NavigationId(&navId)) && navId != 0) {
                 m_activeNavId = navId;
             }
-            if (!u.empty() && (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0 || uLow.rfind(L"chrome-extension://", 0) == 0)) {
+            if (!u.empty() && (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0 || uLow.rfind(L"file://", 0) == 0 || uLow.rfind(L"chrome-extension://", 0) == 0)) {
                 m_currentUrl = u;
                 m_isStartPage = false;
                 m_isShowingErrorPage = false;
@@ -6032,7 +6032,7 @@ html:not(.nanami-has-kg) #rhs {
                 bool recentExt = (m_lastExternalUriTick != 0) && (now - m_lastExternalUriTick < 4000);
                 bool liveSource = !rawSource.empty() &&
                                   rawSource.rfind(L"chrome-error://", 0) != 0 &&
-                                  (rawSource.rfind(L"http://", 0) == 0 || rawSource.rfind(L"https://", 0) == 0);
+                                  (rawSource.rfind(L"http://", 0) == 0 || rawSource.rfind(L"https://", 0) == 0 || rawSource.rfind(L"file://", 0) == 0);
                 bool suppressErrorPage = recentDl || recentExt ||
                     (liveSource && (errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN ||
                                     errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED));
@@ -6044,7 +6044,7 @@ html:not(.nanami-has-kg) #rhs {
             }
 
             SyncNavigationState();
-            if (isSuccess && (rawSource.rfind(L"http://", 0) == 0 || rawSource.rfind(L"https://", 0) == 0)) {
+            if (isSuccess && (rawSource.rfind(L"http://", 0) == 0 || rawSource.rfind(L"https://", 0) == 0 || rawSource.rfind(L"file://", 0) == 0)) {
                 m_isShowingErrorPage = false;
             }
             RefreshWindowFavicon();
@@ -6171,7 +6171,7 @@ html:not(.nanami-has-kg) #rhs {
                     if (!isHttp) {
                         std::wstring scheme = target.substr(0, target.find(L':'));
                         for (auto& ch : scheme) ch = static_cast<wchar_t>(towlower(ch));
-                        if (scheme == L"chrome-extension" || scheme == L"extension") {
+                        if (scheme == L"chrome-extension" || scheme == L"extension" || scheme == L"file") {
                             SpawnNewBrowserWindow(target);
                             return S_OK;
                         }
@@ -6649,7 +6649,9 @@ html:not(.nanami-has-kg) #rhs {
         m_isStartPage = false;
         m_isShowingErrorPage = false;
         m_blockedOnPage = 0;
-        if (url.rfind(L"http://", 0) == 0 || url.rfind(L"https://", 0) == 0) {
+        std::wstring lowNav = url;
+        for (auto& ch : lowNav) ch = static_cast<wchar_t>(towlower(ch));
+        if (lowNav.rfind(L"http://", 0) == 0 || lowNav.rfind(L"https://", 0) == 0 || lowNav.rfind(L"file://", 0) == 0) {
             UpdateWebViewDefaultBackground(false);
         }
         m_webview->Navigate(url.c_str());
@@ -6711,7 +6713,7 @@ html:not(.nanami-has-kg) #rhs {
     }
 
     void RecordSessionNav(const std::wstring& url, const std::wstring& title) {
-        if (url.empty() || (url.rfind(L"http://", 0) != 0 && url.rfind(L"https://", 0) != 0)) return;
+        if (url.empty() || (url.rfind(L"http://", 0) != 0 && url.rfind(L"https://", 0) != 0 && url.rfind(L"file://", 0) != 0)) return;
         std::wstring cleanTitle = title.empty() ? m_core.FormatHost(url) : title;
         if (m_pendingJumpIndex >= 0 && m_pendingJumpIndex < static_cast<int>(m_sessionHistory.size())) {
             m_sessionIndex = m_pendingJumpIndex;
@@ -8947,6 +8949,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
+        std::vector<std::wstring> positionalArgs;
         for (int i = 1; i < argc; ++i) {
             std::wstring arg(argv[i]);
             if (arg == L"--spotlight-daemon") {
@@ -8964,11 +8967,43 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 CoUninitialize();
                 return 0;
             }
-            if (!arg.empty() && arg[0] != L'-' && initialUrl.empty()) {
-                initialUrl = arg;
+            if (!arg.empty() && arg[0] != L'-') {
+                positionalArgs.push_back(std::move(arg));
             }
         }
         LocalFree(argv);
+
+        auto expandExistingLocalFile = [](const std::wstring& candidate) -> std::wstring {
+            if (candidate.empty()) return {};
+            DWORD attrs = GetFileAttributesW(candidate.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return {};
+            DWORD need = GetFullPathNameW(candidate.c_str(), 0, nullptr, nullptr);
+            if (need == 0) return candidate;
+            std::wstring full(need, L'\0');
+            DWORD written = GetFullPathNameW(candidate.c_str(), need, full.data(), nullptr);
+            if (written == 0) return candidate;
+            full.resize(written);
+            return full;
+        };
+
+        if (!positionalArgs.empty()) {
+            // Handle unquoted multi-word local file paths passed by third-party shell openers
+            if (positionalArgs.size() > 1) {
+                std::wstring joined;
+                for (size_t k = 0; k < positionalArgs.size(); ++k) {
+                    if (k > 0) joined += L" ";
+                    joined += positionalArgs[k];
+                }
+                std::wstring expandedJoined = expandExistingLocalFile(joined);
+                if (!expandedJoined.empty()) {
+                    initialUrl = std::move(expandedJoined);
+                }
+            }
+            if (initialUrl.empty()) {
+                std::wstring expandedFirst = expandExistingLocalFile(positionalArgs[0]);
+                initialUrl = !expandedFirst.empty() ? std::move(expandedFirst) : positionalArgs[0];
+            }
+        }
     }
 
     if (spotlightDaemonMode) {

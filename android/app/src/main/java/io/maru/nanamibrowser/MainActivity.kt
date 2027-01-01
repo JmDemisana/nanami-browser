@@ -117,6 +117,9 @@ class MainActivity : ComponentActivity() {
             if (!url.isNullOrBlank()) {
                 data = Uri.parse(url)
                 putExtra(EXTRA_URL, url)
+                if (url.startsWith("content://", ignoreCase = true) || url.startsWith("file://", ignoreCase = true)) {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             }
         }
         startActivity(intent)

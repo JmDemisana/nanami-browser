@@ -169,6 +169,21 @@ pub fn resolve_input_with_engine(
         }
     }
 
+    // 2.5. Local file paths (Windows C:\..., UNC \\server\..., Unix /storage/...) and file:// or content:// URIs
+    if let Some(local_url) = try_resolve_local_file_url(trimmed) {
+        let host = format_display_host(&local_url);
+        let label = if host.is_empty() {
+            "Open Local File".to_string()
+        } else {
+            format!("Open {host}")
+        };
+        return ResolvedNavigation {
+            url: local_url,
+            label,
+            kind: NavigationKind::Url,
+        };
+    }
+
     // 3. Explicit scheme
     if has_explicit_scheme(trimmed) {
         let host = format_display_host(trimmed);
@@ -231,8 +246,33 @@ pub fn format_display_host(url: &str) -> String {
     if trimmed.starts_with("nanami://") {
         return "Nanami".to_string();
     }
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("magnet:") {
+    if trimmed.as_bytes().get(..7).map(|b| b.eq_ignore_ascii_case(b"magnet:")).unwrap_or(false) {
         return "Torrent".to_string();
+    }
+    if trimmed.as_bytes().get(..7).map(|b| b.eq_ignore_ascii_case(b"file://")).unwrap_or(false) {
+        let no_qf = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+        let after = &no_qf[7..];
+        let seg = after
+            .rsplit('/')
+            .find(|s| !s.is_empty() && !(s.len() == 2 && s.as_bytes()[1] == b':'))
+            .unwrap_or("");
+        let decoded = percent_decode_lossy(seg);
+        return if decoded.is_empty() {
+            "Local File".to_string()
+        } else {
+            decoded
+        };
+    }
+    if trimmed.as_bytes().get(..10).map(|b| b.eq_ignore_ascii_case(b"content://")).unwrap_or(false) {
+        let no_qf = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+        let seg = no_qf[10..].rsplit('/').find(|s| !s.is_empty()).unwrap_or("");
+        let decoded = percent_decode_lossy(seg);
+        let tail = decoded.rsplit(['/', '\\', ':']).find(|s| !s.is_empty()).unwrap_or("");
+        return if !tail.is_empty() && tail.contains('.') {
+            tail.to_string()
+        } else {
+            "Local File".to_string()
+        };
     }
 
     let after_scheme = if let Some(idx) = trimmed.find("://") {
@@ -314,6 +354,176 @@ fn match_bang(bang: &str) -> Option<(&'static str, &'static str, &'static str)> 
         )),
         _ => None,
     }
+}
+
+fn encode_file_path_bytes(path: &str, keep_drive_colon: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(path.len() + 16);
+    for (i, byte) in path.bytes().enumerate() {
+        let is_drive_colon = keep_drive_colon && i == 1 && byte == b':';
+        if is_drive_colon
+            || matches!(
+                byte,
+                b'A'..=b'Z'
+                    | b'a'..=b'z'
+                    | b'0'..=b'9'
+                    | b'/'
+                    | b'-'
+                    | b'_'
+                    | b'.'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b'@'
+            )
+        {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+fn percent_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn looks_like_unix_file_path(s: &str) -> bool {
+    if !s.starts_with('/') || s.starts_with("//") || s.len() < 3 {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("/r/") {
+        return false;
+    }
+    const KNOWN_ROOTS: &[&str] = &[
+        "/storage/",
+        "/sdcard/",
+        "/mnt/",
+        "/data/",
+        "/users/",
+        "/home/",
+        "/tmp/",
+        "/var/",
+        "/opt/",
+        "/etc/",
+    ];
+    if KNOWN_ROOTS.iter().any(|r| lower.starts_with(r)) {
+        return true;
+    }
+    const VIEWABLE_EXTS: &[&str] = &[
+        ".html", ".htm", ".xhtml", ".shtml", ".mhtml", ".mht", ".pdf", ".svg", ".xml", ".txt",
+        ".json", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mp3",
+    ];
+    VIEWABLE_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn try_resolve_local_file_url(raw: &str) -> Option<String> {
+    let candidate = if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+        raw[1..raw.len() - 1].trim()
+    } else {
+        raw
+    };
+    if candidate.is_empty() {
+        return None;
+    }
+
+    // Explicit file:// URI (may contain spaces or backslashes on Windows)
+    if candidate.as_bytes().get(..7).map(|b| b.eq_ignore_ascii_case(b"file://")).unwrap_or(false) {
+        let rest = candidate[7..].replace('\\', "/");
+        let fixed_rest = if rest.len() >= 2
+            && rest.as_bytes()[0].is_ascii_alphabetic()
+            && rest.as_bytes()[1] == b':'
+        {
+            format!("/{rest}")
+        } else {
+            rest
+        };
+        let mut out = String::with_capacity(7 + fixed_rest.len() + 8);
+        out.push_str("file://");
+        for ch in fixed_rest.chars() {
+            if ch == ' ' {
+                out.push_str("%20");
+            } else if ch == '\t' {
+                out.push_str("%09");
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(out);
+    }
+
+    // Explicit Android content:// URI (preserve even if legacy providers include spaces)
+    if candidate.as_bytes().get(..10).map(|b| b.eq_ignore_ascii_case(b"content://")).unwrap_or(false) {
+        let mut out = String::with_capacity(candidate.len() + 8);
+        for ch in candidate.chars() {
+            if ch == ' ' {
+                out.push_str("%20");
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(out);
+    }
+
+    // Windows drive path: C:\path\file.pdf or C:/path/file.html
+    let bytes = candidate.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        let normalized = candidate.replace('\\', "/");
+        let encoded = encode_file_path_bytes(&normalized, true);
+        return Some(format!("file:///{encoded}"));
+    }
+
+    // Windows UNC path: \\server\share\file.pdf
+    if let Some(unc_rest) = candidate.strip_prefix("\\\\") {
+        if let Some((host, tail)) = unc_rest.split_once('\\') {
+            if !host.is_empty() && !host.contains(char::is_whitespace) && !tail.is_empty() {
+                let norm_tail = tail.replace('\\', "/");
+                let encoded_tail = encode_file_path_bytes(&norm_tail, false);
+                return Some(format!("file://{host}/{encoded_tail}"));
+            }
+        }
+    }
+
+    // Unix / Android absolute path: /storage/emulated/0/Download/file.pdf
+    if looks_like_unix_file_path(candidate) {
+        let encoded = encode_file_path_bytes(candidate, false);
+        return Some(format!("file://{encoded}"));
+    }
+
+    None
 }
 
 fn has_explicit_scheme(s: &str) -> bool {
@@ -507,5 +717,48 @@ mod tests {
         assert_eq!(r.url, m);
         assert_eq!(r.kind, NavigationKind::Url);
         assert_eq!(r.label, "Open Torrent");
+    }
+
+    #[test]
+    fn resolves_local_html_and_pdf_files() {
+        let r1 = resolve_input(r"C:\Users\Maru\My Docs\thesis final.pdf");
+        assert_eq!(r1.kind, NavigationKind::Url);
+        assert_eq!(r1.url, "file:///C:/Users/Maru/My%20Docs/thesis%20final.pdf");
+        assert_eq!(r1.label, "Open thesis final.pdf");
+
+        let r2 = resolve_input(r#""D:\projects\index.html""#);
+        assert_eq!(r2.kind, NavigationKind::Url);
+        assert_eq!(r2.url, "file:///D:/projects/index.html");
+        assert_eq!(r2.label, "Open index.html");
+
+        let r3 = resolve_input(r"C:\Docs\50% & #1?.pdf");
+        assert_eq!(r3.kind, NavigationKind::Url);
+        assert_eq!(r3.url, "file:///C:/Docs/50%25%20&%20%231%3F.pdf");
+
+        let r4 = resolve_input(r"\\nas\docs\My File.html");
+        assert_eq!(r4.kind, NavigationKind::Url);
+        assert_eq!(r4.url, "file://nas/docs/My%20File.html");
+
+        let r5 = resolve_input("file:///C:/Users/My Folder/page.html#top");
+        assert_eq!(r5.kind, NavigationKind::Url);
+        assert_eq!(r5.url, "file:///C:/Users/My%20Folder/page.html#top");
+        assert_eq!(r5.label, "Open page.html");
+
+        let r6 = resolve_input("/storage/emulated/0/Download/my doc.pdf");
+        assert_eq!(r6.kind, NavigationKind::Url);
+        assert_eq!(r6.url, "file:///storage/emulated/0/Download/my%20doc.pdf");
+        assert_eq!(r6.label, "Open my doc.pdf");
+
+        let r7 = resolve_input("content://com.android.providers.downloads.documents/document/42");
+        assert_eq!(r7.kind, NavigationKind::Url);
+        assert_eq!(r7.url, "content://com.android.providers.downloads.documents/document/42");
+
+        // Ensure quoted web searches, /r/ queries, and non-ASCII UTF-8 queries remain safe searches
+        let s1 = resolve_input(r#""how to open pdf""#);
+        assert_eq!(s1.kind, NavigationKind::Search);
+        let s2 = resolve_input("/r/anime");
+        assert_eq!(s2.kind, NavigationKind::Search);
+        let s3 = resolve_input("日本語テスト検索");
+        assert_eq!(s3.kind, NavigationKind::Search);
     }
 }

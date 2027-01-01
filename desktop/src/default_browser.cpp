@@ -54,6 +54,11 @@ bool RegisterDefaultBrowserHKCU() {
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\NanamiBrowserHTML\\DefaultIcon", nullptr, iconLoc);
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\NanamiBrowserHTML\\shell\\open\\command", nullptr, openCmd);
 
+    // PDF ProgID
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\NanamiBrowserPDF", nullptr, L"Nanami Browser PDF Document");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\NanamiBrowserPDF\\DefaultIcon", nullptr, iconLoc);
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\NanamiBrowserPDF\\shell\\open\\command", nullptr, openCmd);
+
     // Capabilities
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities", L"ApplicationName", L"Nanami Browser");
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities", L"ApplicationDescription", L"Minimal, ultra light personal browser");
@@ -62,6 +67,12 @@ bool RegisterDefaultBrowserHKCU() {
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\URLAssociations", L"https", L"NanamiBrowserURL");
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".htm", L"NanamiBrowserHTML");
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".html", L"NanamiBrowserHTML");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".shtml", L"NanamiBrowserHTML");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".xhtml", L"NanamiBrowserHTML");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".mht", L"NanamiBrowserHTML");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".mhtml", L"NanamiBrowserHTML");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".svg", L"NanamiBrowserHTML");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".pdf", L"NanamiBrowserPDF");
 
     // RegisteredApplications entry
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"Nanami Browser", L"Software\\NanamiBrowser\\Capabilities");

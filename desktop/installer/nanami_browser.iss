@@ -77,6 +77,10 @@ Root: HKCU; Subkey: "Software\Classes\NanamiBrowserHTML"; ValueType: string; Val
 Root: HKCU; Subkey: "Software\Classes\NanamiBrowserHTML\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\NanamiBrowser.exe,0"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\NanamiBrowserHTML\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\NanamiBrowser.exe"" ""%1"""; Flags: uninsdeletekey
 
+Root: HKCU; Subkey: "Software\Classes\NanamiBrowserPDF"; ValueType: string; ValueName: ""; ValueData: "Nanami Browser PDF Document"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\NanamiBrowserPDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\NanamiBrowser.exe,0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\NanamiBrowserPDF\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\NanamiBrowser.exe"" ""%1"""; Flags: uninsdeletekey
+
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Nanami Browser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Minimal, ultra light personal browser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\NanamiBrowser.exe,0"; Flags: uninsdeletekey
@@ -84,6 +88,12 @@ Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\URLAssociations"; Value
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "NanamiBrowserURL"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".shtml"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xhtml"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mht"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mhtml"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".svg"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "NanamiBrowserPDF"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Nanami Browser"; ValueData: "Software\NanamiBrowser\Capabilities"; Flags: uninsdeletevalue
 
 [UninstallDelete]
