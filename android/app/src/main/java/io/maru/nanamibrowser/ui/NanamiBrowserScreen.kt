@@ -4477,9 +4477,10 @@ fun NanamiBrowserScreen(
                             Text(BuildConfig.BUILD_LABEL, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "\u2022 Cleaner Downloads, Passwords & Ad Blocking drawers with dedicated Options sub-pages\n" +
+                            "\u2022 Cleaner Downloads, Passwords & Ad Blocking drawers with Options sub-pages & icon actions\n" +
                                 "\u2022 Always ask where to save, Open folder & Change downloads location in Download Options\n" +
-                                "\u2022 Recapture download link, single-node download toggle & background downloads",
+                                "\u2022 YouTube 403 fix, local HTML & built-in PDF viewer with zoom\n" +
+                                "\u2022 Missing WebView fallback check, standalone Engine edition & stability fixes",
                             color = Color(0xFFC7CDDC),
                             fontSize = 12.sp,
                             lineHeight = 18.sp

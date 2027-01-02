@@ -449,12 +449,22 @@ jobs:
             else
               flags=(--prerelease=false --latest=false)
             fi
-            if gh release view "${tag}" >/dev/null 2>&1; then
-              gh release edit "${tag}" --title "${title}" --notes "${notes}" "${flags[@]}"
-              gh release upload "${tag}" "${dir}"/* --clobber
-            else
-              gh release create "${tag}" "${dir}"/* --title "${title}" --notes "${notes}" "${flags[@]}"
-            fi
+            local attempt
+            for attempt in 1 2 3; do
+              if gh release view "${tag}" >/dev/null 2>&1; then
+                if gh release edit "${tag}" --title "${title}" --notes "${notes}" "${flags[@]}" && \
+                   gh release upload "${tag}" "${dir}"/* --clobber; then
+                  return 0
+                fi
+              else
+                if gh release create "${tag}" "${dir}"/* --title "${title}" --notes "${notes}" "${flags[@]}"; then
+                  return 0
+                fi
+              fi
+              echo "Publish attempt ${attempt} failed for ${tag}; retrying in 5s..."
+              sleep 5
+            done
+            return 1
           }
 
           # 1. Windows (Installer, WebView)
