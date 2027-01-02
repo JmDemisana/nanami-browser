@@ -3,13 +3,15 @@
   "productName": "Nanami Browser (Engine)",
   "version": "25.0.0",
   "description": "Nanami Browser with bundled lightweight Chromium engine (Windows, Linux AppImage/Deb, macOS)",
+  "author": "Maru-Senpai <maru@nanami.local>",
+  "homepage": "https://github.com/JmDemisana/nanami-browser",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win nsis zip --x64",
-    "dist:appimage": "electron-builder --linux AppImage --x64",
-    "dist:deb": "electron-builder --linux deb --x64",
-    "dist:mac": "electron-builder --mac dmg zip"
+    "dist:win": "electron-builder --win nsis zip --x64 --publish never",
+    "dist:appimage": "electron-builder --linux AppImage --x64 --publish never",
+    "dist:deb": "electron-builder --linux deb --x64 --publish never",
+    "dist:mac": "electron-builder --mac dmg zip --publish never"
   },
   "build": {
     "appId": "io.maru.nanamibrowser.engine",

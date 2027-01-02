@@ -14,7 +14,7 @@ val ciBuildLabel = System.getenv("NANAMI_BROWSER_BUILD_LABEL")?.takeIf { it.isNo
 
 android {
     namespace = "io.maru.nanamibrowser.engine"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "io.maru.nanamibrowser.engine"
