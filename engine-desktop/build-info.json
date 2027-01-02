@@ -1,0 +1,10 @@
+{
+  "edition": "win-engine",
+  "editionTitle": "Windows (with Engine)",
+  "channel": "rotator",
+  "release": 25,
+  "sequence": 1,
+  "buildCode": 25000,
+  "buildLabel": "Rotator 25-01",
+  "versionName": "25.0-rotator.01"
+}

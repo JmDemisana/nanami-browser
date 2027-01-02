@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Nanami Browser (Engine)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <header id="titlebar" class="titlebar">
+      <div class="titlebar-drag">
+        <span id="page-title" class="page-title">Nanami Browser</span>
+        <span id="edition-pill" class="edition-pill">Engine</span>
+      </div>
+      <div id="win-controls" class="win-controls">
+        <button id="btn-min" class="win-btn" title="Minimize" aria-label="Minimize">&#8211;</button>
+        <button id="btn-max" class="win-btn" title="Maximize" aria-label="Maximize">&#9633;</button>
+        <button id="btn-close" class="win-btn win-close" title="Close" aria-label="Close">&#10005;</button>
+      </div>
+    </header>
+
+    <div id="workspace" class="workspace">
+      <aside id="rail" class="rail">
+        <div class="rail-group">
+          <button id="rail-new-win" class="rail-btn brand-btn" title="New Window (Ctrl+N)">
+            <img src="../assets/icon.png" alt="Nanami" />
+          </button>
+          <button id="rail-address" class="rail-btn accent-btn" title="Open URL or Search (Ctrl+Space)">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+          </button>
+          <button id="rail-back" class="rail-btn" title="Back (Alt+Left)">
+            <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <button id="rail-forward" class="rail-btn" title="Forward (Alt+Right)">
+            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+          <button id="rail-reload" class="rail-btn" title="Reload (Ctrl+R)">
+            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"/></svg>
+          </button>
+          <button id="rail-find" class="rail-btn" title="Find in Page (Ctrl+F)">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          </button>
+        </div>
+
+        <div class="rail-group">
+          <button id="rail-downloads" class="rail-btn" title="Downloads">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
+            <span id="badge-downloads" class="badge hidden">0</span>
+          </button>
+          <button id="rail-shield" class="rail-btn" title="Shield & Adblocker">
+            <svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z"/></svg>
+            <span id="badge-shield" class="badge hidden">0</span>
+          </button>
+          <button id="rail-history" class="rail-btn" title="History">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          </button>
+          <button id="rail-settings" class="rail-btn" title="Settings & Updates">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </aside>
+
+      <section id="drawer" class="drawer hidden">
+        <div class="drawer-header">
+          <h2 id="drawer-title">Panel</h2>
+          <button id="drawer-close" class="icon-btn" title="Close">&#10005;</button>
+        </div>
+        <div id="drawer-body" class="drawer-body"></div>
+      </section>
+
+      <main id="stage" class="stage">
+        <div id="find-bar" class="find-bar hidden">
+          <input id="find-input" type="text" placeholder="Find in page..." />
+          <span id="find-count" class="find-count">0/0</span>
+          <button id="find-prev" class="mini-btn" title="Previous">&#9650;</button>
+          <button id="find-next" class="mini-btn" title="Next">&#9660;</button>
+          <button id="find-close" class="mini-btn" title="Close">&#10005;</button>
+        </div>
+
+        <div id="empty-state" class="empty-state">
+          <img src="../assets/icon.png" alt="Nanami Browser" class="hero-icon" />
+          <h1>Nanami Browser</h1>
+          <p class="hero-sub">Bundled Chromium Engine Edition</p>
+          <button id="hero-open-spotlight" class="primary-pill">Press Ctrl+Space or click here to open a site</button>
+          <div id="hero-meta" class="hero-meta"></div>
+        </div>
+      </main>
+    </div>
+
+    <div id="spotlight-backdrop" class="spotlight-backdrop hidden">
+      <div class="spotlight-card">
+        <div class="spotlight-input-row">
+          <span class="spotlight-glyph">&#127760;</span>
+          <input id="spotlight-input" type="text" placeholder="Enter URL, local HTML/PDF path, or search..." autocomplete="off" />
+        </div>
+        <div class="spotlight-hint">
+          <span>Enter: Open</span>
+          <span>Shift+Enter: New Window</span>
+          <span>Esc: Close</span>
+        </div>
+        <div id="spotlight-history" class="spotlight-history"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

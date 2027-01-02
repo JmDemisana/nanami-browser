@@ -1,0 +1,449 @@
+name: Build Nanami Browser (Desktop Engine Editions)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'engine-desktop/**'
+      - '.github/workflows/build-engine-desktop.yml'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel to publish'
+        required: true
+        default: 'rotator'
+        type: choice
+        options:
+          - rotator
+          - stable
+      edition:
+        description: 'Target Desktop Engine edition(s)'
+        required: false
+        default: 'all-engine-desktop'
+        type: choice
+        options:
+          - all-engine-desktop
+          - win-engine
+          - linux-appimage-engine
+          - linux-deb-engine
+          - macos-engine
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    name: Plan Desktop Engine Editions
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.calc.outputs.channel }}
+      release_num: ${{ steps.calc.outputs.release_num }}
+      build_code: ${{ steps.calc.outputs.build_code }}
+      run_win: ${{ steps.calc.outputs.run_win }}
+      run_appimage: ${{ steps.calc.outputs.run_appimage }}
+      run_deb: ${{ steps.calc.outputs.run_deb }}
+      run_mac: ${{ steps.calc.outputs.run_mac }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: calc
+        env:
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_EDITION: ${{ github.event.inputs.edition }}
+        run: |
+          REL=$(tr -d '[:space:]' < NANAMI_RELEASE || echo "25")
+          CHANNEL="${INPUT_CHANNEL:-rotator}"
+          ED="${INPUT_EDITION:-all-engine-desktop}"
+          BUILD_CODE=$((REL * 1000))
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "release_num=$REL" >> "$GITHUB_OUTPUT"
+          echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
+          echo "run_win=$([ "$ED" = "all-engine-desktop" ] || [ "$ED" = "win-engine" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "run_appimage=$([ "$ED" = "all-engine-desktop" ] || [ "$ED" = "linux-appimage-engine" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "run_deb=$([ "$ED" = "all-engine-desktop" ] || [ "$ED" = "linux-deb-engine" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "run_mac=$([ "$ED" = "all-engine-desktop" ] || [ "$ED" = "macos-engine" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  win-engine:
+    name: Windows (with Engine)
+    runs-on: windows-latest
+    needs: [ plan ]
+    if: ${{ needs.plan.outputs.run_win == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve win-engine version & write build-info.json
+        id: ver
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REL: ${{ needs.plan.outputs.release_num }}
+          BUILD_CODE: ${{ needs.plan.outputs.build_code }}
+        run: |
+          EDITION="win-engine"
+          TITLE="Windows (with Engine)"
+          TAG="${EDITION}-${CHANNEL}"
+          SEQ=0
+          if [ "$CHANNEL" = "rotator" ]; then
+            SEQ=1
+            PREV=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/update.json" 2>/dev/null || true)
+            if [ -n "$PREV" ]; then
+              PREL=$(node -e "const d=JSON.parse(process.argv[1]); console.log(Number(d.release||0))" "$PREV" 2>/dev/null || echo 0)
+              PSEQ=$(node -e "const d=JSON.parse(process.argv[1]); console.log(Number(d.sequence||0))" "$PREV" 2>/dev/null || echo 0)
+              if [ "$PREL" = "$REL" ]; then SEQ=$((PSEQ + 1)); fi
+            fi
+            SEQ_PAD=$(printf "%02d" "$SEQ")
+            LABEL="Rotator ${REL}-${SEQ_PAD}"
+            VER="${REL}.0.${SEQ}"
+          else
+            LABEL="Release ${REL}"
+            VER="${REL}.0.0"
+          fi
+          node -e "
+            const fs=require('fs');
+            const info={edition:'${EDITION}',editionTitle:'${TITLE}',channel:'${CHANNEL}',release:${REL},sequence:${SEQ},buildCode:${BUILD_CODE},buildLabel:'${LABEL}',versionName:'${VER}'};
+            fs.writeFileSync('engine-desktop/build-info.json', JSON.stringify(info,null,2));
+            const pkg=JSON.parse(fs.readFileSync('engine-desktop/package.json','utf8'));
+            pkg.version='${VER}';
+            fs.writeFileSync('engine-desktop/package.json', JSON.stringify(pkg,null,2));
+          "
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "seq=$SEQ" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies & package Windows Engine
+        working-directory: engine-desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run dist:win
+
+      - name: Publish win-engine release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REL: ${{ needs.plan.outputs.release_num }}
+          BUILD_CODE: ${{ needs.plan.outputs.build_code }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          SEQ: ${{ steps.ver.outputs.seq }}
+          LABEL: ${{ steps.ver.outputs.label }}
+          VER: ${{ steps.ver.outputs.ver }}
+        run: |
+          mkdir -p stage-win-engine
+          cp engine-desktop/dist/NanamiBrowser-Engine-win-x64-setup.exe stage-win-engine/
+          cp engine-desktop/dist/NanamiBrowser-Engine-win-x64.zip stage-win-engine/
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat > stage-win-engine/update.json <<EOF
+          {
+            "edition": "win-engine",
+            "channel": "${CHANNEL}",
+            "release": ${REL},
+            "sequence": ${SEQ},
+            "buildCode": ${BUILD_CODE},
+            "buildLabel": "${LABEL}",
+            "versionName": "${VER}",
+            "commit": "${SHORT_SHA}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "downloadUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/NanamiBrowser-Engine-win-x64-setup.exe",
+            "portableUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/NanamiBrowser-Engine-win-x64.zip"
+          }
+          EOF
+          FLAGS=(--prerelease --latest=false)
+          if [ "$CHANNEL" = "stable" ]; then FLAGS=(--prerelease=false --latest=false); fi
+          NOTES="Edition: **Windows (with Engine)** | Channel: **${CHANNEL}** | **${LABEL}** (\`${SHORT_SHA}\`). Bundled Chromium engine for systems without WebView2. Unless needed, the WebView edition is recommended for lower memory usage."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "Nanami Browser — Windows (with Engine) (${LABEL})" --notes "${NOTES}" "${FLAGS[@]}"
+            gh release upload "${TAG}" stage-win-engine/* --clobber
+          else
+            gh release create "${TAG}" stage-win-engine/* --title "Nanami Browser — Windows (with Engine) (${LABEL})" --notes "${NOTES}" "${FLAGS[@]}"
+          fi
+
+  linux-appimage-engine:
+    name: Linux AppImage (with Engine)
+    runs-on: ubuntu-latest
+    needs: [ plan ]
+    if: ${{ needs.plan.outputs.run_appimage == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve linux-appimage-engine version & write build-info.json
+        id: ver
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REL: ${{ needs.plan.outputs.release_num }}
+          BUILD_CODE: ${{ needs.plan.outputs.build_code }}
+        run: |
+          EDITION="linux-appimage-engine"
+          TITLE="Linux AppImage (with Engine)"
+          TAG="${EDITION}-${CHANNEL}"
+          SEQ=0
+          if [ "$CHANNEL" = "rotator" ]; then
+            SEQ=1
+            PREV=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/update.json" 2>/dev/null || true)
+            if [ -n "$PREV" ]; then
+              PREL=$(node -e "const d=JSON.parse(process.argv[1]); console.log(Number(d.release||0))" "$PREV" 2>/dev/null || echo 0)
+              PSEQ=$(node -e "const d=JSON.parse(process.argv[1]); console.log(Number(d.sequence||0))" "$PREV" 2>/dev/null || echo 0)
+              if [ "$PREL" = "$REL" ]; then SEQ=$((PSEQ + 1)); fi
+            fi
+            SEQ_PAD=$(printf "%02d" "$SEQ")
+            LABEL="Rotator ${REL}-${SEQ_PAD}"
+            VER="${REL}.0.${SEQ}"
+          else
+            LABEL="Release ${REL}"
+            VER="${REL}.0.0"
+          fi
+          node -e "
+            const fs=require('fs');
+            const info={edition:'${EDITION}',editionTitle:'${TITLE}',channel:'${CHANNEL}',release:${REL},sequence:${SEQ},buildCode:${BUILD_CODE},buildLabel:'${LABEL}',versionName:'${VER}'};
+            fs.writeFileSync('engine-desktop/build-info.json', JSON.stringify(info,null,2));
+            const pkg=JSON.parse(fs.readFileSync('engine-desktop/package.json','utf8'));
+            pkg.version='${VER}';
+            fs.writeFileSync('engine-desktop/package.json', JSON.stringify(pkg,null,2));
+          "
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "seq=$SEQ" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies & package AppImage
+        working-directory: engine-desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run dist:appimage
+
+      - name: Publish linux-appimage-engine release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REL: ${{ needs.plan.outputs.release_num }}
+          BUILD_CODE: ${{ needs.plan.outputs.build_code }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          SEQ: ${{ steps.ver.outputs.seq }}
+          LABEL: ${{ steps.ver.outputs.label }}
+          VER: ${{ steps.ver.outputs.ver }}
+        run: |
+          mkdir -p stage-appimage
+          cp engine-desktop/dist/NanamiBrowser-Engine-linux-x86_64.AppImage stage-appimage/
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat > stage-appimage/update.json <<EOF
+          {
+            "edition": "linux-appimage-engine",
+            "channel": "${CHANNEL}",
+            "release": ${REL},
+            "sequence": ${SEQ},
+            "buildCode": ${BUILD_CODE},
+            "buildLabel": "${LABEL}",
+            "versionName": "${VER}",
+            "commit": "${SHORT_SHA}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "downloadUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/NanamiBrowser-Engine-linux-x86_64.AppImage"
+          }
+          EOF
+          FLAGS=(--prerelease --latest=false)
+          if [ "$CHANNEL" = "stable" ]; then FLAGS=(--prerelease=false --latest=false); fi
+          NOTES="Edition: **AppImage (with Engine)** | Channel: **${CHANNEL}** | **${LABEL}** (\`${SHORT_SHA}\`). Standalone Linux AppImage with bundled Chromium engine."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "Nanami Browser — AppImage (with Engine) (${LABEL})" --notes "${NOTES}" "${FLAGS[@]}"
+            gh release upload "${TAG}" stage-appimage/* --clobber
+          else
+            gh release create "${TAG}" stage-appimage/* --title "Nanami Browser — AppImage (with Engine) (${LABEL})" --notes "${NOTES}" "${FLAGS[@]}"
+          fi
+
+  linux-deb-engine:
+    name: Linux Deb (with Engine)
+    runs-on: ubuntu-latest
+    needs: [ plan ]
+    if: ${{ needs.plan.outputs.run_deb == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve linux-deb-engine version & write build-info.json
+        id: ver
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REL: ${{ needs.plan.outputs.release_num }}
+          BUILD_CODE: ${{ needs.plan.outputs.build_code }}
+        run: |
+          EDITION="linux-deb-engine"
+          TITLE="Linux Deb (with Engine)"
+          TAG="${EDITION}-${CHANNEL}"
+          SEQ=0
+          if [ "$CHANNEL" = "rotator" ]; then
+            SEQ=1
+            PREV=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/update.json" 2>/dev/null || true)
+            if [ -n "$PREV" ]; then
+              PREL=$(node -e "const d=JSON.parse(process.argv[1]); console.log(Number(d.release||0))" "$PREV" 2>/dev/null || echo 0)
+              PSEQ=$(node -e "const d=JSON.parse(process.argv[1]); console.log(Number(d.sequence||0))" "$PREV" 2>/dev/null || echo 0)
+              if [ "$PREL" = "$REL" ]; then SEQ=$((PSEQ + 1)); fi
+            fi
+            SEQ_PAD=$(printf "%02d" "$SEQ")
+            LABEL="Rotator ${REL}-${SEQ_PAD}"
+            VER="${REL}.0.${SEQ}"
+          else
+            LABEL="Release ${REL}"
+            VER="${REL}.0.0"
+          fi
+          node -e "
+            const fs=require('fs');
+            const info={edition:'${EDITION}',editionTitle:'${TITLE}',channel:'${CHANNEL}',release:${REL},sequence:${SEQ},buildCode:${BUILD_CODE},buildLabel:'${LABEL}',versionName:'${VER}'};
+            fs.writeFileSync('engine-desktop/build-info.json', JSON.stringify(info,null,2));
+            const pkg=JSON.parse(fs.readFileSync('engine-desktop/package.json','utf8'));
+            pkg.version='${VER}';
+            fs.writeFileSync('engine-desktop/package.json', JSON.stringify(pkg,null,2));
+          "
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "seq=$SEQ" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies & package Deb
+        working-directory: engine-desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run dist:deb
+
+      - name: Publish linux-deb-engine release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REL: ${{ needs.plan.outputs.release_num }}
+          BUILD_CODE: ${{ needs.plan.outputs.build_code }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          SEQ: ${{ steps.ver.outputs.seq }}
+          LABEL: ${{ steps.ver.outputs.label }}
+          VER: ${{ steps.ver.outputs.ver }}
+        run: |
+          mkdir -p stage-deb
+          cp engine-desktop/dist/NanamiBrowser-Engine-linux-amd64.deb stage-deb/
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat > stage-deb/update.json <<EOF
+          {
+            "edition": "linux-deb-engine",
+            "channel": "${CHANNEL}",
+            "release": ${REL},
+            "sequence": ${SEQ},
+            "buildCode": ${BUILD_CODE},
+            "buildLabel": "${LABEL}",
+            "versionName": "${VER}",
+            "commit": "${SHORT_SHA}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "downloadUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/NanamiBrowser-Engine-linux-amd64.deb"
+          }
+          EOF
+          FLAGS=(--prerelease --latest=false)
+          if [ "$CHANNEL" = "stable" ]; then FLAGS=(--prerelease=false --latest=false); fi
+          NOTES="Edition: **Deb (with Engine)** | Channel: **${CHANNEL}** | **${LABEL}** (\`${SHORT_SHA}\`). Debian/Ubuntu \`.deb\` package with bundled Chromium engine."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "Nanami Browser — Deb (with Engine) (${LABEL})" --notes "${NOTES}" "${FLAGS[@]}"
+            gh release upload "${TAG}" stage-deb/* --clobber
+          else
+            gh release create "${TAG}" stage-deb/* --title "Nanami Browser — Deb (with Engine) (${LABEL})" --notes "${NOTES}" "${FLAGS[@]}"
+          fi
+
+  macos-engine:
+    name: macOS (with Engine)
+    runs-on: macos-15
+    needs: [ plan ]
+    if: ${{ needs.plan.outputs.run_mac == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve macos-engine version & write build-info.json
+        id: ver
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REL: ${{ needs.plan.outputs.release_num }}
+          BUILD_CODE: ${{ needs.plan.outputs.build_code }}
+        run: |
+          EDITION="macos-engine"
+          TITLE="macOS (with Engine)"
+          TAG="${EDITION}-${CHANNEL}"
+          SEQ=0
+          if [ "$CHANNEL" = "rotator" ]; then
+            SEQ=1
+            PREV=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/update.json" 2>/dev/null || true)
+            if [ -n "$PREV" ]; then
+              PREL=$(node -e "const d=JSON.parse(process.argv[1]); console.log(Number(d.release||0))" "$PREV" 2>/dev/null || echo 0)
+              PSEQ=$(node -e "const d=JSON.parse(process.argv[1]); console.log(Number(d.sequence||0))" "$PREV" 2>/dev/null || echo 0)
+              if [ "$PREL" = "$REL" ]; then SEQ=$((PSEQ + 1)); fi
+            fi
+            SEQ_PAD=$(printf "%02d" "$SEQ")
+            LABEL="Rotator ${REL}-${SEQ_PAD}"
+            VER="${REL}.0.${SEQ}"
+          else
+            LABEL="Release ${REL}"
+            VER="${REL}.0.0"
+          fi
+          node -e "
+            const fs=require('fs');
+            const info={edition:'${EDITION}',editionTitle:'${TITLE}',channel:'${CHANNEL}',release:${REL},sequence:${SEQ},buildCode:${BUILD_CODE},buildLabel:'${LABEL}',versionName:'${VER}'};
+            fs.writeFileSync('engine-desktop/build-info.json', JSON.stringify(info,null,2));
+            const pkg=JSON.parse(fs.readFileSync('engine-desktop/package.json','utf8'));
+            pkg.version='${VER}';
+            fs.writeFileSync('engine-desktop/package.json', JSON.stringify(pkg,null,2));
+          "
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "seq=$SEQ" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies & package macOS DMG/ZIP
+        working-directory: engine-desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run dist:mac
+
+      - name: Publish macos-engine release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REL: ${{ needs.plan.outputs.release_num }}
+          BUILD_CODE: ${{ needs.plan.outputs.build_code }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          SEQ: ${{ steps.ver.outputs.seq }}
+          LABEL: ${{ steps.ver.outputs.label }}
+          VER: ${{ steps.ver.outputs.ver }}
+        run: |
+          mkdir -p stage-mac
+          cp engine-desktop/dist/NanamiBrowser-Engine-macos-*.dmg stage-mac/
+          cp engine-desktop/dist/NanamiBrowser-Engine-macos-*.zip stage-mac/
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat > stage-mac/update.json <<EOF
+          {
+            "edition": "macos-engine",
+            "channel": "${CHANNEL}",
+            "release": ${REL},
+            "sequence": ${SEQ},
+            "buildCode": ${BUILD_CODE},
+            "buildLabel": "${LABEL}",
+            "versionName": "${VER}",
+            "commit": "${SHORT_SHA}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "downloadUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/NanamiBrowser-Engine-macos-arm64.dmg",
+            "intelUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/NanamiBrowser-Engine-macos-x64.dmg"
+          }
+          EOF
+          FLAGS=(--prerelease --latest=false)
+          if [ "$CHANNEL" = "stable" ]; then FLAGS=(--prerelease=false --latest=false); fi
+          NOTES="Edition: **macOS (with Engine)** | Channel: **${CHANNEL}** | **${LABEL}** (\`${SHORT_SHA}\`). Apple Silicon (\`arm64\`) and Intel (\`x64\`) builds with bundled Chromium engine."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "Nanami Browser — macOS (with Engine) (${LABEL})" --notes "${NOTES}" "${FLAGS[@]}"
+            gh release upload "${TAG}" stage-mac/* --clobber
+          else
+            gh release create "${TAG}" stage-mac/* --title "Nanami Browser — macOS (with Engine) (${LABEL})" --notes "${NOTES}" "${FLAGS[@]}"
+          fi

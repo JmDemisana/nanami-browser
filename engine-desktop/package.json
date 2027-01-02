@@ -1,0 +1,79 @@
+{
+  "name": "nanami-browser-engine",
+  "productName": "Nanami Browser (Engine)",
+  "version": "25.0.0",
+  "description": "Nanami Browser with bundled lightweight Chromium engine (Windows, Linux AppImage/Deb, macOS)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis zip --x64",
+    "dist:appimage": "electron-builder --linux AppImage --x64",
+    "dist:deb": "electron-builder --linux deb --x64",
+    "dist:mac": "electron-builder --mac dmg zip"
+  },
+  "build": {
+    "appId": "io.maru.nanamibrowser.engine",
+    "productName": "Nanami Browser",
+    "copyright": "Copyright (c) Maru-Senpai",
+    "asar": true,
+    "files": [
+      "main.js",
+      "preload.js",
+      "build-info.json",
+      "renderer/**/*",
+      "assets/**/*"
+    ],
+    "win": {
+      "icon": "assets/app.ico",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "zip", "arch": ["x64"] }
+      ],
+      "artifactName": "NanamiBrowser-Engine-win-x64.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nanami Browser (Engine)",
+      "artifactName": "NanamiBrowser-Engine-win-x64-setup.exe"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Network;WebBrowser;",
+      "synopsis": "Nanami Browser with built-in Chromium engine",
+      "description": "Minimalist One UI dark web browser with bundled Chromium engine, ad shield, Spotlight, and downloads.",
+      "maintainer": "Maru-Senpai <maru@nanami.local>",
+      "target": [
+        { "target": "AppImage", "arch": ["x64"] },
+        { "target": "deb", "arch": ["x64"] }
+      ]
+    },
+    "appImage": {
+      "artifactName": "NanamiBrowser-Engine-linux-x86_64.AppImage"
+    },
+    "deb": {
+      "packageName": "nanami-browser-engine",
+      "artifactName": "NanamiBrowser-Engine-linux-amd64.deb",
+      "depends": ["libgtk-3-0", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0", "libuuid1"]
+    },
+    "mac": {
+      "icon": "assets/icon.png",
+      "category": "public.app-category.utilities",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "identity": null,
+      "target": [
+        { "target": "dmg", "arch": ["arm64", "x64"] },
+        { "target": "zip", "arch": ["arm64", "x64"] }
+      ],
+      "artifactName": "NanamiBrowser-Engine-macos-${arch}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12"
+  }
+}

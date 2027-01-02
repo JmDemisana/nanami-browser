@@ -315,7 +315,7 @@ void ExtensionsPanel::Show(int railWidthPx, std::vector<ExtensionEntry> extensio
     m_hoveredRowAction = 0;
     if (!m_busy) {
         m_statusText.clear();
-        m_statusIsError = false;
+        m_statusError = false;
     }
     m_isHiding = false;
     Reposition(railWidthPx);

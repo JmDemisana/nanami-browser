@@ -7,7 +7,9 @@ on:
     paths:
       - 'core/**'
       - 'desktop/**'
-      - 'android/**'
+      - 'android/app/**'
+      - 'android/build.gradle.kts'
+      - 'android/gradle.properties'
       - 'NANAMI_RELEASE'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -379,7 +381,7 @@ jobs:
           fi
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew :app:assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk ../NanamiBrowser-android-arm64.apk
           ls -lh ../NanamiBrowser-android-arm64.apk
 
