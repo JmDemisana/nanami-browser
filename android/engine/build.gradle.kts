@@ -14,7 +14,7 @@ val ciBuildLabel = System.getenv("NANAMI_BROWSER_BUILD_LABEL")?.takeIf { it.isNo
 
 android {
     namespace = "io.maru.nanamibrowser.engine"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "io.maru.nanamibrowser.engine"
@@ -87,5 +87,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 
     // Standalone bundled browser engine (zero Android System WebView dependency)
-    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:162.0.20261218144139")
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:144.0.20251027123126")
 }
