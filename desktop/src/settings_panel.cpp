@@ -64,6 +64,11 @@ SettingsPanel::SettingsPanel(ActionCallback onAction, SearchEngineChangedCallbac
       m_onDismiss(std::move(onDismiss)) {}
 
 SettingsPanel::~SettingsPanel() {
+    if (m_hwnd) {
+        ResetOneUiTogglesForWindow(m_hwnd);
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_sectionFont) DeleteObject(m_sectionFont);
     if (m_titleFont) DeleteObject(m_titleFont);
@@ -78,7 +83,6 @@ SettingsPanel::~SettingsPanel() {
     if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
     if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
     if (m_thumbBrush) DeleteObject(m_thumbBrush);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int SettingsPanel::Scale(int px) const {
@@ -319,13 +323,13 @@ void SettingsPanel::ComputeLayout() {
         int listBottom = addTop - Scale(10);
         if (m_activeIsCustom) {
             int acCardH = Scale(62);
-            int acCardTop = listBottom - acCardH;
+            int acCardTop = (std::max)(Scale(56), listBottom - acCardH);
             m_activeAcCardRect = { pad, acCardTop, w - pad, acCardTop + acCardH };
             int apTop = acCardTop + Scale(28);
             int apW = (editW - pillGap) / 2;
             m_activeAcBingRect = { editPadX, apTop, editPadX + apW, apTop + Scale(24) };
             m_activeAcGoogleRect = { editPadX + apW + pillGap, apTop, editPadX + editW, apTop + Scale(24) };
-            listBottom = acCardTop - Scale(10);
+            listBottom = (std::max)(Scale(56), acCardTop - Scale(10));
         } else {
             m_activeAcCardRect = {};
             m_activeAcBingRect = {};
@@ -1293,6 +1297,9 @@ LRESULT CALLBACK SettingsPanel::ChildEditProc(
         else self->HandleAddCustomEngine();
         return 0;
     }
+    if (msg == WM_MOUSEWHEEL && self && self->m_hwnd) {
+        return SendMessageW(self->m_hwnd, WM_MOUSEWHEEL, wParam, lParam);
+    }
     if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
         return 0;
     }
@@ -1387,15 +1394,17 @@ LRESULT SettingsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            int step = Scale(36);
+            if (delta == 0) return 0;
+            int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
+            if (step == 0) step = (delta > 0 ? Scale(12) : -Scale(12));
             if (m_searchEngineMode) {
-                m_engineScrollY = (std::clamp)(m_engineScrollY - (delta > 0 ? step : -step), 0, m_engineMaxScrollY);
+                m_engineScrollY = (std::clamp)(m_engineScrollY - step, 0, m_engineMaxScrollY);
             } else if (m_permissionsMode) {
-                m_permScrollY = (std::clamp)(m_permScrollY - (delta > 0 ? step : -step), 0, m_permMaxScrollY);
+                m_permScrollY = (std::clamp)(m_permScrollY - step, 0, m_permMaxScrollY);
             } else if (m_dynamicSearchMode) {
-                m_dynScrollY = (std::clamp)(m_dynScrollY - (delta > 0 ? step : -step), 0, m_dynMaxScrollY);
+                m_dynScrollY = (std::clamp)(m_dynScrollY - step, 0, m_dynMaxScrollY);
             } else {
-                m_scrollY = (std::clamp)(m_scrollY - (delta > 0 ? step : -step), 0, m_maxScrollY);
+                m_scrollY = (std::clamp)(m_scrollY - step, 0, m_maxScrollY);
             }
             ComputeLayout();
             InvalidateRect(hwnd, nullptr, FALSE);

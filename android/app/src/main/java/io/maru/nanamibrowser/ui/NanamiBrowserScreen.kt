@@ -41,8 +41,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.util.LruCache
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import android.net.http.SslError
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -75,6 +79,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -1057,6 +1062,7 @@ private fun isPopupAdBlockedAndroid(targetUrl: String, pageUrl: String): Boolean
 }
 
 private fun loadOrFetchAndroidFilters(context: Context, forceDownload: Boolean) {
+    if (!forceDownload && NanamiCore.adblockRuleCount() > 0) return
     val dir = File(context.filesDir, "filters").apply { mkdirs() }
     if (forceDownload || ANDROID_FILTER_SOURCES.any { !File(dir, it.first).exists() }) {
         for ((name, urlStr) in ANDROID_FILTER_SOURCES) {
@@ -1064,12 +1070,16 @@ private fun loadOrFetchAndroidFilters(context: Context, forceDownload: Boolean) 
             if (!forceDownload && f.exists() && f.length() > 100) continue
             runCatching {
                 val conn = URL(urlStr).openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 15000
-                conn.instanceFollowRedirects = true
-                if (conn.responseCode in 200..299) {
-                    val bytes = conn.inputStream.use { it.readBytes() }
-                    if (bytes.isNotEmpty()) f.writeBytes(bytes)
+                try {
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 15000
+                    conn.instanceFollowRedirects = true
+                    if (conn.responseCode in 200..299) {
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        if (bytes.isNotEmpty()) f.writeBytes(bytes)
+                    }
+                } finally {
+                    conn.disconnect()
                 }
             }
         }
@@ -1967,7 +1977,7 @@ private fun saveHistoryToPrefs(context: Context, list: List<Pair<String, String>
 }
 
 private fun recordPersistentHistoryVisit(context: Context, title: String, url: String): List<Pair<String, String>> {
-    if (url.isBlank() || url == "about:blank" || url.startsWith("data:")) {
+    if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
         return loadHistoryFromPrefs(context)
     }
     val current = loadHistoryFromPrefs(context).toMutableList()
@@ -2815,6 +2825,10 @@ fun NanamiBrowserScreen(
     var isShowingErrorPage by remember { mutableStateOf(false) }
     var isStartPage by remember { mutableStateOf(initialUrl.isNullOrBlank()) }
     var activeLocalPdfUri by remember { mutableStateOf<String?>(null) }
+    var webViewUnavailable by remember {
+        mutableStateOf(runCatching { WebViewCompat.getCurrentWebViewPackage(context) == null }.getOrDefault(false))
+    }
+    val localDocLoadGen = remember { AtomicInteger(0) }
     var isLoading by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -2854,6 +2868,8 @@ fun NanamiBrowserScreen(
     }
     val translateGen = remember { AtomicInteger(0) }
     var translateTargetLang by remember { mutableStateOf(prefs.getString("translate_target_lang", "en").orEmpty().ifBlank { "en" }) }
+    val translateTargetLangRef = remember { AtomicReference(translateTargetLang) }
+    val useOsAutofillRef = remember { AtomicBoolean(false) }
     var isPageTranslated by remember { mutableStateOf(false) }
     var autoTranslateSites by remember { mutableStateOf(prefs.getStringSet("auto_translate_sites", emptySet())?.toSet() ?: emptySet()) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
@@ -2869,6 +2885,10 @@ fun NanamiBrowserScreen(
 
     var savedPasswords by remember { mutableStateOf(loadPasswordsFromPrefs(context)) }
     var useOsAutofill by remember { mutableStateOf(prefs.getBoolean("autofill_use_os", false)) }
+    SideEffect {
+        translateTargetLangRef.set(translateTargetLang)
+        useOsAutofillRef.set(useOsAutofill)
+    }
     var passwordsRevealed by remember { mutableStateOf(false) }
     var passwordSearch by remember { mutableStateOf("") }
     var passwordSyncMode by remember { mutableStateOf(false) }
@@ -2902,6 +2922,9 @@ fun NanamiBrowserScreen(
     var navJumpEntries by remember { mutableStateOf<List<NavHistoryJumpEntry>>(emptyList()) }
 
     LaunchedEffect(activeDrawer) {
+        if (activeDrawer != ActiveDrawer.Settings) {
+            settingsSearchEngineMode = false
+        }
         if (activeDrawer != ActiveDrawer.Downloads) {
             downloadsOptionsMode = false
         }
@@ -2912,6 +2935,15 @@ fun NanamiBrowserScreen(
             passwordsRevealed = false
             passwordSyncMode = false
             passwordOptionsMode = false
+            withContext(Dispatchers.IO) {
+                runCatching { NanamiCore.vaultShareStop() }
+                runCatching { NanamiCore.vaultReceiveStop() }
+            }
+        }
+    }
+
+    LaunchedEffect(passwordSyncMode) {
+        if (!passwordSyncMode) {
             withContext(Dispatchers.IO) {
                 runCatching { NanamiCore.vaultShareStop() }
                 runCatching { NanamiCore.vaultReceiveStop() }
@@ -2995,18 +3027,28 @@ fun NanamiBrowserScreen(
 
     val csvImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            val (updated, added) = importPasswordsCsvFromUri(context, uri, savedPasswords)
-            savedPasswords = updated
-            pushAutofillForPage(webViewRef, currentUrl, updated)
-            Toast.makeText(context, "Imported $added login(s)", Toast.LENGTH_SHORT).show()
+            val snapshot = savedPasswords
+            scope.launch {
+                val (updated, added) = withContext(Dispatchers.IO) {
+                    importPasswordsCsvFromUri(context, uri, snapshot)
+                }
+                savedPasswords = updated
+                pushAutofillForPage(webViewRef, currentUrl, updated)
+                Toast.makeText(context, "Imported $added login(s)", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     val csvExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null && passwordsRevealed) {
-            val exported = exportPasswordsCsvToUri(context, uri, savedPasswords)
-            val msg = if (exported >= 0) "Exported $exported login(s)" else "Could not export passwords"
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            val snapshot = savedPasswords
+            scope.launch {
+                val exported = withContext(Dispatchers.IO) {
+                    exportPasswordsCsvToUri(context, uri, snapshot)
+                }
+                val msg = if (exported >= 0) "Exported $exported login(s)" else "Could not export passwords"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -3174,12 +3216,32 @@ fun NanamiBrowserScreen(
         }
     }
 
+    fun closeLocalPdfViewer() {
+        activeLocalPdfUri = null
+        val wv = webViewRef
+        val prevUrl = wv?.url.orEmpty()
+        if (prevUrl.startsWith("http://", ignoreCase = true) ||
+            prevUrl.startsWith("https://", ignoreCase = true) ||
+            (prevUrl.startsWith("file://", ignoreCase = true) && !prevUrl.startsWith("file:///android_asset/", ignoreCase = true))
+        ) {
+            isStartPage = false
+            currentUrl = prevUrl
+            activePageUrlRef.set(prevUrl)
+            val prevTitle = wv?.title?.takeIf { it.isNotBlank() } ?: NanamiCore.formatHost(prevUrl)
+            currentTitle = prevTitle
+            onTitleChanged(prevTitle)
+        } else {
+            loadStartPage(wv)
+        }
+    }
+
     fun loadUrlOrLocalDocument(wv: WebView?, rawUrl: String) {
         val url = if ((rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) && rawUrl.contains("&amp;")) {
             rawUrl.replace("&amp;", "&")
         } else {
             rawUrl
         }
+        val gen = localDocLoadGen.incrementAndGet()
         isStartPage = false
         isShowingErrorPage = false
         currentUrl = url
@@ -3187,55 +3249,67 @@ fun NanamiBrowserScreen(
         blockedOnPage = 0
         mobileRailOpen = false
 
-        if (isLocalPdfUriMobile(context, url)) {
-            activeLocalPdfUri = url
-            isLoading = false
-            val pdfName = resolveLocalDocDisplayName(context, url)
-            currentTitle = pdfName
-            onTitleChanged(pdfName)
+        val isLocalScheme = url.startsWith("content://", ignoreCase = true) ||
+            (url.startsWith("file://", ignoreCase = true) && !url.startsWith("file:///android_asset/", ignoreCase = true))
+
+        if (isLocalScheme) {
+            isLoading = true
+            scope.launch {
+                val (isPdf, docName, contentHtmlPair) = withContext(Dispatchers.IO) {
+                    val name = resolveLocalDocDisplayName(context, url)
+                    val pdf = isLocalPdfUriMobile(context, url)
+                    val htmlPair = if (!pdf && url.startsWith("content://", ignoreCase = true)) {
+                        runCatching {
+                            val uri = Uri.parse(url)
+                            val mime = context.contentResolver.getType(uri)?.substringBefore(';')?.trim()
+                                ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                                ?: if (name.endsWith(".xhtml", ignoreCase = true)) "application/xhtml+xml" else "text/html"
+                            val bytes = context.contentResolver.openInputStream(uri)?.use { inp ->
+                                val maxBytes = 10 * 1024 * 1024
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(16 * 1024)
+                                var total = 0
+                                while (total < maxBytes) {
+                                    val n = inp.read(buf, 0, minOf(buf.size, maxBytes - total))
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                    total += n
+                                }
+                                out.toByteArray()
+                            } ?: return@runCatching null
+                            val charset = when {
+                                bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> Charsets.UTF_16LE
+                                bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> Charsets.UTF_16BE
+                                else -> Charsets.UTF_8
+                            }
+                            mime to bytes.toString(charset)
+                        }.getOrNull()
+                    } else null
+                    Triple(pdf, name, htmlPair)
+                }
+                if (localDocLoadGen.get() != gen) return@launch
+                currentTitle = docName
+                onTitleChanged(docName)
+                if (isPdf) {
+                    activeLocalPdfUri = url
+                    isLoading = false
+                } else {
+                    activeLocalPdfUri = null
+                    setWebViewZoomAllowed(wv, true)
+                    wv?.setBackgroundColor(android.graphics.Color.WHITE)
+                    if (contentHtmlPair != null) {
+                        wv?.loadDataWithBaseURL(url, contentHtmlPair.second, contentHtmlPair.first, "UTF-8", url)
+                    } else {
+                        wv?.loadUrl(url)
+                    }
+                }
+            }
             return
         }
 
         activeLocalPdfUri = null
         setWebViewZoomAllowed(wv, true)
         wv?.settings?.userAgentString = effectiveUserAgentForUrl(url)
-
-        if (url.startsWith("content://", ignoreCase = true)) {
-            wv?.setBackgroundColor(android.graphics.Color.WHITE)
-            val docName = resolveLocalDocDisplayName(context, url)
-            currentTitle = docName
-            onTitleChanged(docName)
-            val loaded = runCatching {
-                val uri = Uri.parse(url)
-                val mime = context.contentResolver.getType(uri)?.substringBefore(';')?.trim()
-                    ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
-                    ?: if (docName.endsWith(".xhtml", ignoreCase = true)) "application/xhtml+xml" else "text/html"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { inp ->
-                    val maxBytes = 10 * 1024 * 1024
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
-                    var total = 0
-                    while (total < maxBytes) {
-                        val n = inp.read(buf, 0, minOf(buf.size, maxBytes - total))
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        total += n
-                    }
-                    out.toByteArray()
-                } ?: return@runCatching false
-                val text = bytes.toString(Charsets.UTF_8)
-                wv?.loadDataWithBaseURL(url, text, mime, "UTF-8", url)
-                true
-            }.getOrDefault(false)
-            if (!loaded) {
-                wv?.loadUrl(url)
-            }
-            return
-        }
-
-        if (url.startsWith("file://", ignoreCase = true)) {
-            wv?.setBackgroundColor(android.graphics.Color.WHITE)
-        }
         wv?.loadUrl(url)
     }
 
@@ -3287,21 +3361,26 @@ fun NanamiBrowserScreen(
             return
         }
         if (rotator) rotatorStatus = "Checking rotator..." else stableStatus = "Checking stable..."
-        val manifestUrl = if (rotator) {
-            "https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json"
-        } else {
-            "https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-stable/update.json"
-        }
+        val primaryTag = if (rotator) "android-webview-rotator" else "android-webview-stable"
+        val legacyTag = if (rotator) "nanami-browser-rotator" else "nanami-browser-stable"
+        val baseReleaseUrl = "https://github.com/JmDemisana/nanami-browser/releases/download/"
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val conn = URL(manifestUrl).openConnection() as HttpURLConnection
-                    conn.connectTimeout = 8000
-                    conn.readTimeout = 8000
-                    conn.instanceFollowRedirects = true
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    JSONObject(body)
+                fun fetchManifest(urlStr: String): JSONObject? = runCatching {
+                    val conn = URL(urlStr).openConnection() as HttpURLConnection
+                    try {
+                        conn.connectTimeout = 8000
+                        conn.readTimeout = 8000
+                        conn.instanceFollowRedirects = true
+                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        JSONObject(body)
+                    } finally {
+                        conn.disconnect()
+                    }
                 }.getOrNull()
+                val cb = "?t=${System.currentTimeMillis()}"
+                fetchManifest("$baseReleaseUrl$primaryTag/update.json$cb")
+                    ?: fetchManifest("$baseReleaseUrl$legacyTag/update.json$cb")
             }
             if (result == null) {
                 if (rotator) rotatorStatus = "Could not reach rotator (${BuildConfig.BUILD_LABEL})"
@@ -3439,6 +3518,7 @@ fun NanamiBrowserScreen(
             spotlightVisible ||
             activeDrawer != ActiveDrawer.None ||
             (!isTablet && mobileRailOpen) ||
+            activeLocalPdfUri != null ||
             canGoBack ||
             recaptureTargetId != null
     ) {
@@ -3477,6 +3557,7 @@ fun NanamiBrowserScreen(
             activeDrawer == ActiveDrawer.Passwords && passwordOptionsMode -> passwordOptionsMode = false
             activeDrawer != ActiveDrawer.None -> activeDrawer = ActiveDrawer.None
             !isTablet && mobileRailOpen -> mobileRailOpen = false
+            activeLocalPdfUri != null -> closeLocalPdfViewer()
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
             recaptureTargetId != null -> {
                 recaptureTargetId = null
@@ -3545,6 +3626,15 @@ fun NanamiBrowserScreen(
 
             // Full-screen WebView wrapped with clean two-finger tap detector for mobile phones
             Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color.Black)) {
+                if (webViewUnavailable) {
+                    AndroidWebViewMissingScreen(
+                        onRetry = {
+                            webViewUnavailable = runCatching {
+                                WebViewCompat.getCurrentWebViewPackage(context) == null
+                            }.getOrDefault(false)
+                        }
+                    )
+                } else {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -3562,7 +3652,12 @@ fun NanamiBrowserScreen(
                                 }
                             }
                         )
-                        val wv = BackgroundPlayWebView(ctx).apply {
+                        val wv = runCatching { BackgroundPlayWebView(ctx) }.getOrNull()
+                        if (wv == null) {
+                            mainHandler.post { webViewUnavailable = true }
+                            return@AndroidView container
+                        }
+                        wv.apply {
                             setBackgroundColor(android.graphics.Color.BLACK)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 importantForAutofill = if (useOsAutofill) View.IMPORTANT_FOR_AUTOFILL_YES else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -3606,7 +3701,7 @@ fun NanamiBrowserScreen(
 
                                     @JavascriptInterface
                                     fun captureLogin(url: String?, title: String?, username: String?, password: String?) {
-                                        if (useOsAutofill) return
+                                        if (useOsAutofillRef.get()) return
                                         val u = url.orEmpty().trim()
                                         val p = password.orEmpty()
                                         if (u.isBlank() || p.length < 2) return
@@ -3640,7 +3735,7 @@ fun NanamiBrowserScreen(
                                     fun translateBatch(batchId: Int, payload: String?) {
                                         val text = payload.orEmpty()
                                         if (text.isBlank()) return
-                                        val lang = translateTargetLang
+                                        val lang = translateTargetLangRef.get()
                                         val gen = translateGen.get()
                                         scope.launch {
                                             val tr = translateTextMobile(text, lang)
@@ -3734,13 +3829,10 @@ fun NanamiBrowserScreen(
                                         return false
                                     }
                                     if (scheme == "file" || scheme == "content") {
-                                        if (isLocalPdfUriMobile(ctx, rawUrl)) {
-                                            mainHandler.post {
-                                                loadUrlOrLocalDocument(view, rawUrl)
-                                            }
-                                            return true
+                                        mainHandler.post {
+                                            loadUrlOrLocalDocument(view, rawUrl)
                                         }
-                                        return false
+                                        return true
                                     }
                                     if (scheme == "magnet") {
                                         NanamiDownloadManager.startTorrentDownload(ctx, rawUrl)
@@ -4332,20 +4424,24 @@ fun NanamiBrowserScreen(
                         }
                     },
                     onRelease = { container ->
-                        (container.getChildAt(0) as? WebView)?.apply {
+                        val wvChild = container.getChildAt(0) as? WebView
+                        container.removeAllViews()
+                        if (webViewRef === wvChild) webViewRef = null
+                        wvChild?.apply {
                             stopLoading()
                             loadUrl("about:blank")
                             destroy()
                         }
                     }
                 )
+                }
                 activeLocalPdfUri?.let { pdfUriStr ->
                     AndroidLocalPdfViewer(
                         uriString = pdfUriStr,
                         title = currentTitle.ifBlank { resolveLocalDocDisplayName(context, pdfUriStr) },
                         showMenuBtn = !isTablet,
                         onOpenRail = { mobileRailOpen = true },
-                        onClose = { loadStartPage(webViewRef) }
+                        onClose = { closeLocalPdfViewer() }
                     )
                 }
                 val smoothProgress by animateFloatAsState(
@@ -4753,9 +4849,14 @@ fun NanamiBrowserScreen(
         AnimatedVisibility(visible = activeDrawer == ActiveDrawer.Downloads, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             var liveDlUrl by remember { mutableStateOf("") }
             var liveDlTitle by remember { mutableStateOf("") }
-            LaunchedEffect(activeDrawer, currentUrl, currentTitle) {
+            LaunchedEffect(activeDrawer, currentUrl, currentTitle, activeLocalPdfUri) {
                 if (activeDrawer == ActiveDrawer.Downloads) {
                     NanamiDownloadManager.refreshPresence(context)
+                    if (activeLocalPdfUri != null) {
+                        liveDlUrl = ""
+                        liveDlTitle = currentTitle
+                        return@LaunchedEffect
+                    }
                     val wv = webViewRef
                     val rawU = wv?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: currentUrl
                     val rawT = wv?.title?.takeIf { it.isNotBlank() } ?: currentTitle
@@ -4982,6 +5083,7 @@ fun NanamiBrowserScreen(
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(if (isYtVideo) AccentPill else Color(0xFF14161C))
                                         .clickable(enabled = isYtVideo) {
+                                            maybeRequestDownloadNotificationPerm()
                                             NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp4")
                                             downloadsOptionsMode = false
                                         },
@@ -5002,6 +5104,7 @@ fun NanamiBrowserScreen(
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
                                             .clickable(enabled = canYtAudio) {
+                                                maybeRequestDownloadNotificationPerm()
                                                 NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "m4a")
                                                 downloadsOptionsMode = false
                                             },
@@ -5021,6 +5124,7 @@ fun NanamiBrowserScreen(
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(if (canYtAudio) AccentPill else Color(0xFF14161C))
                                             .clickable(enabled = canYtAudio) {
+                                                maybeRequestDownloadNotificationPerm()
                                                 NanamiDownloadManager.startYouTubeDownload(context, effectiveUrl, effectiveTitle, "mp3")
                                                 downloadsOptionsMode = false
                                             },
@@ -5378,7 +5482,7 @@ fun NanamiBrowserScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         item {
-                            DrawerTabChip("← Back to Passwords", false, Modifier.fillMaxWidth()) {
+                            DrawerTabChip("← Back to Password Options", false, Modifier.fillMaxWidth()) {
                                 passwordSyncMode = false
                             }
                         }
@@ -8199,6 +8303,91 @@ private fun isLocalPdfUriMobile(ctx: Context, url: String): Boolean {
 }
 
 @Composable
+private fun AndroidWebViewMissingScreen(
+    onRetry: () -> Unit
+) {
+    val ctx = LocalContext.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0B0F))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(CardBg)
+                .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                "WebView not available",
+                color = TextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                "Nanami Browser could not find or does not have access to this device's Android System WebView.",
+                color = Color(0xFFD5D9E6),
+                fontSize = 13.sp,
+                lineHeight = 19.sp
+            )
+            Text(
+                "Install Android System WebView from the Google Play Store, or download Nanami Browser (with Engine), which includes a lightweight built-in engine.",
+                color = TextMuted,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF182742))
+                    .padding(12.dp)
+            ) {
+                Text(
+                    "Recommended: Unless needed, use the built-in WebView version to keep the browser lighter and consume fewer resources.",
+                    color = OneUiBlue,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            DrawerTabChip("Install WebView (Google Play Store)", true, Modifier.fillMaxWidth()) {
+                val openedMarket = runCatching {
+                    ctx.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.webview"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!openedMarket) {
+                    runCatching {
+                        ctx.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.webview"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            }
+            DrawerTabChip("Download Nanami Browser (with Engine)", false, Modifier.fillMaxWidth()) {
+                runCatching {
+                    ctx.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JmDemisana/nanami-browser/releases"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+            DrawerTabChip("Retry check", false, Modifier.fillMaxWidth(), onClick = onRetry)
+        }
+    }
+}
+
+@Composable
 private fun AndroidLocalPdfViewer(
     uriString: String,
     title: String,
@@ -8207,47 +8396,78 @@ private fun AndroidLocalPdfViewer(
     onClose: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val cfg = LocalConfiguration.current
+    val density = ctx.resources.displayMetrics.density.coerceAtLeast(1f)
+    val baseWidthPx = ((cfg.screenWidthDp * density) * 1.15f).toInt().coerceIn(720, 1440)
+    var zoomStep by remember(uriString) { mutableIntStateOf(0) } // 0=1x, 1=1.5x, 2=2x
+    val targetWidthPx = when (zoomStep) {
+        1 -> (baseWidthPx * 1.35f).toInt().coerceAtMost(1800)
+        2 -> (baseWidthPx * 1.7f).toInt().coerceAtMost(2160)
+        else -> baseWidthPx
+    }
+
     val renderLock = remember(uriString) { Any() }
+    val pageCache = remember(uriString) { LruCache<Int, Bitmap>(5) }
     var pfd by remember(uriString) { mutableStateOf<ParcelFileDescriptor?>(null) }
     var renderer by remember(uriString) { mutableStateOf<PdfRenderer?>(null) }
     val rendererClosed = remember(uriString) { AtomicBoolean(false) }
     var pageCount by remember(uriString) { mutableIntStateOf(0) }
     var loadError by remember(uriString) { mutableStateOf<String?>(null) }
 
-    DisposableEffect(uriString) {
+    LaunchedEffect(uriString) {
         rendererClosed.set(false)
-        var openedPfd: ParcelFileDescriptor? = null
-        var openedRenderer: PdfRenderer? = null
-        try {
-            val uri = Uri.parse(uriString)
-            openedPfd = if (uriString.startsWith("file://", ignoreCase = true)) {
-                val path = uri.path ?: throw IOException("Missing file path")
-                ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
-            } else {
-                ctx.contentResolver.openFileDescriptor(uri, "r")
-            }
-            if (openedPfd == null) {
-                loadError = "Could not open this PDF file."
-            } else {
-                openedRenderer = PdfRenderer(openedPfd)
-                pfd = openedPfd
-                renderer = openedRenderer
-                pageCount = openedRenderer.pageCount
-                loadError = if (openedRenderer.pageCount == 0) "This PDF has no pages." else null
-            }
-        } catch (e: Throwable) {
-            runCatching { openedRenderer?.close() }
-            runCatching { openedPfd?.close() }
-            loadError = e.message?.takeIf { it.isNotBlank() } ?: "Could not render this PDF file."
-        }
-        onDispose {
-            synchronized(renderLock) {
-                rendererClosed.set(true)
+        pageCache.evictAll()
+        val opened = withContext(Dispatchers.IO) {
+            var openedPfd: ParcelFileDescriptor? = null
+            var openedRenderer: PdfRenderer? = null
+            try {
+                val uri = Uri.parse(uriString)
+                openedPfd = if (uriString.startsWith("file://", ignoreCase = true)) {
+                    val path = uri.path ?: throw IOException("Missing file path")
+                    ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
+                } else {
+                    ctx.contentResolver.openFileDescriptor(uri, "r")
+                }
+                if (openedPfd == null) {
+                    Triple(null, null, "Could not open this PDF file.")
+                } else {
+                    openedRenderer = PdfRenderer(openedPfd)
+                    val err = if (openedRenderer.pageCount == 0) "This PDF has no pages." else null
+                    Triple(openedPfd, openedRenderer, err)
+                }
+            } catch (e: Throwable) {
                 runCatching { openedRenderer?.close() }
                 runCatching { openedPfd?.close() }
-                renderer = null
-                pfd = null
+                Triple(null, null, e.message?.takeIf { it.isNotBlank() } ?: "Could not render this PDF file.")
             }
+        }
+        if (rendererClosed.get()) {
+            withContext(Dispatchers.IO) {
+                runCatching { opened.second?.close() }
+                runCatching { opened.first?.close() }
+            }
+            return@LaunchedEffect
+        }
+        pfd = opened.first
+        renderer = opened.second
+        pageCount = opened.second?.pageCount ?: 0
+        loadError = opened.third
+    }
+
+    DisposableEffect(uriString) {
+        onDispose {
+            rendererClosed.set(true)
+            val rToClose = renderer
+            val pToClose = pfd
+            renderer = null
+            pfd = null
+            pageCache.evictAll()
+            Thread {
+                synchronized(renderLock) {
+                    runCatching { rToClose?.close() }
+                    runCatching { pToClose?.close() }
+                }
+            }.start()
         }
     }
 
@@ -8262,7 +8482,7 @@ private fun AndroidLocalPdfViewer(
                 .background(Color(0xFF161820))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (showMenuBtn) {
                 Box(
@@ -8283,6 +8503,31 @@ private fun AndroidLocalPdfViewer(
                         if (pageCount == 1) "PDF • 1 page" else "PDF • $pageCount pages",
                         color = TextMuted,
                         fontSize = 11.sp
+                    )
+                }
+            }
+            if (pageCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF232734))
+                        .clickable {
+                            zoomStep = (zoomStep + 1) % 3
+                            pageCache.evictAll()
+                        }
+                        .padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        when (zoomStep) {
+                            1 -> "1.5x"
+                            2 -> "2x"
+                            else -> "1x"
+                        },
+                        color = OneUiBlue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -8318,16 +8563,29 @@ private fun AndroidLocalPdfViewer(
                 }
             }
         } else {
-            val targetWidthPx = (ctx.resources.displayMetrics.widthPixels * 1.25f).toInt().coerceIn(720, 1600)
+            val hScroll = rememberScrollState()
+            val zoomFactor = when (zoomStep) {
+                1 -> 1.5f
+                2 -> 2.0f
+                else -> 1.0f
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(pageCount) { pageIdx ->
-                    var pageBitmap by remember(uriString, pageIdx) { mutableStateOf<Bitmap?>(null) }
-                    LaunchedEffect(uriString, pageIdx, activeRenderer) {
+                    var pageBitmap by remember(uriString, pageIdx, targetWidthPx) {
+                        mutableStateOf(pageCache.get(pageIdx))
+                    }
+                    LaunchedEffect(uriString, pageIdx, activeRenderer, targetWidthPx) {
+                        val cached = pageCache.get(pageIdx)
+                        if (cached != null) {
+                            pageBitmap = cached
+                            return@LaunchedEffect
+                        }
                         val bmp = withContext(Dispatchers.IO) {
+                            if (!currentCoroutineContext().isActive || rendererClosed.get()) return@withContext null
                             synchronized(renderLock) {
                                 if (rendererClosed.get()) return@synchronized null
                                 runCatching {
@@ -8344,11 +8602,21 @@ private fun AndroidLocalPdfViewer(
                                 }.getOrNull()
                             }
                         }
-                        pageBitmap = bmp
+                        if (bmp != null && !rendererClosed.get()) {
+                            pageCache.put(pageIdx, bmp)
+                            pageBitmap = bmp
+                        }
+                    }
+                    val cardModifier = if (zoomFactor > 1f) {
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(hScroll)
+                            .width((cfg.screenWidthDp * zoomFactor).dp)
+                    } else {
+                        Modifier.fillMaxWidth()
                     }
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
+                        modifier = cardModifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.White),
                         contentAlignment = Alignment.Center

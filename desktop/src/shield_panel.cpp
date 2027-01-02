@@ -160,6 +160,11 @@ ShieldPanel::ShieldPanel(ToggleSiteCallback onToggle, ToggleYouTubeCallback onTo
     : m_onToggle(std::move(onToggle)), m_onToggleYouTube(std::move(onToggleYouTube)), m_onToggleStealth(std::move(onToggleStealth)), m_onToggleSkipTimers(std::move(onToggleSkipTimers)), m_onUpdate(std::move(onUpdate)), m_onDismiss(std::move(onDismiss)) {}
 
 ShieldPanel::~ShieldPanel() {
+    if (m_hwnd) {
+        ResetOneUiTogglesForWindow(m_hwnd);
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_masterFont) DeleteObject(m_masterFont);
     if (m_titleFont) DeleteObject(m_titleFont);
@@ -175,7 +180,6 @@ ShieldPanel::~ShieldPanel() {
     if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
     if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
     if (m_thumbBrush) DeleteObject(m_thumbBrush);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int ShieldPanel::Scale(int px) const {
@@ -318,8 +322,8 @@ void ShieldPanel::ComputeLayout() {
     m_optionsEntryRect = { pad, y, w - pad, y + Scale(54) };
 }
 
-void ShieldPanel::DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const {
-    DrawOneUiToggleAnimated(m_hwnd, hdc, static_cast<uint64_t>(trackRc.top), trackRc, isOn, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
+void ShieldPanel::DrawOneUiSwitch(HDC hdc, uint64_t switchId, RECT trackRc, bool isOn) const {
+    DrawOneUiToggleAnimated(m_hwnd, hdc, switchId, trackRc, isOn, kOneUiBlue, kSwitchOffTrack, kThumbWhite, Scale(3));
 }
 
 void ShieldPanel::StartAuditForUrl(const std::wstring& url) {
@@ -485,7 +489,7 @@ void ShieldPanel::Paint(HDC screenDc) {
         DrawTextW(hdc, m_youtubeBlockOn ? L"Turn off if playback is blocked" : L"Off (YouTube ads allowed)", -1, &ytSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
         int ytSwY = m_youtubeRowRect.top + ((m_youtubeRowRect.bottom - m_youtubeRowRect.top) - ytSwH) / 2;
-        DrawOneUiSwitch(hdc, { ytSwX, ytSwY, ytSwX + ytSwW, ytSwY + ytSwH }, m_youtubeBlockOn);
+        DrawOneUiSwitch(hdc, 2, { ytSwX, ytSwY, ytSwX + ytSwW, ytSwY + ytSwH }, m_youtubeBlockOn);
 
         RECT insetDivSt{ m_groupRect.left + Scale(16), m_stealthRowRect.top, m_groupRect.right - Scale(16), m_stealthRowRect.top + 1 };
         FillRect(hdc, &insetDivSt, m_divBrush);
@@ -502,7 +506,7 @@ void ShieldPanel::Paint(HDC screenDc) {
         DrawTextW(hdc, m_stealthOn ? L"Hide adblock from site detectors" : L"Off (standard ad blocking)", -1, &stSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
         int stSwY = m_stealthRowRect.top + ((m_stealthRowRect.bottom - m_stealthRowRect.top) - ytSwH) / 2;
-        DrawOneUiSwitch(hdc, { ytSwX, stSwY, ytSwX + ytSwW, stSwY + ytSwH }, m_stealthOn);
+        DrawOneUiSwitch(hdc, 3, { ytSwX, stSwY, ytSwX + ytSwW, stSwY + ytSwH }, m_stealthOn);
 
         RECT insetDivTm{ m_groupRect.left + Scale(16), m_skipTimersRowRect.top, m_groupRect.right - Scale(16), m_skipTimersRowRect.top + 1 };
         FillRect(hdc, &insetDivTm, m_divBrush);
@@ -519,7 +523,7 @@ void ShieldPanel::Paint(HDC screenDc) {
         DrawTextW(hdc, m_skipTimersOn ? L"Fast-forward wait countdowns" : L"Off (normal wait timers)", -1, &tmSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
         int tmSwY = m_skipTimersRowRect.top + ((m_skipTimersRowRect.bottom - m_skipTimersRowRect.top) - ytSwH) / 2;
-        DrawOneUiSwitch(hdc, { ytSwX, tmSwY, ytSwX + ytSwW, tmSwY + ytSwH }, m_skipTimersOn);
+        DrawOneUiSwitch(hdc, 4, { ytSwX, tmSwY, ytSwX + ytSwW, tmSwY + ytSwH }, m_skipTimersOn);
 
         RECT insetDiv2{ m_groupRect.left + Scale(16), m_updateRowRect.top, m_groupRect.right - Scale(16), m_updateRowRect.top + 1 };
         FillRect(hdc, &insetDiv2, m_divBrush);
@@ -566,7 +570,7 @@ void ShieldPanel::Paint(HDC screenDc) {
         int swH = Scale(24);
         int swX = m_masterRect.right - Scale(16) - swW;
         int swY = m_masterRect.top + ((m_masterRect.bottom - m_masterRect.top) - swH) / 2;
-        DrawOneUiSwitch(hdc, { swX, swY, swX + swW, swY + swH }, isOn);
+        DrawOneUiSwitch(hdc, 1, { swX, swY, swX + swW, swY + swH }, isOn);
 
         // Compact Blocked on this page card
         FillSmoothRoundRect(hdc, m_statsRowRect, static_cast<float>(Scale(16)), kCardBg);
@@ -815,12 +819,14 @@ LRESULT ShieldPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 m_optionsMode = false;
                 m_scrollY = 0;
                 m_hovered = HitZone::None;
+                ResetOneUiTogglesForWindow(m_hwnd);
                 ComputeLayout();
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else if (hit == HitZone::OptionsEntry) {
                 m_optionsMode = true;
                 m_scrollY = 0;
                 m_hovered = HitZone::None;
+                ResetOneUiTogglesForWindow(m_hwnd);
                 ComputeLayout();
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else if (hit == HitZone::MasterToggle && !m_host.empty()) {

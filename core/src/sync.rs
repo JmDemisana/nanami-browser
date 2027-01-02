@@ -400,6 +400,32 @@ fn random_bytes_32() -> [u8; 32] {
         }
     }
 
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let mut os_rand = [0u8; 32];
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                os_rand.as_mut_ptr(),
+                os_rand.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            seed.extend_from_slice(&os_rand);
+        }
+    }
+
     let t0 = Instant::now();
     thread::yield_now();
     seed.extend_from_slice(&(t0.elapsed().as_nanos()).to_le_bytes());
@@ -564,6 +590,63 @@ fn parse_vault_beacon(raw: &str, src_ip: String) -> Option<VaultPeer> {
     })
 }
 
+#[cfg(windows)]
+fn bind_reusable_udp(port: u16) -> std::io::Result<UdpSocket> {
+    use std::os::windows::io::{FromRawSocket, RawSocket};
+    let _init = UdpSocket::bind("0.0.0.0:0");
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: u32,
+        sin_zero: [u8; 8],
+    }
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn socket(af: i32, sock_type: i32, protocol: i32) -> usize;
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        fn bind(s: usize, name: *const SockAddrIn, namelen: i32) -> i32;
+        fn closesocket(s: usize) -> i32;
+    }
+    const AF_INET: i32 = 2;
+    const SOCK_DGRAM: i32 = 2;
+    const IPPROTO_UDP: i32 = 17;
+    const SOL_SOCKET: i32 = 0xFFFF;
+    const SO_REUSEADDR: i32 = 0x0004;
+    const INVALID_SOCKET: usize = !0usize;
+
+    unsafe {
+        let s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if s == INVALID_SOCKET {
+            return UdpSocket::bind(("0.0.0.0", port));
+        }
+        let yes: i32 = 1;
+        let _ = setsockopt(
+            s,
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            (&yes as *const i32).cast::<u8>(),
+            std::mem::size_of::<i32>() as i32,
+        );
+        let addr = SockAddrIn {
+            sin_family: AF_INET as u16,
+            sin_port: port.to_be(),
+            sin_addr: 0,
+            sin_zero: [0; 8],
+        };
+        if bind(s, &addr, std::mem::size_of::<SockAddrIn>() as i32) != 0 {
+            closesocket(s);
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(UdpSocket::from_raw_socket(s as RawSocket))
+    }
+}
+
+#[cfg(not(windows))]
+fn bind_reusable_udp(port: u16) -> std::io::Result<UdpSocket> {
+    UdpSocket::bind(("0.0.0.0", port))
+}
+
 pub fn start_lan_sync(device_name: &str, platform: &str) {
     let mut should_spawn = false;
     if let Ok(mut st) = state().lock() {
@@ -586,10 +669,9 @@ pub fn start_lan_sync(device_name: &str, platform: &str) {
     let _ = thread::Builder::new()
         .name("nanami-lan-recv".to_string())
         .spawn(|| {
-            let bind_addr = format!("0.0.0.0:{LAN_DISCOVERY_PORT}");
             let mut buf = [0u8; 2048];
             loop {
-                match UdpSocket::bind(&bind_addr) {
+                match bind_reusable_udp(LAN_DISCOVERY_PORT) {
                     Ok(sock) => {
                         let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
                         loop {
@@ -976,9 +1058,7 @@ pub fn pull_vault_from_peer(ip: &str, port: u16, code: &str) -> Result<String, i
     let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
 
-    let mut reader = BufReader::new(stream.try_clone().map_err(|_| -3)?);
-    let mut challenge_line = String::new();
-    reader.read_line(&mut challenge_line).map_err(|_| -3)?;
+    let challenge_line = read_bounded_line(&stream, 1024).ok_or(-3)?;
     let mut cparts = challenge_line.trim().splitn(3, '|');
     if cparts.next() != Some("CHALLENGE") {
         return Err(-3);
@@ -999,8 +1079,7 @@ pub fn pull_vault_from_peer(ip: &str, port: u16, code: &str) -> Result<String, i
     stream.write_all(auth_msg.as_bytes()).map_err(|_| -3)?;
     let _ = stream.flush();
 
-    let mut resp_line = String::new();
-    reader.read_line(&mut resp_line).map_err(|_| -3)?;
+    let resp_line = read_bounded_line(&stream, 4 * 1024 * 1024).ok_or(-3)?;
     let resp = resp_line.trim();
     if resp.starts_with("ERR|WRONG_CODE") || resp.starts_with("ERR|EXPIRED") {
         return Err(-2);
@@ -1231,9 +1310,7 @@ pub fn push_vault_to_peer(ip: &str, port: u16, code: &str, creds_tsv: &str) -> R
     let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(8)));
 
-    let mut reader = BufReader::new(stream.try_clone().map_err(|_| -3)?);
-    let mut challenge_line = String::new();
-    reader.read_line(&mut challenge_line).map_err(|_| -3)?;
+    let challenge_line = read_bounded_line(&stream, 1024).ok_or(-3)?;
     let mut cparts = challenge_line.trim().splitn(3, '|');
     if cparts.next() != Some("CHALLENGE") {
         return Err(-3);
@@ -1257,8 +1334,7 @@ pub fn push_vault_to_peer(ip: &str, port: u16, code: &str, creds_tsv: &str) -> R
     stream.write_all(msg.as_bytes()).map_err(|_| -3)?;
     let _ = stream.flush();
 
-    let mut resp_line = String::new();
-    reader.read_line(&mut resp_line).map_err(|_| -3)?;
+    let resp_line = read_bounded_line(&stream, 1024).ok_or(-3)?;
     let resp = resp_line.trim();
     if resp.starts_with("OK|RECEIVED") {
         Ok(())

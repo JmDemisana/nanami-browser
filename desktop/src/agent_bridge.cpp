@@ -160,6 +160,11 @@ void AgentBridge::Start() {
     m_listenSock.store(static_cast<uintptr_t>(sock));
     m_port = chosenPort;
     m_token = GenerateHexToken();
+    if (!m_stopEvent) {
+        m_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    } else {
+        ResetEvent(m_stopEvent);
+    }
     m_running.store(true);
     WriteBridgeInfoFile();
     WriteWindowRegistryFile();
@@ -179,12 +184,17 @@ void AgentBridge::UpdateWindowMeta(const std::wstring& url, const std::wstring& 
 
 void AgentBridge::Stop() {
     if (!m_running.exchange(false)) return;
+    if (m_stopEvent) SetEvent(m_stopEvent);
     SOCKET s = static_cast<SOCKET>(m_listenSock.exchange(static_cast<uintptr_t>(INVALID_SOCKET)));
     if (s != INVALID_SOCKET) {
         closesocket(s);
     }
     if (m_thread.joinable()) {
         m_thread.join();
+    }
+    if (m_stopEvent) {
+        CloseHandle(m_stopEvent);
+        m_stopEvent = nullptr;
     }
     RemoveBridgeInfoFile();
 }
@@ -388,7 +398,13 @@ void AgentBridge::ServerLoop() {
 
         if (m_onDispatch && cmd->doneEvent) {
             m_onDispatch(cmd);
-            DWORD waitRes = WaitForSingleObject(cmd->doneEvent, 12000);
+            DWORD waitRes = WAIT_TIMEOUT;
+            if (m_stopEvent) {
+                HANDLE waitHandles[2] = { cmd->doneEvent, m_stopEvent };
+                waitRes = WaitForMultipleObjects(2, waitHandles, FALSE, 12000);
+            } else {
+                waitRes = WaitForSingleObject(cmd->doneEvent, 12000);
+            }
             if (waitRes == WAIT_OBJECT_0) {
                 std::string resp;
                 {
@@ -401,7 +417,11 @@ void AgentBridge::ServerLoop() {
                     std::lock_guard<std::mutex> lk(cmd->mtx);
                     cmd->timedOut = true;
                 }
-                SendHttpResponse(client, 504, "Gateway Timeout", "{\"error\":\"timeout\"}");
+                if (waitRes == WAIT_OBJECT_0 + 1) {
+                    SendHttpResponse(client, 503, "Service Unavailable", "{\"error\":\"closing\"}");
+                } else {
+                    SendHttpResponse(client, 504, "Gateway Timeout", "{\"error\":\"timeout\"}");
+                }
             }
         } else {
             SendHttpResponse(client, 500, "Internal Server Error", "{\"error\":\"dispatch_failed\"}");

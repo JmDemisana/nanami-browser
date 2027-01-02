@@ -1,6 +1,7 @@
 #include "default_browser.h"
 
 #include <shellapi.h>
+#include <shlobj.h>
 #include <string>
 
 namespace {
@@ -74,9 +75,31 @@ bool RegisterDefaultBrowserHKCU() {
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".svg", L"NanamiBrowserHTML");
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\NanamiBrowser\\Capabilities\\FileAssociations", L".pdf", L"NanamiBrowserPDF");
 
+    // OpenWithProgids so Windows Explorer right-click "Open with" lists Nanami Browser for HTML & PDF
+    const wchar_t* htmlExts[] = { L".htm", L".html", L".shtml", L".xhtml", L".mht", L".mhtml", L".svg" };
+    for (const wchar_t* ext : htmlExts) {
+        ok &= WriteRegString(HKEY_CURRENT_USER, (std::wstring(L"Software\\Classes\\") + ext + L"\\OpenWithProgids").c_str(), L"NanamiBrowserHTML", L"");
+    }
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\.pdf\\OpenWithProgids", L"NanamiBrowserPDF", L"");
+
+    // Windows 10 StartMenuInternet browser discovery hook
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser", nullptr, L"Nanami Browser");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\DefaultIcon", nullptr, iconLoc);
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\shell\\open\\command", nullptr, L"\"" + exePath + L"\"");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\Capabilities", L"ApplicationName", L"Nanami Browser");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\Capabilities", L"ApplicationDescription", L"Minimal, ultra light personal browser");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\Capabilities", L"ApplicationIcon", iconLoc);
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\Capabilities\\URLAssociations", L"http", L"NanamiBrowserURL");
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\Capabilities\\URLAssociations", L"https", L"NanamiBrowserURL");
+    for (const wchar_t* ext : htmlExts) {
+        ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\Capabilities\\FileAssociations", ext, L"NanamiBrowserHTML");
+    }
+    ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\Clients\\StartMenuInternet\\NanamiBrowser\\Capabilities\\FileAssociations", L".pdf", L"NanamiBrowserPDF");
+
     // RegisteredApplications entry
     ok &= WriteRegString(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"Nanami Browser", L"Software\\NanamiBrowser\\Capabilities");
 
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return ok;
 }
 

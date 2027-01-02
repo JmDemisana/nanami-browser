@@ -59,6 +59,11 @@ ExtensionsPanel::ExtensionsPanel(
       m_onDismiss(std::move(onDismiss)) {}
 
 ExtensionsPanel::~ExtensionsPanel() {
+    if (m_hwnd) {
+        ResetOneUiTogglesForWindow(m_hwnd);
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
@@ -69,7 +74,6 @@ ExtensionsPanel::~ExtensionsPanel() {
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_editBrush) DeleteObject(m_editBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int ExtensionsPanel::Scale(int px) const {
@@ -309,6 +313,10 @@ void ExtensionsPanel::Show(int railWidthPx, std::vector<ExtensionEntry> extensio
     m_hoveredBtn = 0;
     m_hoveredRow = -1;
     m_hoveredRowAction = 0;
+    if (!m_busy) {
+        m_statusText.clear();
+        m_statusIsError = false;
+    }
     m_isHiding = false;
     Reposition(railWidthPx);
 
@@ -492,7 +500,7 @@ void ExtensionsPanel::Paint(HDC hdc) {
         RECT emptySub{ Scale(26), emptyTitle.bottom + Scale(6), w - Scale(26), emptyTitle.bottom + Scale(90) };
         DrawTextW(
             mem,
-            L"Browse the Chrome Web Store, paste an extension URL or ID above, or load an unpacked folder. Extensions stay tidy inside this panel.",
+            L"Open Extension Options below to browse the Chrome Web Store, paste an extension URL or ID, or load an unpacked folder.",
             -1,
             &emptySub,
             DT_CENTER | DT_TOP | DT_WORDBREAK | DT_NOPREFIX
@@ -725,6 +733,7 @@ LRESULT ExtensionsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
 
         case WM_MOUSEWHEEL: {
+            if (m_optionsMode) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
             if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
@@ -802,6 +811,7 @@ LRESULT ExtensionsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     m_hoveredBtn = 0;
                     ComputeLayout();
                     LayoutUrlEdit();
+                    SetFocus(m_hwnd);
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
@@ -817,6 +827,7 @@ LRESULT ExtensionsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         m_suppressDeactivate = false;
                         if (IsVisible()) {
                             SetForegroundWindow(m_hwnd);
+                            SetFocus(m_hwnd);
                             InvalidateRect(m_hwnd, nullptr, FALSE);
                         }
                     }

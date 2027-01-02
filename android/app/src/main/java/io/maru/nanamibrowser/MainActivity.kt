@@ -122,7 +122,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        startActivity(intent)
+        runCatching {
+            startActivity(intent)
+        }.onFailure {
+            if (!url.isNullOrBlank()) {
+                val fallback = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                    putExtra(EXTRA_URL, url)
+                }
+                runCatching { startActivity(fallback) }
+            }
+        }
     }
 
     private fun openDefaultBrowserSettings() {

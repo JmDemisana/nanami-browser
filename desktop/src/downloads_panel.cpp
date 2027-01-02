@@ -1,4 +1,5 @@
 #include "downloads_panel.h"
+#include "browser_store.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -7,6 +8,7 @@ namespace {
 
 constexpr wchar_t kDownloadsPanelClass[] = L"NanamiDownloadsSlideout";
 constexpr UINT_PTR kLiveRefreshTimerId = 901;
+constexpr UINT_PTR kCopyResetTimerId = 902;
 
 constexpr COLORREF kPanelBg = RGB(0x0D, 0x0E, 0x12);
 constexpr COLORREF kCardBg = RGB(0x19, 0x1B, 0x22);
@@ -110,6 +112,10 @@ DownloadsPanel::DownloadsPanel(
       m_onDismiss(std::move(onDismiss)) {}
 
 DownloadsPanel::~DownloadsPanel() {
+    if (m_hwnd) {
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_subFont) DeleteObject(m_subFont);
@@ -118,7 +124,6 @@ DownloadsPanel::~DownloadsPanel() {
     if (m_cardIconFont) DeleteObject(m_cardIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int DownloadsPanel::Scale(int px) const {
@@ -259,6 +264,13 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
     m_seedOnWifi = m_manager.IsSeedTorrentsOnWifiEnabled();
     m_singleNode = m_manager.IsSingleNodeModeEnabled();
     m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
+    m_askLocation = LoadAskDownloadLocation();
+    {
+        std::wstring activeDir = m_manager.GetDownloadsFolder();
+        std::wstring customDir = LoadCustomDownloadsFolder();
+        m_downloadFolderPath = activeDir;
+        m_hasCustomFolder = !customDir.empty() && _wcsicmp(customDir.c_str(), activeDir.c_str()) == 0;
+    }
     m_items = m_manager.GetSnapshots();
     m_optionsMode = false;
     m_optionsScroll = 0;
@@ -266,6 +278,8 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
     m_hoveredSpecial = 0;
     m_hoveredCard = -1;
     m_hoveredCardBtn = -1;
+    m_copiedCardId = 0;
+    KillTimer(m_hwnd, kCopyResetTimerId);
     m_isHiding = false;
     Reposition(railWidthPx);
 
@@ -282,7 +296,42 @@ void DownloadsPanel::RefreshLive() {
     m_seedOnWifi = m_manager.IsSeedTorrentsOnWifiEnabled();
     m_singleNode = m_manager.IsSingleNodeModeEnabled();
     m_seedNetOk = m_manager.IsWifiUnmeteredForSeeding();
+    m_askLocation = LoadAskDownloadLocation();
+    {
+        std::wstring activeDir = m_manager.GetDownloadsFolder();
+        std::wstring customDir = LoadCustomDownloadsFolder();
+        m_downloadFolderPath = activeDir;
+        m_hasCustomFolder = !customDir.empty() && _wcsicmp(customDir.c_str(), activeDir.c_str()) == 0;
+    }
     m_items = m_manager.GetSnapshots();
+    ComputeLayout();
+    // Re-hit-test cursor so hover tooltips never stick on wrong buttons after status/order updates
+    if (!m_optionsMode && m_hoveredCard >= 0) {
+        POINT pt{};
+        if (GetCursorPos(&pt) && ScreenToClient(m_hwnd, &pt)) {
+            int newCard = -1;
+            int newBtn = -1;
+            if (pt.x >= m_listViewport.left && pt.x <= m_listViewport.right &&
+                pt.y >= m_listViewport.top && pt.y <= m_listViewport.bottom) {
+                for (size_t i = 0; i < m_cards.size(); ++i) {
+                    for (size_t k = 0; k < m_cards[i].actions.size(); ++k) {
+                        const RECT& r = m_cards[i].actions[k].rect;
+                        if (pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom) {
+                            newCard = static_cast<int>(i);
+                            newBtn = static_cast<int>(k);
+                            break;
+                        }
+                    }
+                    if (newCard >= 0) break;
+                }
+            }
+            m_hoveredCard = newCard;
+            m_hoveredCardBtn = newBtn;
+        } else {
+            m_hoveredCard = -1;
+            m_hoveredCardBtn = -1;
+        }
+    }
     UpdateTimerState();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -291,6 +340,8 @@ void DownloadsPanel::Hide() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_isHiding) return;
     m_isHiding = true;
     KillTimer(m_hwnd, kLiveRefreshTimerId);
+    KillTimer(m_hwnd, kCopyResetTimerId);
+    m_copiedCardId = 0;
     m_lastHideTick = GetTickCount64();
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
@@ -938,6 +989,10 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         case WM_TIMER:
             if (wParam == kLiveRefreshTimerId) {
                 RefreshLive();
+            } else if (wParam == kCopyResetTimerId) {
+                KillTimer(hwnd, kCopyResetTimerId);
+                m_copiedCardId = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
 
@@ -1061,6 +1116,7 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         m_suppressDeactivate = false;
                         if (IsVisible()) {
                             SetForegroundWindow(m_hwnd);
+                            SetFocus(m_hwnd);
                             ComputeLayout();
                             InvalidateRect(m_hwnd, nullptr, FALSE);
                         }
@@ -1133,6 +1189,7 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         if (!inRect(act.rect)) continue;
                         if (act.actionKind == 8) {
                             m_copiedCardId = c.id;
+                            SetTimer(hwnd, kCopyResetTimerId, 1600, nullptr);
                             InvalidateRect(hwnd, nullptr, FALSE);
                             if (m_onAction) m_onAction(c.id, 8);
                             return 0;

@@ -36,6 +36,11 @@ HistoryPanel::HistoryPanel(
       m_onDismiss(std::move(onDismiss)) {}
 
 HistoryPanel::~HistoryPanel() {
+    if (m_hwnd) {
+        ResetOneUiTogglesForWindow(m_hwnd);
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_tabFont) DeleteObject(m_tabFont);
     if (m_titleFont) DeleteObject(m_titleFont);
@@ -49,7 +54,6 @@ HistoryPanel::~HistoryPanel() {
     if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
     if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
     if (m_thumbBrush) DeleteObject(m_thumbBrush);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int HistoryPanel::Scale(int px) const {
@@ -181,6 +185,7 @@ void HistoryPanel::Show(int railWidthPx, const std::vector<HistoryEntry>& histor
     m_hoveredSpecial = 0;
     m_isHiding = false;
     Reposition(railWidthPx);
+    ResetOneUiTogglesForWindow(m_hwnd);
 
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
     if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);

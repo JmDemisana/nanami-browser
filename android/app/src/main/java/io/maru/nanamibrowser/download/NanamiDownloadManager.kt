@@ -42,9 +42,11 @@ import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 enum class AndroidDownloadStatus {
     Connecting, Downloading, Paused, Completed, Failed, Canceled
@@ -94,7 +96,7 @@ object NanamiDownloadManager {
     private val nextId = AtomicInteger(1)
     private val initialized = AtomicBoolean(false)
     private val ytInitLock = Any()
-    private val ytUpdateLock = Any()
+    private val ytExecLock = ReentrantReadWriteLock()
     @Volatile private var ytInitialized = false
 
     private class SegmentRuntime(val start: Long, endInitial: Long) {
@@ -136,6 +138,12 @@ object NanamiDownloadManager {
         @Volatile var fileMissing: Boolean = false
         val segsLock = Any()
         val segments = mutableListOf<SegmentRuntime>()
+        val activeConns: MutableSet<HttpURLConnection> = Collections.synchronizedSet(HashSet())
+
+        fun abortActiveConnections() {
+            val snap = synchronized(activeConns) { activeConns.toList() }
+            snap.forEach { runCatching { it.disconnect() } }
+        }
     }
 
     private val tasksLock = Any()
@@ -159,6 +167,10 @@ object NanamiDownloadManager {
     private val _onWifiNetwork = MutableStateFlow(true)
     val onWifiNetwork: StateFlow<Boolean> = _onWifiNetwork.asStateFlow()
     private val lastServiceActive = AtomicBoolean(false)
+
+    fun onServiceStopped() {
+        lastServiceActive.set(false)
+    }
 
     fun setSingleNodeDownload(context: Context, enabled: Boolean) {
         val appCtx = context.applicationContext
@@ -471,7 +483,9 @@ object NanamiDownloadManager {
                         userAgent = "",
                         cookieHeader = "",
                         autoOpenWhenDone = false,
-                        ytFormat = o.optString("ytFormat", "")
+                        ytFormat = o.optString("ytFormat", ""),
+                        customDestUri = o.optString("customDestUri", ""),
+                        hasCustomFilename = o.optBoolean("hasCustomFilename", false)
                     ).apply {
                         status = st
                         totalBytes.set(total)
@@ -531,6 +545,8 @@ object NanamiDownloadManager {
                         put("downloadedBytes", t.downloadedBytes.get())
                         put("supportsRanges", t.supportsRanges.get())
                         put("ytFormat", t.ytFormat)
+                        put("customDestUri", t.customDestUri)
+                        put("hasCustomFilename", t.hasCustomFilename)
                         if (t.ytFormat.isBlank() &&
                             (t.status == AndroidDownloadStatus.Connecting ||
                                 t.status == AndroidDownloadStatus.Downloading ||
@@ -669,10 +685,20 @@ object NanamiDownloadManager {
         val list = synchronized(tasksLock) {
             tasks.map { t ->
                 val dispPath = when {
-                    t.mediaUri.isNotBlank() && t.mediaUri.contains("com.android.externalstorage.documents") ->
-                        "${_downloadFolderLabel.value} / ${t.filename}"
-                    t.mediaUri.isNotBlank() ->
-                        "/storage/emulated/0/Download/${t.filename}"
+                    t.mediaUri.isNotBlank() && t.mediaUri.startsWith("content://", ignoreCase = true) -> {
+                        val u = runCatching { Uri.parse(t.mediaUri) }.getOrNull()
+                        val docId = u?.let { runCatching { DocumentsContract.getDocumentId(it) }.getOrNull() }.orEmpty()
+                        when {
+                            docId.contains(":") -> {
+                                val parts = docId.split(":", limit = 2)
+                                val rel = parts.getOrNull(1).orEmpty().trim('/')
+                                if (rel.isNotBlank()) "/storage/emulated/0/$rel" else t.filename
+                            }
+                            t.mediaUri.contains("media/external/downloads", ignoreCase = true) ->
+                                "/storage/emulated/0/Download/${t.filename}"
+                            else -> t.filename
+                        }
+                    }
                     else -> t.filePath
                 }
                 val segSnaps = synchronized(t.segsLock) {
@@ -780,6 +806,11 @@ object NanamiDownloadManager {
             tasks.firstOrNull { it.id == id && it.ytFormat.isBlank() }
         } ?: return false
         task.pauseRequested.set(true)
+        task.abortActiveConnections()
+        if (task.fileMissing) {
+            task.mediaUri = ""
+            task.customDestUri = ""
+        }
         task.url = newUrl
         task.finalUrl = newUrl
         if (newSourcePageUrl.isNotBlank()) task.sourcePageUrl = newSourcePageUrl
@@ -855,7 +886,10 @@ object NanamiDownloadManager {
     }
 
     private fun ensureYoutubeDlUpdated(appCtx: Context, force: Boolean, onStatus: (String) -> Unit): Boolean {
-        synchronized(ytUpdateLock) {
+        val wlock = ytExecLock.writeLock()
+        // Never delete ytdlpDir while another concurrent YouTube download is running
+        if (!wlock.tryLock()) return false
+        return try {
             val prefs = appCtx.getSharedPreferences("nanami_browser", Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
             val lastCheck = prefs.getLong("ytdlp_last_update_ms", 0L)
@@ -876,7 +910,9 @@ object NanamiDownloadManager {
             if (updatedOk) {
                 prefs.edit().putLong("ytdlp_last_update_ms", System.currentTimeMillis()).apply()
             }
-            return updatedOk
+            updatedOk
+        } finally {
+            wlock.unlock()
         }
     }
 
@@ -896,6 +932,8 @@ object NanamiDownloadManager {
     }
 
     private fun launchYouTubeTask(appCtx: Context, task: TaskRuntime) {
+        if (!task.running.compareAndSet(false, true)) return
+        task.status = AndroidDownloadStatus.Connecting
         scope.launch {
             task.pauseRequested.set(false)
             task.cancelRequested.set(false)
@@ -911,6 +949,7 @@ object NanamiDownloadManager {
 
             val workDir = File(appCtx.cacheDir, "ytdl_${task.id}_${System.currentTimeMillis()}").apply { mkdirs() }
             val ytdlpCacheDir = File(appCtx.cacheDir, "ytdlp_cache").apply { mkdirs() }
+            val retryCacheDir = File(workDir, "cache").apply { mkdirs() }
             try {
                 ensureYoutubeDlReady(appCtx)
                 if (task.cancelRequested.get()) {
@@ -953,7 +992,7 @@ object NanamiDownloadManager {
                         addOption("--match-filter", "!is_live")
                         addOption("--retries", "3")
                         addOption("--fragment-retries", "3")
-                        addOption("--cache-dir", ytdlpCacheDir.absolutePath)
+                        addOption("--cache-dir", if (attemptIdx == 1) ytdlpCacheDir.absolutePath else retryCacheDir.absolutePath)
                         addOption("--remote-components", "ejs:github")
                         if (forceIpv4) addOption("-4")
                         if (!playerClients.isNullOrBlank()) {
@@ -980,6 +1019,8 @@ object NanamiDownloadManager {
                     }
 
                     var lastYtPublishMs = 0L
+                    val rlock = ytExecLock.readLock()
+                    rlock.lock()
                     return try {
                         YoutubeDL.getInstance().execute(req, attemptPid) { progress, _, line ->
                             if (task.cancelRequested.get()) return@execute
@@ -1005,6 +1046,8 @@ object NanamiDownloadManager {
                         null
                     } catch (err: Throwable) {
                         err
+                    } finally {
+                        rlock.unlock()
                     }
                 }
 
@@ -1014,7 +1057,7 @@ object NanamiDownloadManager {
                 if (attemptErr != null && !liveRejected && !task.cancelRequested.get()) {
                     val errText = attemptErr.message.orEmpty()
                     if (isRetryableYouTubeErrorMobile(errText)) {
-                        runCatching { ytdlpCacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+                        runCatching { retryCacheDir.listFiles()?.forEach { it.deleteRecursively() } }
                         if (!updatedThisRun) {
                             updatedThisRun = ensureYoutubeDlUpdated(appCtx, force = true) { st ->
                                 task.statusDetail = st
@@ -1030,7 +1073,7 @@ object NanamiDownloadManager {
                             )
                         }
                         if (attemptErr != null && !liveRejected && !task.cancelRequested.get()) {
-                            runCatching { ytdlpCacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+                            runCatching { retryCacheDir.listFiles()?.forEach { it.deleteRecursively() } }
                             attemptErr = runAttempt(
                                 3,
                                 "Retrying YouTube (alternate client)...",
@@ -1071,16 +1114,12 @@ object NanamiDownloadManager {
 
                     val size = destFile.length()
                     task.filename = destFile.name
+                    task.mimeType = guessMime(destFile.name).ifBlank { task.mimeType }
                     task.filePath = destFile.absolutePath
                     task.totalBytes.set(size)
                     task.downloadedBytes.set(size)
                     task.statusDetail = ""
-                    val exportedUri = exportToPublicDownloads(appCtx, destFile, destFile.name, task.mimeType)
-                    task.mediaUri = exportedUri
-                    if (exportedUri.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        runCatching { destFile.delete() }
-                        task.filePath = ""
-                    }
+                    exportCompletedTaskFile(appCtx, task, destFile, isApkFile = false)
                     task.fileMissing = false
                     task.status = AndroidDownloadStatus.Completed
                 }
@@ -1098,6 +1137,7 @@ object NanamiDownloadManager {
             } finally {
                 task.processId = ""
                 task.speedBytesPerSec = 0.0
+                task.running.set(false)
                 runCatching { workDir.deleteRecursively() }
                 saveHistory(appCtx)
                 publishSnapshots()
@@ -1115,7 +1155,10 @@ object NanamiDownloadManager {
             return
         }
         synchronized(tasksLock) {
-            tasks.firstOrNull { it.id == id }?.pauseRequested?.set(true)
+            tasks.firstOrNull { it.id == id }?.let { t ->
+                t.pauseRequested.set(true)
+                t.abortActiveConnections()
+            }
         }
     }
 
@@ -1159,17 +1202,26 @@ object NanamiDownloadManager {
             }
             return
         }
+        var staleCustomUri = ""
         synchronized(tasksLock) {
             val t = tasks.firstOrNull { it.id == id } ?: return@synchronized
             t.cancelRequested.set(true)
+            t.abortActiveConnections()
             if (t.processId.isNotBlank()) {
                 runCatching { YoutubeDL.getInstance().destroyProcessById(t.processId) }
+            }
+            if (t.status != AndroidDownloadStatus.Completed && t.customDestUri.isNotBlank()) {
+                staleCustomUri = t.customDestUri
+                t.customDestUri = ""
             }
             if (t.status == AndroidDownloadStatus.Paused) {
                 t.status = AndroidDownloadStatus.Canceled
                 runCatching { if (t.partPath.isNotBlank()) File(t.partPath).delete() }
                 runCatching { if (t.filePath.isNotBlank()) File(t.filePath).delete() }
             }
+        }
+        if (staleCustomUri.isNotBlank()) {
+            runCatching { DocumentsContract.deleteDocument(appCtx.contentResolver, Uri.parse(staleCustomUri)) }
         }
         saveHistory(appCtx)
         publishSnapshots()
@@ -1191,6 +1243,10 @@ object NanamiDownloadManager {
         if (task.status == AndroidDownloadStatus.Connecting || task.status == AndroidDownloadStatus.Downloading) return
         val wasFailed = (task.status == AndroidDownloadStatus.Failed)
         task.errorMessage = ""
+        if (task.fileMissing) {
+            task.mediaUri = ""
+            task.customDestUri = ""
+        }
         if (task.ytFormat.isNotBlank()) {
             task.downloadedBytes.set(0)
             synchronized(task.segsLock) { task.segments.clear() }
@@ -1224,21 +1280,27 @@ object NanamiDownloadManager {
             return
         }
         var partToDelete = ""
+        var staleCustomUri = ""
         synchronized(tasksLock) {
             val idx = tasks.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val t = tasks[idx]
                 t.cancelRequested.set(true)
+                t.abortActiveConnections()
                 if (t.processId.isNotBlank()) {
                     runCatching { YoutubeDL.getInstance().destroyProcessById(t.processId) }
                 }
                 if (t.status != AndroidDownloadStatus.Completed) {
                     partToDelete = t.partPath.ifBlank { if (t.filePath.isNotBlank()) "${t.filePath}.part" else "" }
+                    if (t.customDestUri.isNotBlank()) staleCustomUri = t.customDestUri
                 }
                 tasks.removeAt(idx)
             }
         }
         if (partToDelete.isNotBlank()) runCatching { File(partToDelete).delete() }
+        if (staleCustomUri.isNotBlank()) {
+            runCatching { DocumentsContract.deleteDocument(appCtx.contentResolver, Uri.parse(staleCustomUri)) }
+        }
         saveHistory(appCtx)
         publishSnapshots()
     }
@@ -1688,6 +1750,7 @@ object NanamiDownloadManager {
                                             cookieHeader = task.cookieHeader,
                                             rangeHeader = reqRange
                                         )
+                                        task.activeConns.add(conn)
                                         val code = conn.responseCode
                                         val statusOk = if (multiSegment) (code == 206) else (code in 200..299)
                                         if (multiSegment && !statusOk) {
@@ -1704,9 +1767,19 @@ object NanamiDownloadManager {
                                                 seg.downloaded.set(0L)
                                                 task.downloadedBytes.set(0L)
                                             }
-                                            if (!multiSegment && (task.totalBytes.get() <= 0 || restartedFromZero || forceSingleFallback)) {
+                                            if (!multiSegment) {
                                                 val cl = conn.contentLengthLong
-                                                if (cl > 0) task.totalBytes.set(cl)
+                                                if (code == 200 && (task.totalBytes.get() <= 0 || restartedFromZero || forceSingleFallback)) {
+                                                    if (cl > 0) task.totalBytes.set(cl)
+                                                } else if (code == 206 && task.totalBytes.get() <= 0) {
+                                                    val crTotal = conn.getHeaderField("Content-Range").orEmpty()
+                                                        .substringAfter('/', "").trim().toLongOrNull() ?: -1L
+                                                    if (crTotal > 0) {
+                                                        task.totalBytes.set(crTotal)
+                                                    } else if (cl > 0) {
+                                                        task.totalBytes.set(resumePos + cl)
+                                                    }
+                                                }
                                                 if (useSingleFresh && code == 200) {
                                                     val ar = conn.getHeaderField("Accept-Ranges").orEmpty().lowercase()
                                                     if (ar.contains("bytes")) {
@@ -1764,7 +1837,10 @@ object NanamiDownloadManager {
                                     } catch (_: Throwable) {
                                         attemptOk = false
                                     } finally {
-                                        conn?.disconnect()
+                                        if (conn != null) {
+                                            task.activeConns.remove(conn)
+                                            conn.disconnect()
+                                        }
                                     }
 
                                     if (attemptOk) {
@@ -1862,29 +1938,7 @@ object NanamiDownloadManager {
                         if (task.filePath.isNotBlank()) {
                             val srcFile = File(task.filePath)
                             val isApkFile = task.filename.endsWith(".apk", ignoreCase = true)
-                            if (task.customDestUri.isNotBlank()) {
-                                val copied = exportToCustomUri(appCtx, srcFile, task.customDestUri)
-                                if (copied) {
-                                    task.mediaUri = task.customDestUri
-                                    if (!isApkFile) {
-                                        runCatching { srcFile.delete() }
-                                        task.filePath = ""
-                                    }
-                                }
-                            } else if (!isApkFile) {
-                                val customTree = _customDownloadTreeUri.value
-                                val exportedUri = if (customTree.isNotBlank()) {
-                                    exportToSafTree(appCtx, customTree, srcFile, task.filename, task.mimeType)
-                                        .ifBlank { exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType) }
-                                } else {
-                                    exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType)
-                                }
-                                task.mediaUri = exportedUri
-                                if (exportedUri.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    runCatching { srcFile.delete() }
-                                    task.filePath = ""
-                                }
-                            }
+                            exportCompletedTaskFile(appCtx, task, srcFile, isApkFile)
                         }
                     }
                 }
@@ -1903,54 +1957,92 @@ object NanamiDownloadManager {
             }
     }
 
+    private fun exportCompletedTaskFile(appCtx: Context, task: TaskRuntime, srcFile: File, isApkFile: Boolean) {
+        if (!srcFile.exists()) return
+        if (task.customDestUri.isNotBlank()) {
+            val copied = exportToCustomUri(appCtx, srcFile, task.customDestUri)
+            if (copied) {
+                task.mediaUri = task.customDestUri
+                if (!isApkFile) {
+                    runCatching { srcFile.delete() }
+                    task.filePath = ""
+                }
+                return
+            }
+        }
+        if (isApkFile) return
+        val customTree = _customDownloadTreeUri.value
+        val exportedUri = if (customTree.isNotBlank()) {
+            exportToSafTree(appCtx, customTree, srcFile, task.filename, task.mimeType)
+                .ifBlank { exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType) }
+        } else {
+            exportToPublicDownloads(appCtx, srcFile, task.filename, task.mimeType)
+        }
+        task.mediaUri = exportedUri
+        if (exportedUri.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { srcFile.delete() }
+            task.filePath = ""
+        }
+    }
+
     private fun exportToCustomUri(context: Context, src: File, destUriStr: String): Boolean {
         if (!src.exists() || destUriStr.isBlank()) return false
         return runCatching {
             val uri = Uri.parse(destUriStr)
-            context.contentResolver.openOutputStream(uri, "w")?.use { out ->
-                src.inputStream().use { inp -> inp.copyTo(out) }
-            } ?: return false
+            val out = context.contentResolver.openOutputStream(uri, "w") ?: return false
+            out.use { o -> src.inputStream().use { inp -> inp.copyTo(o) } }
             true
         }.getOrDefault(false)
     }
 
     private fun exportToSafTree(context: Context, treeUriStr: String, src: File, filename: String, mimeType: String): String {
         if (!src.exists() || treeUriStr.isBlank()) return ""
-        return runCatching {
+        var docUri: Uri? = null
+        return try {
             val treeUri = Uri.parse(treeUriStr)
             val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-            val docUri = DocumentsContract.createDocument(
+            docUri = DocumentsContract.createDocument(
                 context.contentResolver,
                 parentDocUri,
                 mimeType.ifBlank { "application/octet-stream" },
                 filename
             ) ?: return ""
-            context.contentResolver.openOutputStream(docUri, "w")?.use { out ->
-                src.inputStream().use { inp -> inp.copyTo(out) }
-            }
+            val out = context.contentResolver.openOutputStream(docUri, "w")
+                ?: throw IllegalStateException("Null SAF output stream")
+            out.use { o -> src.inputStream().use { inp -> inp.copyTo(o) } }
             docUri.toString()
-        }.getOrDefault("")
+        } catch (_: Throwable) {
+            if (docUri != null) {
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, docUri) }
+            }
+            ""
+        }
     }
 
     private fun exportToPublicDownloads(context: Context, src: File, filename: String, mimeType: String): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !src.exists()) return ""
-        return runCatching {
+        val resolver = context.contentResolver
+        var uri: Uri? = null
+        return try {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, filename)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return ""
-            resolver.openOutputStream(uri)?.use { out ->
-                src.inputStream().use { inp -> inp.copyTo(out) }
-            }
+            uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return ""
+            val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("Null MediaStore output stream")
+            out.use { o -> src.inputStream().use { inp -> inp.copyTo(o) } }
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             uri.toString()
-        }.getOrDefault("")
+        } catch (_: Throwable) {
+            if (uri != null) {
+                runCatching { resolver.delete(uri, null, null) }
+            }
+            ""
+        }
     }
 
     private data class ProbeResult(
@@ -1974,9 +2066,9 @@ object NanamiDownloadManager {
     ): HttpURLConnection {
         val initialOrigin = urlOriginKey(urlStr)
         var current = urlStr
-        repeat(8) {
-            val sameOrigin = initialOrigin.isNotEmpty() && urlOriginKey(current) == initialOrigin
-            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+        fun buildConn(targetUrl: String): HttpURLConnection {
+            val sameOrigin = initialOrigin.isNotEmpty() && urlOriginKey(targetUrl) == initialOrigin
+            return (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 15000
                 readTimeout = 45000
@@ -1984,17 +2076,20 @@ object NanamiDownloadManager {
                 if (sameOrigin && cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
                 if (!rangeHeader.isNullOrBlank()) setRequestProperty("Range", rangeHeader)
             }
+        }
+        repeat(8) {
+            val conn = buildConn(current)
             val code = conn.responseCode
             if (code in 300..399) {
                 val loc = conn.getHeaderField("Location")
-                conn.disconnect()
                 if (loc.isNullOrBlank()) return conn
+                conn.disconnect()
                 current = URL(URL(current), loc).toString()
             } else {
                 return conn
             }
         }
-        return (URL(current).openConnection() as HttpURLConnection)
+        return buildConn(current)
     }
 
     private fun probeUrl(url: String, userAgent: String, cookieHeader: String): ProbeResult {

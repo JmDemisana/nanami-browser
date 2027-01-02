@@ -59,6 +59,11 @@ TranslatePanel::TranslatePanel(
       m_onDismiss(std::move(onDismiss)) {}
 
 TranslatePanel::~TranslatePanel() {
+    if (m_hwnd) {
+        ResetOneUiTogglesForWindow(m_hwnd);
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_masterFont) DeleteObject(m_masterFont);
     if (m_sectionFont) DeleteObject(m_sectionFont);
@@ -67,7 +72,6 @@ TranslatePanel::~TranslatePanel() {
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int TranslatePanel::Scale(int px) const {
@@ -189,6 +193,7 @@ void TranslatePanel::Show(int railWidthPx, const std::wstring& host, bool transl
     m_scrollOffset = 0;
     m_isHiding = false;
     Reposition(railWidthPx);
+    ResetOneUiTogglesForWindow(m_hwnd);
 
     AnimateWindow(m_hwnd, 110, AW_SLIDE | (m_rightSide ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE));
     if (!IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_SHOW);

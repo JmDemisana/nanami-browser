@@ -494,6 +494,18 @@ fn try_resolve_local_file_url(raw: &str) -> Option<String> {
         return Some(out);
     }
 
+    // Strip Windows extended-length path prefixes (\\?\UNC\... and \\?\C:\...)
+    let mut owned_norm = String::new();
+    let candidate = if candidate.as_bytes().get(..8).map(|b| b.eq_ignore_ascii_case(b"\\\\?\\unc\\")).unwrap_or(false) {
+        owned_norm.push_str("\\\\");
+        owned_norm.push_str(&candidate[8..]);
+        owned_norm.as_str()
+    } else if let Some(rest) = candidate.strip_prefix("\\\\?\\") {
+        rest
+    } else {
+        candidate
+    };
+
     // Windows drive path: C:\path\file.pdf or C:/path/file.html
     let bytes = candidate.as_bytes();
     if bytes.len() >= 3
@@ -752,6 +764,14 @@ mod tests {
         let r7 = resolve_input("content://com.android.providers.downloads.documents/document/42");
         assert_eq!(r7.kind, NavigationKind::Url);
         assert_eq!(r7.url, "content://com.android.providers.downloads.documents/document/42");
+
+        let r8 = resolve_input(r"\\?\C:\Docs\My File.pdf");
+        assert_eq!(r8.kind, NavigationKind::Url);
+        assert_eq!(r8.url, "file:///C:/Docs/My%20File.pdf");
+
+        let r9 = resolve_input(r"\\?\UNC\nas\docs\My Page.html");
+        assert_eq!(r9.kind, NavigationKind::Url);
+        assert_eq!(r9.url, "file://nas/docs/My%20Page.html");
 
         // Ensure quoted web searches, /r/ queries, and non-ASCII UTF-8 queries remain safe searches
         let s1 = resolve_input(r#""how to open pdf""#);

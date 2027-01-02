@@ -31,6 +31,10 @@ PromptCard::PromptCard() = default;
 
 PromptCard::~PromptCard() {
     DismissCancel();
+    if (m_hwnd) {
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_titleFont) DeleteObject(m_titleFont);
     if (m_bodyFont) DeleteObject(m_bodyFont);
     if (m_btnFont) DeleteObject(m_btnFont);
@@ -42,7 +46,6 @@ PromptCard::~PromptCard() {
     if (m_secondaryBrush) DeleteObject(m_secondaryBrush);
     if (m_secondaryHoverBrush) DeleteObject(m_secondaryHoverBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int PromptCard::Scale(int px) const {

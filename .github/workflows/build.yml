@@ -1,9 +1,15 @@
-name: Build Nanami Browser
+name: Build Nanami Browser (WebView Editions)
 
 on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
+    paths:
+      - 'core/**'
+      - 'desktop/**'
+      - 'android/**'
+      - 'NANAMI_RELEASE'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
       channel:
@@ -14,82 +20,155 @@ on:
         options:
           - rotator
           - stable
-      platform:
-        description: 'Target platforms to build'
+      edition:
+        description: 'Target WebView edition(s) to build'
         required: false
-        default: 'both'
+        default: 'all-webview'
         type: choice
         options:
-          - both
-          - windows
-          - android
+          - all-webview
+          - win-webview-installer
+          - win-webview-portable
+          - android-webview
 
 permissions:
   contents: write
 
 jobs:
   resolve-build:
-    name: Resolve Rotator Build Number
+    name: Resolve Per-Edition Build Numbers
     runs-on: ubuntu-latest
     outputs:
       channel: ${{ steps.calc.outputs.channel }}
-      release_tag: ${{ steps.calc.outputs.release_tag }}
       next_release: ${{ steps.calc.outputs.next_release }}
-      sequence: ${{ steps.calc.outputs.sequence }}
       build_code: ${{ steps.calc.outputs.build_code }}
-      build_label: ${{ steps.calc.outputs.build_label }}
-      version_name: ${{ steps.calc.outputs.version_name }}
-      numeric_version: ${{ steps.calc.outputs.numeric_version }}
+      build_win_installer: ${{ steps.calc.outputs.build_win_installer }}
+      build_win_portable: ${{ steps.calc.outputs.build_win_portable }}
+      build_android: ${{ steps.calc.outputs.build_android }}
+      win_installer_tag: ${{ steps.calc.outputs.win_installer_tag }}
+      win_installer_seq: ${{ steps.calc.outputs.win_installer_seq }}
+      win_installer_label: ${{ steps.calc.outputs.win_installer_label }}
+      win_installer_version: ${{ steps.calc.outputs.win_installer_version }}
+      win_installer_num: ${{ steps.calc.outputs.win_installer_num }}
+      win_portable_tag: ${{ steps.calc.outputs.win_portable_tag }}
+      win_portable_seq: ${{ steps.calc.outputs.win_portable_seq }}
+      win_portable_label: ${{ steps.calc.outputs.win_portable_label }}
+      win_portable_version: ${{ steps.calc.outputs.win_portable_version }}
+      win_portable_num: ${{ steps.calc.outputs.win_portable_num }}
+      android_tag: ${{ steps.calc.outputs.android_tag }}
+      android_seq: ${{ steps.calc.outputs.android_seq }}
+      android_label: ${{ steps.calc.outputs.android_label }}
+      android_version: ${{ steps.calc.outputs.android_version }}
+      legacy_tag: ${{ steps.calc.outputs.legacy_tag }}
+      legacy_seq: ${{ steps.calc.outputs.legacy_seq }}
+      legacy_label: ${{ steps.calc.outputs.legacy_label }}
+      legacy_version: ${{ steps.calc.outputs.legacy_version }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compute Nanami Release / Rotator build number
+      - name: Compute independent per-edition versions
         id: calc
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_EDITION: ${{ github.event.inputs.edition }}
         run: |
           CURRENT_REL=$(tr -d '[:space:]' < NANAMI_RELEASE || echo "1")
           CHANNEL="rotator"
           if [ "$INPUT_CHANNEL" = "stable" ] || [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             CHANNEL="stable"
           fi
+          EDITION="${INPUT_EDITION:-all-webview}"
+          BUILD_WIN_INSTALLER="false"
+          BUILD_WIN_PORTABLE="false"
+          BUILD_ANDROID="false"
+          case "$EDITION" in
+            all-webview|"")
+              BUILD_WIN_INSTALLER="true"
+              BUILD_WIN_PORTABLE="true"
+              BUILD_ANDROID="true"
+              ;;
+            win-webview-installer)
+              BUILD_WIN_INSTALLER="true"
+              ;;
+            win-webview-portable)
+              BUILD_WIN_PORTABLE="true"
+              ;;
+            android-webview)
+              BUILD_ANDROID="true"
+              ;;
+          esac
 
-          if [ "$CHANNEL" = "stable" ]; then
-            NEXT_REL="$CURRENT_REL"
-            SEQ=0
-            BUILD_CODE=$((CURRENT_REL * 1000))
-            BUILD_LABEL="Release ${CURRENT_REL}"
-            VERSION_NAME="${CURRENT_REL}.0.0"
-            RELEASE_TAG="nanami-browser-stable"
-          else
-            NEXT_REL="$CURRENT_REL"
-            SEQ=1
-            PREV_JSON=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/nanami-browser-rotator/update.json" 2>/dev/null || true)
-            if [ -n "$PREV_JSON" ]; then
-              PREV_REL=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("release", 0)))' "$PREV_JSON" 2>/dev/null || echo "0")
-              PREV_SEQ=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("sequence", 0)))' "$PREV_JSON" 2>/dev/null || echo "0")
-              if [ "$PREV_REL" = "$NEXT_REL" ]; then
-                SEQ=$((PREV_SEQ + 1))
+          BUILD_CODE=$((CURRENT_REL * 1000))
+          LEGACY_TAG="nanami-browser-${CHANNEL}"
+
+          calc_seq() {
+            local tag="$1"
+            local fallback="$2"
+            if [ "$CHANNEL" = "stable" ]; then
+              echo "0"
+              return
+            fi
+            local prev_json
+            prev_json=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/update.json" 2>/dev/null || true)
+            if [ -z "$prev_json" ] && [ -n "$fallback" ]; then
+              prev_json=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${fallback}/update.json" 2>/dev/null || true)
+            fi
+            if [ -n "$prev_json" ]; then
+              local prev_rel prev_seq
+              prev_rel=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("release", 0)))' "$prev_json" 2>/dev/null || echo "0")
+              prev_seq=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d.get("sequence", 0)))' "$prev_json" 2>/dev/null || echo "0")
+              if [ "$prev_rel" = "$CURRENT_REL" ]; then
+                echo $((prev_seq + 1))
+                return
               fi
             fi
-            SEQ_PAD=$(printf "%02d" "$SEQ")
-            BUILD_CODE=$((NEXT_REL * 1000))
-            BUILD_LABEL="Rotator ${NEXT_REL}-${SEQ_PAD}"
-            VERSION_NAME="${NEXT_REL}.0-rotator.${SEQ_PAD}"
-            RELEASE_TAG="nanami-browser-rotator"
-          fi
+            echo "1"
+          }
 
-          NUMERIC_VERSION="${NEXT_REL}.0.${SEQ}.0"
+          emit_edition() {
+            local prefix="$1"
+            local tag="$2"
+            local seq="$3"
+            local label version num
+            if [ "$CHANNEL" = "stable" ]; then
+              label="Release ${CURRENT_REL}"
+              version="${CURRENT_REL}.0.0"
+            else
+              local seq_pad
+              seq_pad=$(printf "%02d" "$seq")
+              label="Rotator ${CURRENT_REL}-${seq_pad}"
+              version="${CURRENT_REL}.0-rotator.${seq_pad}"
+            fi
+            num="${CURRENT_REL}.0.${seq}.0"
+            echo "${prefix}_tag=${tag}" >> "$GITHUB_OUTPUT"
+            echo "${prefix}_seq=${seq}" >> "$GITHUB_OUTPUT"
+            echo "${prefix}_label=${label}" >> "$GITHUB_OUTPUT"
+            echo "${prefix}_version=${version}" >> "$GITHUB_OUTPUT"
+            echo "${prefix}_num=${num}" >> "$GITHUB_OUTPUT"
+            echo "Resolved ${prefix} (${tag}): ${label} (${version})"
+          }
+
+          WI_TAG="win-webview-installer-${CHANNEL}"
+          WP_TAG="win-webview-portable-${CHANNEL}"
+          AW_TAG="android-webview-${CHANNEL}"
+
+          WI_SEQ=$(calc_seq "$WI_TAG" "$LEGACY_TAG")
+          WP_SEQ=$(calc_seq "$WP_TAG" "$LEGACY_TAG")
+          AW_SEQ=$(calc_seq "$AW_TAG" "$LEGACY_TAG")
+          LEG_SEQ=$(calc_seq "$LEGACY_TAG" "")
+
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
-          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "next_release=$NEXT_REL" >> "$GITHUB_OUTPUT"
-          echo "sequence=$SEQ" >> "$GITHUB_OUTPUT"
+          echo "next_release=$CURRENT_REL" >> "$GITHUB_OUTPUT"
           echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
-          echo "build_label=$BUILD_LABEL" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "numeric_version=$NUMERIC_VERSION" >> "$GITHUB_OUTPUT"
-          echo "Resolved ($CHANNEL -> $RELEASE_TAG): $BUILD_LABEL (code=$BUILD_CODE, version=$VERSION_NAME, num=$NUMERIC_VERSION)"
+          echo "build_win_installer=$BUILD_WIN_INSTALLER" >> "$GITHUB_OUTPUT"
+          echo "build_win_portable=$BUILD_WIN_PORTABLE" >> "$GITHUB_OUTPUT"
+          echo "build_android=$BUILD_ANDROID" >> "$GITHUB_OUTPUT"
+
+          emit_edition "win_installer" "$WI_TAG" "$WI_SEQ"
+          emit_edition "win_portable" "$WP_TAG" "$WP_SEQ"
+          emit_edition "android" "$AW_TAG" "$AW_SEQ"
+          emit_edition "legacy" "$LEGACY_TAG" "$LEG_SEQ"
 
   test-core:
     name: Test Rust Core
@@ -101,27 +180,13 @@ jobs:
         run: cargo test --manifest-path core/Cargo.toml
 
   build-windows:
-    name: Build Windows x64
+    name: Build Windows x64 (WebView)
     runs-on: windows-latest
     needs: [ test-core, resolve-build ]
-    if: ${{ (github.event.inputs.platform || 'both') != 'android' }}
+    if: ${{ needs.resolve-build.outputs.build_win_installer == 'true' || needs.resolve-build.outputs.build_win_portable == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: Write Rotator build_info.h
-        shell: pwsh
-        env:
-          BUILD_CODE: ${{ needs.resolve-build.outputs.build_code }}
-          BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
-        run: |
-          @"
-          #pragma once
-
-          #define NANAMI_BUILD_CODE $env:BUILD_CODE
-          #define NANAMI_BUILD_LABEL L"$env:BUILD_LABEL"
-          "@ | Set-Content -Path desktop/src/build_info.h -Encoding UTF8
-          Get-Content desktop/src/build_info.h
 
       - name: Build nanami_core.dll (Rust)
         run: cargo build --release --manifest-path core/Cargo.toml
@@ -139,81 +204,136 @@ jobs:
         with:
           arch: x64
 
-      - name: Compile NanamiBrowser.exe (Win32 C++20 + WebView2)
-        shell: cmd
-        run: |
-          rc /nologo /fo desktop\build\app.res desktop\resources\app.rc
-          cl /nologo /std:c++20 /O2 /W3 /EHsc /MT /DUNICODE /D_UNICODE /utf-8 ^
-            /I desktop\packages\webview2\build\native\include ^
-            /Fo:desktop\build\ ^
-            /Fe:desktop\build\NanamiBrowser.exe ^
-            desktop\src\main.cpp ^
-            desktop\src\agent_bridge.cpp ^
-            desktop\src\browser_store.cpp ^
-            desktop\src\context_menu.cpp ^
-            desktop\src\core_bridge.cpp ^
-            desktop\src\default_browser.cpp ^
-            desktop\src\download_manager.cpp ^
-            desktop\src\downloads_panel.cpp ^
-            desktop\src\extension_manager.cpp ^
-            desktop\src\extensions_panel.cpp ^
-            desktop\src\find_bar.cpp ^
-            desktop\src\history_panel.cpp ^
-            desktop\src\password_panel.cpp ^
-            desktop\src\prompt_card.cpp ^
-            desktop\src\scripts_panel.cpp ^
-            desktop\src\settings_panel.cpp ^
-            desktop\src\shield_panel.cpp ^
-            desktop\src\spotlight.cpp ^
-            desktop\src\translate_panel.cpp ^
-            desktop\build\app.res ^
-            /link /SUBSYSTEM:WINDOWS ^
-            desktop\packages\webview2\build\native\x64\WebView2LoaderStatic.lib ^
-            user32.lib gdi32.lib gdiplus.lib d2d1.lib dwrite.lib dwmapi.lib comctl32.lib comdlg32.lib crypt32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib advapi32.lib version.lib uuid.lib windowscodecs.lib winhttp.lib ws2_32.lib bcrypt.lib runtimeobject.lib
-
-      - name: Package portable Windows zip and installer exe
+      - name: Compile and package Windows WebView editions
         shell: pwsh
         env:
-          APP_VERSION: ${{ needs.resolve-build.outputs.version_name }}
-          NUMERIC_VERSION: ${{ needs.resolve-build.outputs.numeric_version }}
-          BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
+          BUILD_CODE: ${{ needs.resolve-build.outputs.build_code }}
+          BUILD_INSTALLER: ${{ needs.resolve-build.outputs.build_win_installer }}
+          BUILD_PORTABLE: ${{ needs.resolve-build.outputs.build_win_portable }}
+          WI_LABEL: ${{ needs.resolve-build.outputs.win_installer_label }}
+          WI_VERSION: ${{ needs.resolve-build.outputs.win_installer_version }}
+          WI_NUM: ${{ needs.resolve-build.outputs.win_installer_num }}
+          WP_LABEL: ${{ needs.resolve-build.outputs.win_portable_label }}
+          WP_VERSION: ${{ needs.resolve-build.outputs.win_portable_version }}
+          WP_NUM: ${{ needs.resolve-build.outputs.win_portable_num }}
         run: |
-          New-Item -ItemType Directory -Force dist\NanamiBrowser | Out-Null
-          Copy-Item desktop\build\NanamiBrowser.exe dist\NanamiBrowser\
-          Copy-Item core\target\release\nanami_core.dll dist\NanamiBrowser\
-          Get-ChildItem dist\NanamiBrowser | Format-Table Name, Length
-          Compress-Archive -Path dist\NanamiBrowser\* -DestinationPath NanamiBrowser-win64.zip -Force
+          $ErrorActionPreference = "Stop"
 
-          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
-          if (-not $iscc) {
-            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-            if (Test-Path $defaultIscc) { $iscc = $defaultIscc }
-          }
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
-            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          }
-          & $iscc `
-            "/DMyAppVersion=$env:APP_VERSION" `
-            "/DMyNumericVersion=$env:NUMERIC_VERSION" `
-            "/DMyBuildLabel=$env:BUILD_LABEL" `
-            "desktop\installer\nanami_browser.iss"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item NanamiBrowser-win64.zip, NanamiBrowser-x64-setup.exe | Format-Table Name, Length
+          function Build-NanamiExe([string]$Label, [string]$OutDir) {
+            @(
+              "#pragma once",
+              "",
+              "#define NANAMI_BUILD_CODE $env:BUILD_CODE",
+              "#define NANAMI_BUILD_LABEL L`"$Label`""
+            ) | Set-Content -Path desktop\src\build_info.h -Encoding UTF8
+            Get-Content desktop\src\build_info.h
 
-      - name: Upload Windows artifact
+            New-Item -ItemType Directory -Force $OutDir | Out-Null
+            & rc /nologo /fo "$OutDir\app.res" desktop\resources\app.rc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $sources = @(
+              "desktop\src\main.cpp",
+              "desktop\src\agent_bridge.cpp",
+              "desktop\src\browser_store.cpp",
+              "desktop\src\context_menu.cpp",
+              "desktop\src\core_bridge.cpp",
+              "desktop\src\default_browser.cpp",
+              "desktop\src\download_manager.cpp",
+              "desktop\src\downloads_panel.cpp",
+              "desktop\src\extension_manager.cpp",
+              "desktop\src\extensions_panel.cpp",
+              "desktop\src\find_bar.cpp",
+              "desktop\src\history_panel.cpp",
+              "desktop\src\password_panel.cpp",
+              "desktop\src\prompt_card.cpp",
+              "desktop\src\scripts_panel.cpp",
+              "desktop\src\settings_panel.cpp",
+              "desktop\src\shield_panel.cpp",
+              "desktop\src\spotlight.cpp",
+              "desktop\src\translate_panel.cpp"
+            )
+            $libs = @(
+              "desktop\packages\webview2\build\native\x64\WebView2LoaderStatic.lib",
+              "user32.lib", "gdi32.lib", "gdiplus.lib", "d2d1.lib", "dwrite.lib",
+              "dwmapi.lib", "comctl32.lib", "comdlg32.lib", "crypt32.lib", "shell32.lib",
+              "shlwapi.lib", "ole32.lib", "oleaut32.lib", "advapi32.lib", "version.lib",
+              "uuid.lib", "windowscodecs.lib", "winhttp.lib", "ws2_32.lib", "bcrypt.lib",
+              "runtimeobject.lib"
+            )
+            $clArgs = @(
+              "/nologo", "/std:c++20", "/O2", "/W3", "/EHsc", "/MT", "/DUNICODE", "/D_UNICODE", "/utf-8",
+              "/I", "desktop\packages\webview2\build\native\include",
+              "/Fo:$OutDir\",
+              "/Fe:$OutDir\NanamiBrowser.exe"
+            ) + $sources + @("$OutDir\app.res", "/link", "/SUBSYSTEM:WINDOWS") + $libs
+            & cl @clArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          New-Item -ItemType Directory -Force out-installer, out-portable | Out-Null
+          $builtSame = ($env:BUILD_INSTALLER -eq "true" -and $env:BUILD_PORTABLE -eq "true" -and $env:WI_LABEL -eq $env:WP_LABEL)
+
+          if ($env:BUILD_INSTALLER -eq "true") {
+            Build-NanamiExe -Label $env:WI_LABEL -OutDir "desktop\build"
+            New-Item -ItemType Directory -Force dist\NanamiBrowser | Out-Null
+            Copy-Item desktop\build\NanamiBrowser.exe dist\NanamiBrowser\ -Force
+            Copy-Item core\target\release\nanami_core.dll dist\NanamiBrowser\ -Force
+            Compress-Archive -Path dist\NanamiBrowser\* -DestinationPath out-installer\NanamiBrowser-win64.zip -Force
+
+            $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+            if (-not $iscc) {
+              $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+              if (Test-Path $defaultIscc) { $iscc = $defaultIscc }
+            }
+            if (-not $iscc) {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+            & $iscc `
+              "/DMyAppVersion=$env:WI_VERSION" `
+              "/DMyNumericVersion=$env:WI_NUM" `
+              "/DMyBuildLabel=$env:WI_LABEL" `
+              "desktop\installer\nanami_browser.iss"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Move-Item -Force NanamiBrowser-x64-setup.exe out-installer\NanamiBrowser-x64-setup.exe
+          }
+
+          if ($env:BUILD_PORTABLE -eq "true") {
+            if ($builtSame) {
+              Copy-Item out-installer\NanamiBrowser-win64.zip out-portable\NanamiBrowser-win64.zip -Force
+            } else {
+              Build-NanamiExe -Label $env:WP_LABEL -OutDir "desktop\build-portable"
+              New-Item -ItemType Directory -Force dist\NanamiBrowserPortable | Out-Null
+              Copy-Item desktop\build-portable\NanamiBrowser.exe dist\NanamiBrowserPortable\ -Force
+              Copy-Item core\target\release\nanami_core.dll dist\NanamiBrowserPortable\ -Force
+              Compress-Archive -Path dist\NanamiBrowserPortable\* -DestinationPath out-portable\NanamiBrowser-win64.zip -Force
+            }
+          }
+
+          Get-ChildItem out-installer, out-portable -Recurse -File | Format-Table FullName, Length
+
+      - name: Upload Windows Installer artifact
+        if: ${{ needs.resolve-build.outputs.build_win_installer == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: NanamiBrowser-win64
+          name: win-webview-installer
           path: |
-            NanamiBrowser-win64.zip
-            NanamiBrowser-x64-setup.exe
+            out-installer/NanamiBrowser-x64-setup.exe
+            out-installer/NanamiBrowser-win64.zip
+
+      - name: Upload Windows Portable artifact
+        if: ${{ needs.resolve-build.outputs.build_win_portable == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-webview-portable
+          path: out-portable/NanamiBrowser-win64.zip
 
   build-android:
-    name: Build Android arm64 APK
+    name: Build Android arm64 APK (WebView)
     runs-on: ubuntu-latest
     needs: [ test-core, resolve-build ]
-    if: ${{ (github.event.inputs.platform || 'both') != 'windows' }}
+    if: ${{ needs.resolve-build.outputs.build_android == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -242,12 +362,12 @@ jobs:
           cp target/aarch64-linux-android/release/libnanami_core.so ../android/app/src/main/jniLibs/arm64-v8a/
           ls -lh ../android/app/src/main/jniLibs/arm64-v8a/libnanami_core.so
 
-      - name: Build Android APK
+      - name: Build Android WebView APK
         shell: bash
         env:
           NANAMI_BROWSER_VERSION_CODE: ${{ needs.resolve-build.outputs.build_code }}
-          NANAMI_BROWSER_VERSION_NAME: ${{ needs.resolve-build.outputs.version_name }}
-          NANAMI_BROWSER_BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
+          NANAMI_BROWSER_VERSION_NAME: ${{ needs.resolve-build.outputs.android_version }}
+          NANAMI_BROWSER_BUILD_LABEL: ${{ needs.resolve-build.outputs.android_label }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -263,14 +383,14 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk ../NanamiBrowser-android-arm64.apk
           ls -lh ../NanamiBrowser-android-arm64.apk
 
-      - name: Upload Android artifact
+      - name: Upload Android WebView artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NanamiBrowser-android-arm64
+          name: android-webview
           path: NanamiBrowser-android-arm64.apk
 
   release:
-    name: Publish Rotator Release
+    name: Publish Per-Edition WebView Releases
     runs-on: ubuntu-latest
     needs: [ resolve-build, build-windows, build-android ]
     if: ${{ always() && needs.resolve-build.result == 'success' && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') && (needs.build-windows.result == 'success' || needs.build-android.result == 'success') }}
@@ -279,67 +399,177 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          path: release-assets
-          merge-multiple: true
+          path: release-artifacts
 
-      - name: Generate update.json and publish release
+      - name: Publish separate edition releases and legacy mirror
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHANNEL: ${{ needs.resolve-build.outputs.channel }}
-          RELEASE_TAG: ${{ needs.resolve-build.outputs.release_tag }}
           NEXT_REL: ${{ needs.resolve-build.outputs.next_release }}
-          SEQ: ${{ needs.resolve-build.outputs.sequence }}
           BUILD_CODE: ${{ needs.resolve-build.outputs.build_code }}
-          BUILD_LABEL: ${{ needs.resolve-build.outputs.build_label }}
-          VERSION_NAME: ${{ needs.resolve-build.outputs.version_name }}
-          HAS_WIN: ${{ needs.build-windows.result == 'success' }}
-          HAS_ANDROID: ${{ needs.build-android.result == 'success' }}
+          BUILD_WI: ${{ needs.resolve-build.outputs.build_win_installer }}
+          BUILD_WP: ${{ needs.resolve-build.outputs.build_win_portable }}
+          BUILD_AW: ${{ needs.resolve-build.outputs.build_android }}
+          WI_TAG: ${{ needs.resolve-build.outputs.win_installer_tag }}
+          WI_SEQ: ${{ needs.resolve-build.outputs.win_installer_seq }}
+          WI_LABEL: ${{ needs.resolve-build.outputs.win_installer_label }}
+          WI_VERSION: ${{ needs.resolve-build.outputs.win_installer_version }}
+          WP_TAG: ${{ needs.resolve-build.outputs.win_portable_tag }}
+          WP_SEQ: ${{ needs.resolve-build.outputs.win_portable_seq }}
+          WP_LABEL: ${{ needs.resolve-build.outputs.win_portable_label }}
+          WP_VERSION: ${{ needs.resolve-build.outputs.win_portable_version }}
+          AW_TAG: ${{ needs.resolve-build.outputs.android_tag }}
+          AW_SEQ: ${{ needs.resolve-build.outputs.android_seq }}
+          AW_LABEL: ${{ needs.resolve-build.outputs.android_label }}
+          AW_VERSION: ${{ needs.resolve-build.outputs.android_version }}
+          LEG_TAG: ${{ needs.resolve-build.outputs.legacy_tag }}
+          LEG_SEQ: ${{ needs.resolve-build.outputs.legacy_seq }}
+          LEG_LABEL: ${{ needs.resolve-build.outputs.legacy_label }}
+          LEG_VERSION: ${{ needs.resolve-build.outputs.legacy_version }}
+          WIN_OK: ${{ needs.build-windows.result == 'success' }}
+          ANDROID_OK: ${{ needs.build-android.result == 'success' }}
         run: |
+          set -euo pipefail
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           SHORT_SHA=$(git rev-parse --short HEAD)
-          WIN_URL=""
-          WIN_INSTALLER_URL=""
-          ANDROID_URL=""
-          if [ "$HAS_WIN" = "true" ]; then
-            WIN_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/NanamiBrowser-win64.zip"
-            WIN_INSTALLER_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/NanamiBrowser-x64-setup.exe"
+
+          publish_release() {
+            local tag="$1"
+            local title="$2"
+            local notes="$3"
+            local dir="$4"
+            local make_latest="$5"
+            local flags=()
+            if [ "${CHANNEL}" = "rotator" ]; then
+              flags=(--prerelease --latest=false)
+            elif [ "${make_latest}" = "true" ]; then
+              flags=(--prerelease=false --latest)
+            else
+              flags=(--prerelease=false --latest=false)
+            fi
+            if gh release view "${tag}" >/dev/null 2>&1; then
+              gh release edit "${tag}" --title "${title}" --notes "${notes}" "${flags[@]}"
+              gh release upload "${tag}" "${dir}"/* --clobber
+            else
+              gh release create "${tag}" "${dir}"/* --title "${title}" --notes "${notes}" "${flags[@]}"
+            fi
+          }
+
+          # 1. Windows (Installer, WebView)
+          if [ "$WIN_OK" = "true" ] && [ "$BUILD_WI" = "true" ] && [ -d "release-artifacts/win-webview-installer" ]; then
+            DIR="stage-win-installer"
+            mkdir -p "$DIR"
+            cp release-artifacts/win-webview-installer/* "$DIR/"
+            cat > "$DIR/update.json" <<EOF
+          {
+            "edition": "win-webview-installer",
+            "channel": "${CHANNEL}",
+            "release": ${NEXT_REL},
+            "sequence": ${WI_SEQ},
+            "buildCode": ${BUILD_CODE},
+            "buildLabel": "${WI_LABEL}",
+            "versionName": "${WI_VERSION}",
+            "commit": "${SHORT_SHA}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "windowsUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${WI_TAG}/NanamiBrowser-win64.zip",
+            "windowsInstallerUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${WI_TAG}/NanamiBrowser-x64-setup.exe"
+          }
+          EOF
+            publish_release "${WI_TAG}" "Nanami Browser — Windows Installer (WebView) (${WI_LABEL})" \
+              "Edition: **Windows (Installer, WebView)** | Channel: **${CHANNEL}** | **${WI_LABEL}** (\`${SHORT_SHA}\`). Recommended lightweight edition using system WebView2." \
+              "$DIR" "false"
           fi
-          if [ "$HAS_ANDROID" = "true" ]; then
-            ANDROID_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/NanamiBrowser-android-arm64.apk"
+
+          # 2. Windows (Portable, WebView)
+          if [ "$WIN_OK" = "true" ] && [ "$BUILD_WP" = "true" ] && [ -d "release-artifacts/win-webview-portable" ]; then
+            DIR="stage-win-portable"
+            mkdir -p "$DIR"
+            cp release-artifacts/win-webview-portable/* "$DIR/"
+            cat > "$DIR/update.json" <<EOF
+          {
+            "edition": "win-webview-portable",
+            "channel": "${CHANNEL}",
+            "release": ${NEXT_REL},
+            "sequence": ${WP_SEQ},
+            "buildCode": ${BUILD_CODE},
+            "buildLabel": "${WP_LABEL}",
+            "versionName": "${WP_VERSION}",
+            "commit": "${SHORT_SHA}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "windowsUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${WP_TAG}/NanamiBrowser-win64.zip"
+          }
+          EOF
+            publish_release "${WP_TAG}" "Nanami Browser — Windows Portable (WebView) (${WP_LABEL})" \
+              "Edition: **Windows (Portable, WebView)** | Channel: **${CHANNEL}** | **${WP_LABEL}** (\`${SHORT_SHA}\`). Portable zip using system WebView2." \
+              "$DIR" "false"
           fi
-          cat > release-assets/update.json <<EOF
+
+          # 3. Android (APK, WebView)
+          if [ "$ANDROID_OK" = "true" ] && [ "$BUILD_AW" = "true" ] && [ -d "release-artifacts/android-webview" ]; then
+            DIR="stage-android-webview"
+            mkdir -p "$DIR"
+            cp release-artifacts/android-webview/* "$DIR/"
+            cat > "$DIR/update.json" <<EOF
+          {
+            "edition": "android-webview",
+            "channel": "${CHANNEL}",
+            "release": ${NEXT_REL},
+            "sequence": ${AW_SEQ},
+            "buildCode": ${BUILD_CODE},
+            "buildLabel": "${AW_LABEL}",
+            "versionName": "${AW_VERSION}",
+            "commit": "${SHORT_SHA}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "androidUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${AW_TAG}/NanamiBrowser-android-arm64.apk"
+          }
+          EOF
+            publish_release "${AW_TAG}" "Nanami Browser — Android APK (WebView) (${AW_LABEL})" \
+              "Edition: **Android (APK, WebView)** | Channel: **${CHANNEL}** | **${AW_LABEL}** (\`${SHORT_SHA}\`). Recommended lightweight Android edition using Android System WebView." \
+              "$DIR" "false"
+          fi
+
+          # 4. Legacy mirror tag (nanami-browser-{channel}) for smooth upgrades from older builds
+          DIR="stage-legacy"
+          mkdir -p "$DIR"
+          PREV_LEG=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${LEG_TAG}/update.json" 2>/dev/null || true)
+          PREV_WIN_URL=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("windowsUrl",""))' "$PREV_LEG" 2>/dev/null || echo "")
+          PREV_WIN_INST=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("windowsInstallerUrl",""))' "$PREV_LEG" 2>/dev/null || echo "")
+          PREV_AND_URL=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("androidUrl",""))' "$PREV_LEG" 2>/dev/null || echo "")
+
+          WIN_URL="$PREV_WIN_URL"
+          WIN_INST_URL="$PREV_WIN_INST"
+          AND_URL="$PREV_AND_URL"
+
+          if [ "$WIN_OK" = "true" ] && [ "$BUILD_WI" = "true" ] && [ -d "release-artifacts/win-webview-installer" ]; then
+            cp release-artifacts/win-webview-installer/NanamiBrowser-x64-setup.exe "$DIR/"
+            cp release-artifacts/win-webview-installer/NanamiBrowser-win64.zip "$DIR/"
+            WIN_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${LEG_TAG}/NanamiBrowser-win64.zip"
+            WIN_INST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${LEG_TAG}/NanamiBrowser-x64-setup.exe"
+          elif [ "$WIN_OK" = "true" ] && [ "$BUILD_WP" = "true" ] && [ -d "release-artifacts/win-webview-portable" ]; then
+            cp release-artifacts/win-webview-portable/NanamiBrowser-win64.zip "$DIR/"
+            WIN_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${LEG_TAG}/NanamiBrowser-win64.zip"
+          fi
+
+          if [ "$ANDROID_OK" = "true" ] && [ "$BUILD_AW" = "true" ] && [ -d "release-artifacts/android-webview" ]; then
+            cp release-artifacts/android-webview/NanamiBrowser-android-arm64.apk "$DIR/"
+            AND_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${LEG_TAG}/NanamiBrowser-android-arm64.apk"
+          fi
+
+          cat > "$DIR/update.json" <<EOF
           {
             "channel": "${CHANNEL}",
             "release": ${NEXT_REL},
-            "sequence": ${SEQ},
+            "sequence": ${LEG_SEQ},
             "buildCode": ${BUILD_CODE},
-            "buildLabel": "${BUILD_LABEL}",
-            "versionName": "${VERSION_NAME}",
+            "buildLabel": "${LEG_LABEL}",
+            "versionName": "${LEG_VERSION}",
             "commit": "${SHORT_SHA}",
             "publishedAt": "${PUBLISHED_AT}",
             "windowsUrl": "${WIN_URL}",
-            "windowsInstallerUrl": "${WIN_INSTALLER_URL}",
-            "androidUrl": "${ANDROID_URL}"
+            "windowsInstallerUrl": "${WIN_INST_URL}",
+            "androidUrl": "${AND_URL}"
           }
           EOF
-          cat release-assets/update.json
-          ls -lh release-assets/
-
-          NOTES="Channel: **${CHANNEL}** — **${BUILD_LABEL}** (buildCode \`${BUILD_CODE}\`, commit \`${SHORT_SHA}\`)."
-          if [ "${CHANNEL}" = "rotator" ]; then
-            RELEASE_FLAGS=(--prerelease --latest=false)
-          else
-            RELEASE_FLAGS=(--prerelease=false --latest)
-          fi
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" \
-              --title "Nanami Browser (${BUILD_LABEL})" \
-              --notes "${NOTES}" \
-              "${RELEASE_FLAGS[@]}"
-            gh release upload "${RELEASE_TAG}" release-assets/* --clobber
-          else
-            gh release create "${RELEASE_TAG}" release-assets/* \
-              --title "Nanami Browser (${BUILD_LABEL})" \
-              --notes "${NOTES}" \
-              "${RELEASE_FLAGS[@]}"
-          fi
+          publish_release "${LEG_TAG}" "Nanami Browser (${LEG_LABEL})" \
+            "Legacy mirror channel: **${CHANNEL}** | **${LEG_LABEL}** (\`${SHORT_SHA}\`). Individual editions also publish under \`win-webview-installer-${CHANNEL}\`, \`win-webview-portable-${CHANNEL}\`, and \`android-webview-${CHANNEL}\`." \
+            "$DIR" "true"

@@ -174,6 +174,11 @@ PasswordPanel::PasswordPanel(
       m_onDismiss(std::move(onDismiss)) {}
 
 PasswordPanel::~PasswordPanel() {
+    if (m_hwnd) {
+        ResetOneUiTogglesForWindow(m_hwnd);
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_codeFont) DeleteObject(m_codeFont);
     if (m_titleFont) DeleteObject(m_titleFont);
@@ -188,7 +193,6 @@ PasswordPanel::~PasswordPanel() {
     if (m_switchOnBrush) DeleteObject(m_switchOnBrush);
     if (m_switchOffBrush) DeleteObject(m_switchOffBrush);
     if (m_thumbBrush) DeleteObject(m_thumbBrush);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int PasswordPanel::Scale(int px) const {
@@ -1432,7 +1436,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 newSpec = 1;
             } else if (m_syncMode) {
                 if (inRect(m_backRect)) newSpec = 5;
-                else if (m_syncTab == 0 && inRect(m_shareActionRect)) newSpec = 6;
+                else if (m_syncTab == 0 && !IsRectEmpty(&m_shareActionRect) && inRect(m_shareActionRect)) newSpec = 6;
                 else if (inRect(m_pullBtnRect)) newSpec = 7;
                 else if (m_syncTab == 1) {
                     for (size_t i = 0; i < m_peerRects.size(); ++i) {
@@ -1502,6 +1506,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     UpdateSyncTimer();
                     ComputeLayout();
                     LayoutChildEdits();
+                    SetFocus(m_hwnd);
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else if (inRect(m_syncTab0Rect)) {
                     m_syncTab = 0;
@@ -1510,10 +1515,11 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else if (inRect(m_syncTab1Rect)) {
                     m_syncTab = 1;
+                    if (m_selectedPeerIdx < 0 && !m_vaultPeers.empty()) m_selectedPeerIdx = 0;
                     ComputeLayout();
                     LayoutChildEdits();
                     InvalidateRect(hwnd, nullptr, FALSE);
-                } else if (m_syncTab == 0 && inRect(m_shareActionRect)) {
+                } else if (m_syncTab == 0 && !IsRectEmpty(&m_shareActionRect) && inRect(m_shareActionRect)) {
                     if (m_core.VaultShareIsActive() && !m_shareCode.empty()) {
                         StopSharingNow();
                     } else if (m_revealed) {
@@ -1524,7 +1530,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 } else if (inRect(m_addrBoxRect) && (m_syncTab == 0 || m_vaultPeers.empty())) {
                     if (m_addrEdit) SetFocus(m_addrEdit);
                 } else if (inRect(m_codeBoxRect)) {
-                    if (m_codeEdit) SetFocus(m_codeEdit);
+                    if (m_codeEdit && IsWindowVisible(m_codeEdit)) SetFocus(m_codeEdit);
                 } else if (inRect(m_pullBtnRect)) {
                     if (m_syncTab == 0) {
                         if (m_revealed) StartPushToPhone();
@@ -1571,7 +1577,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     m_hoveredSpecial = 0;
                     m_hoveredRow = -1;
                     m_vaultPeers = m_core.VaultGetPeers();
-                    m_selectedPeerIdx = (m_vaultPeers.size() == 1) ? 0 : -1;
+                    m_selectedPeerIdx = m_vaultPeers.empty() ? -1 : 0;
                     ComputeLayout();
                     LayoutChildEdits();
                     UpdateSyncTimer();
@@ -1592,6 +1598,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 m_hoveredRow = -1;
                 ComputeLayout();
                 LayoutChildEdits();
+                SetFocus(m_hwnd);
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else if (inRect(m_revealRect)) {
                 if (m_revealed) {
@@ -1599,6 +1606,7 @@ LRESULT PasswordPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     m_searchQuery.clear();
                     if (m_searchEdit) SetWindowTextW(m_searchEdit, L"");
                     LayoutChildEdits();
+                    SetFocus(m_hwnd);
                     m_hoveredRow = -1;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else {

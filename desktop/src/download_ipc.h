@@ -235,26 +235,29 @@ inline bool CallDownloadDaemonRpc(
 ) {
     std::wstring pipeName = GetDownloadsPipeName();
     bool spawned = false;
-    for (int attempt = 0; attempt < 45; ++attempt) {
+    int maxAttempts = allowSpawn ? 20 : 6;
+    DWORD ioTimeoutMs = allowSpawn ? 2000 : 1200;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
         HANDLE hPipe = CreateFileW(
             pipeName.c_str(),
             GENERIC_READ | GENERIC_WRITE,
             0,
             nullptr,
             OPEN_EXISTING,
-            0,
+            FILE_FLAG_OVERLAPPED,
             nullptr
         );
         if (hPipe != INVALID_HANDLE_VALUE) {
-            bool ok = WritePacketSync(hPipe, req) && ReadPacketSync(hPipe, resp);
+            bool ok = WritePacketOverlapped(hPipe, req, ioTimeoutMs) &&
+                      ReadPacketOverlapped(hPipe, resp, ioTimeoutMs);
             CloseHandle(hPipe);
             if (ok) return true;
-            Sleep(30);
+            Sleep(25);
             continue;
         }
         DWORD err = GetLastError();
         if (err == ERROR_PIPE_BUSY) {
-            WaitNamedPipeW(pipeName.c_str(), 400);
+            WaitNamedPipeW(pipeName.c_str(), 250);
             continue;
         }
         if (err == ERROR_FILE_NOT_FOUND) {

@@ -70,6 +70,10 @@ SpotlightWindow::SpotlightWindow(CoreBridge& core, SubmitCallback onSubmit, Dism
     : m_core(core), m_onSubmit(std::move(onSubmit)), m_onDismiss(std::move(onDismiss)), m_onCopyLink(std::move(onCopyLink)) {}
 
 SpotlightWindow::~SpotlightWindow() {
+    if (m_hwnd) {
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_editFont) DeleteObject(m_editFont);
     if (m_iconFont) DeleteObject(m_iconFont);
     if (m_smallIconFont) DeleteObject(m_smallIconFont);
@@ -83,7 +87,6 @@ SpotlightWindow::~SpotlightWindow() {
     if (m_rowHoverBrush) DeleteObject(m_rowHoverBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
     if (m_divPen) DeleteObject(m_divPen);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int SpotlightWindow::Scale(int px) const {
@@ -274,6 +277,14 @@ void SpotlightWindow::Reposition() {
     if (m_dpi == 0) m_dpi = 96;
     RebuildResources();
     ResizeForSuggestions();
+    if (m_standaloneMode) {
+        UINT movedDpi = GetDpiForWindow(m_hwnd);
+        if (movedDpi != 0 && movedDpi != m_dpi) {
+            m_dpi = movedDpi;
+            RebuildResources();
+            ResizeForSuggestions();
+        }
+    }
 }
 
 void SpotlightWindow::Show(const std::wstring& initialUrl, bool selectAll, const std::wstring& pageUrl, const SiteSearchContext& siteSearch) {
@@ -396,6 +407,8 @@ void SpotlightWindow::UpdatePreviewAndSuggestions() {
     m_selectedIndex = -1;
     m_answerHover = false;
     m_answerCopied = false;
+    m_copiedFeedback = false;
+    KillTimer(m_hwnd, kCopyToastTimerId);
     m_instantAnswer = {};
 
     if (buf.empty()) {

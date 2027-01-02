@@ -2393,16 +2393,32 @@ void SaveDismissedWhatsNewBuildCode(int buildCode) {
     if (ofs) ofs << buildCode;
 }
 
+static bool IsInstalledEditionWindows() {
+    wchar_t exePath[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return false;
+    std::wstring exeFull(exePath, len);
+    size_t sl = exeFull.find_last_of(L"\\/");
+    if (sl == std::wstring::npos) return false;
+    std::wstring dir = exeFull.substr(0, sl);
+    return GetFileAttributesW((dir + L"\\unins000.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 UpdateCheckResult CheckForUpdateChannel(bool rotatorChannel) {
     UpdateCheckResult res;
     res.isRotator = rotatorChannel;
     std::string body;
     std::wstring cacheBust = L"?t=" + std::to_wstring(GetTickCount64());
-    const std::wstring manifestUrl = (rotatorChannel
-        ? L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-rotator/update.json"
-        : L"https://github.com/JmDemisana/nanami-browser/releases/download/nanami-browser-stable/update.json") + cacheBust;
-    if (!DownloadUrlFollowRedirects(manifestUrl, body)) {
-        return res;
+    const bool isInstaller = IsInstalledEditionWindows();
+    const std::wstring primaryTag = isInstaller
+        ? (rotatorChannel ? L"win-webview-installer-rotator" : L"win-webview-installer-stable")
+        : (rotatorChannel ? L"win-webview-portable-rotator" : L"win-webview-portable-stable");
+    const std::wstring legacyTag = rotatorChannel ? L"nanami-browser-rotator" : L"nanami-browser-stable";
+    const std::wstring base = L"https://github.com/JmDemisana/nanami-browser/releases/download/";
+    if (!DownloadUrlFollowRedirects(base + primaryTag + L"/update.json" + cacheBust, body)) {
+        if (!DownloadUrlFollowRedirects(base + legacyTag + L"/update.json" + cacheBust, body)) {
+            return res;
+        }
     }
 
     int remoteCode = ExtractJsonIntField(body, "buildCode");
@@ -2603,10 +2619,25 @@ bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {
     std::wstring exeFull(exePath, len);
     std::wstring installDir = exeFull.substr(0, exeFull.find_last_of(L"\\/"));
 
+    auto escPsSingleUtf8 = [](const std::wstring& s) {
+        std::string u = WideToUtf8(s);
+        std::string out;
+        out.reserve(u.size() + 8);
+        for (char c : u) {
+            if (c == '\'') out += "''";
+            else out.push_back(c);
+        }
+        return out;
+    };
+
     std::wstring psPath = stageDir + L"\\apply_update.ps1";
     {
         std::ofstream ps(psPath, std::ios::binary | std::ios::trunc);
         if (!ps) return false;
+        std::string sStage = escPsSingleUtf8(stageDir);
+        std::string sZip = escPsSingleUtf8(zipPath);
+        std::string sInstall = escPsSingleUtf8(installDir);
+        std::string sExe = escPsSingleUtf8(exeFull);
         std::string script =
             "Start-Sleep -Milliseconds 500\n"
             "for ($i = 0; $i -lt 15; $i++) {\n"
@@ -2615,26 +2646,26 @@ bool DownloadAndLaunchSelfUpdate(const std::wstring& zipUrl) {
             "  $procs | Stop-Process -Force -ErrorAction SilentlyContinue\n"
             "  Start-Sleep -Milliseconds 250\n"
             "}\n"
-            "$extract = '" + WideToUtf8(stageDir) + "\\extracted'\n"
+            "$extract = '" + sStage + "\\extracted'\n"
             "if (Test-Path $extract) { Remove-Item -Path $extract -Recurse -Force -ErrorAction SilentlyContinue }\n"
-            "Expand-Archive -Path '" + WideToUtf8(zipPath) + "' -DestinationPath $extract -Force\n"
+            "Expand-Archive -Path '" + sZip + "' -DestinationPath $extract -Force\n"
             "for ($k = 0; $k -lt 12; $k++) {\n"
             "  try {\n"
-            "    Copy-Item \"$extract\\NanamiBrowser.exe\" '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe' -Force -ErrorAction Stop\n"
-            "    Copy-Item \"$extract\\nanami_core.dll\" '" + WideToUtf8(installDir) + "\\nanami_core.dll' -Force -ErrorAction Stop\n"
+            "    Copy-Item \"$extract\\NanamiBrowser.exe\" '" + sInstall + "\\NanamiBrowser.exe' -Force -ErrorAction Stop\n"
+            "    Copy-Item \"$extract\\nanami_core.dll\" '" + sInstall + "\\nanami_core.dll' -Force -ErrorAction Stop\n"
             "    break\n"
             "  } catch {\n"
             "    Get-Process -Name NanamiBrowser -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\n"
             "    Start-Sleep -Milliseconds 300\n"
             "  }\n"
             "}\n"
-            "Unblock-File -Path '" + WideToUtf8(installDir) + "\\NanamiBrowser.exe', '" + WideToUtf8(installDir) + "\\nanami_core.dll' -ErrorAction SilentlyContinue\n"
+            "Unblock-File -Path '" + sInstall + "\\NanamiBrowser.exe', '" + sInstall + "\\nanami_core.dll' -ErrorAction SilentlyContinue\n"
             "for ($w = 0; $w -lt 10; $w++) {\n"
             "  $wv = Get-CimInstance Win32_Process -Filter \"Name = 'msedgewebview2.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*NanamiBrowser*EBWebView*' }\n"
             "  if (-not $wv) { break }\n"
             "  Start-Sleep -Milliseconds 250\n"
             "}\n"
-            "Start-Process '" + WideToUtf8(exeFull) + "'\n";
+            "Start-Process '" + sExe + "'\n";
         ps.write(script.data(), static_cast<std::streamsize>(script.size()));
     }
 

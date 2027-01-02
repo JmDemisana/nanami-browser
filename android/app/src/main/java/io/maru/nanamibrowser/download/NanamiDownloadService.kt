@@ -88,17 +88,25 @@ class NanamiDownloadService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ enforces a 6-hour dataSync FGS limit; pause cleanly instead of crashing
+        NanamiDownloadManager.pauseAllActive(applicationContext)
+        stopSelfCleanly()
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep active downloads running even if browser windows are closed/swiped away
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        NanamiDownloadManager.onServiceStopped()
         serviceScope.cancel()
         super.onDestroy()
     }
 
     private fun stopSelfCleanly() {
+        NanamiDownloadManager.onServiceStopped()
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
@@ -198,13 +206,16 @@ class NanamiDownloadService : Service() {
         fun syncRunningState(context: Context, active: Boolean) {
             val appCtx = context.applicationContext
             if (active) {
-                runCatching {
+                val ok = runCatching {
                     val intent = Intent(appCtx, NanamiDownloadService::class.java).apply {
                         action = ACTION_SYNC
                     }
                     ContextCompat.startForegroundService(appCtx, intent)
-                }
+                    true
+                }.getOrDefault(false)
+                if (!ok) NanamiDownloadManager.onServiceStopped()
             } else {
+                NanamiDownloadManager.onServiceStopped()
                 runCatching {
                     appCtx.stopService(Intent(appCtx, NanamiDownloadService::class.java))
                 }

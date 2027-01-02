@@ -475,11 +475,22 @@ pub fn add_torrent_source(source: &str, output_dir: &str) -> Result<i32, String>
     let mgr = Arc::clone(manager());
     ensure_monitor_running(&mgr);
 
-    // If the exact same source is already managed and active/paused, reuse & resume it
+    // If the exact same source is already managed and active/paused/failed, reuse & resume/retry it
+    let mut respawn_failed: Option<(i32, String, String)> = None;
     if let Ok(mut list) = mgr.entries.lock() {
         if let Some(existing) = list.iter_mut().find(|e| e.source == trimmed_src && !e.canceled) {
             let existing_id = existing.id;
-            if existing.user_paused {
+            if existing.failed_error.is_some()
+                && existing.handle.is_none()
+                && existing.resolve_task.is_none()
+            {
+                existing.failed_error = None;
+                existing.user_paused = false;
+                existing.auto_paused_for_seed = false;
+                existing.output_dir = trimmed_out.to_string();
+                existing.save_path = trimmed_out.to_string();
+                respawn_failed = Some((existing_id, existing.source.clone(), existing.output_dir.clone()));
+            } else if existing.user_paused {
                 existing.user_paused = false;
                 existing.auto_paused_for_seed = false;
                 if let Some(h) = existing.handle.clone() {
@@ -492,8 +503,14 @@ pub fn add_torrent_source(source: &str, output_dir: &str) -> Result<i32, String>
                     });
                 }
             }
-            return Ok(existing_id);
+            if respawn_failed.is_none() {
+                return Ok(existing_id);
+            }
         }
+    }
+    if let Some((existing_id, src, out_dir)) = respawn_failed {
+        spawn_add_for_entry(mgr, existing_id, src, out_dir);
+        return Ok(existing_id);
     }
 
     let id = mgr.next_id.fetch_add(1, Ordering::SeqCst);
@@ -604,9 +621,8 @@ pub fn cancel_torrent(id: i32) -> bool {
         entry.canceled = true;
         entry.user_paused = false;
         entry.auto_paused_for_seed = false;
-        if let Some(jh) = entry.resolve_task.take() {
-            jh.abort();
-        }
+        // Let any in-flight resolve_task finish and observe `entry.canceled` so it cleanly deletes from librqbit::Session
+        let _ = entry.resolve_task.take();
         entry.handle = None;
         entry.rqbit_id.take()
     };
@@ -635,9 +651,8 @@ pub fn delete_torrent(id: i32, delete_files: bool) -> bool {
             return false;
         };
         let mut entry = list.remove(pos);
-        if let Some(jh) = entry.resolve_task.take() {
-            jh.abort();
-        }
+        // Let any in-flight resolve_task observe removal from `entries` and delete cleanly from librqbit::Session
+        let _ = entry.resolve_task.take();
         (entry.rqbit_id.take(), entry.save_path, entry.output_dir)
     };
 

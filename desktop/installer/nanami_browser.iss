@@ -44,6 +44,7 @@ WizardStyle=modern
 CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
+ChangesAssociations=yes
 VersionInfoVersion={#MyNumericVersion}
 VersionInfoProductName=Nanami Browser
 VersionInfoDescription=Nanami Browser Setup ({#MyBuildLabel})
@@ -81,6 +82,7 @@ Root: HKCU; Subkey: "Software\Classes\NanamiBrowserPDF"; ValueType: string; Valu
 Root: HKCU; Subkey: "Software\Classes\NanamiBrowserPDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\NanamiBrowser.exe,0"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\NanamiBrowserPDF\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\NanamiBrowser.exe"" ""%1"""; Flags: uninsdeletekey
 
+Root: HKCU; Subkey: "Software\NanamiBrowser"; Flags: uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Nanami Browser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Minimal, ultra light personal browser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\NanamiBrowser.exe,0"; Flags: uninsdeletekey
@@ -96,6 +98,34 @@ Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; Valu
 Root: HKCU; Subkey: "Software\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "NanamiBrowserPDF"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Nanami Browser"; ValueData: "Software\NanamiBrowser\Capabilities"; Flags: uninsdeletevalue
 
+; OpenWithProgids (use uninsdeletevalue on shared extension keys!)
+Root: HKCU; Subkey: "Software\Classes\.htm\OpenWithProgids"; ValueType: string; ValueName: "NanamiBrowserHTML"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.html\OpenWithProgids"; ValueType: string; ValueName: "NanamiBrowserHTML"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.shtml\OpenWithProgids"; ValueType: string; ValueName: "NanamiBrowserHTML"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.xhtml\OpenWithProgids"; ValueType: string; ValueName: "NanamiBrowserHTML"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.mht\OpenWithProgids"; ValueType: string; ValueName: "NanamiBrowserHTML"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.mhtml\OpenWithProgids"; ValueType: string; ValueName: "NanamiBrowserHTML"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.svg\OpenWithProgids"; ValueType: string; ValueName: "NanamiBrowserHTML"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "NanamiBrowserPDF"; ValueData: ""; Flags: uninsdeletevalue
+
+; Windows 10 StartMenuInternet discovery hook
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser"; ValueType: string; ValueName: ""; ValueData: "Nanami Browser"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\NanamiBrowser.exe,0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\NanamiBrowser.exe"""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Nanami Browser"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Minimal, ultra light personal browser"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\NanamiBrowser.exe,0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "NanamiBrowserURL"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "NanamiBrowserURL"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".shtml"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xhtml"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mht"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mhtml"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".svg"; ValueData: "NanamiBrowserHTML"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\NanamiBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "NanamiBrowserPDF"; Flags: uninsdeletekey
+
 [UninstallDelete]
 ; Clean up any in-place updater backup files left alongside the binaries
 Type: files; Name: "{app}\NanamiBrowser.exe.old.*"
@@ -106,6 +136,22 @@ Type: dirifempty; Name: "{app}"
 Filename: "{app}\NanamiBrowser.exe"; Description: "{cm:LaunchProgram,Nanami Browser}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+procedure CloseRunningNanamiProcesses();
+var
+  ResultCode: Integer;
+  Hwnd: HWND;
+begin
+  Hwnd := FindWindowByClassName('NanamiSpotlightDaemonWindow');
+  if Hwnd <> 0 then PostMessage(Hwnd, $0010, 0, 0);
+  Hwnd := FindWindowByClassName('NanamiDownloadDaemonWindow');
+  if Hwnd <> 0 then PostMessage(Hwnd, $0010, 0, 0);
+  Hwnd := FindWindowByClassName('NanamiBrowserWindow');
+  if Hwnd <> 0 then PostMessage(Hwnd, $0010, 0, 0);
+  Sleep(450);
+  Exec('taskkill.exe', '/IM NanamiBrowser.exe /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(250);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: string;
@@ -113,6 +159,8 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    { Stop running browser windows and background daemons before removing binaries }
+    CloseRunningNanamiProcesses();
     { Clean up optional Global Spotlight startup entry if enabled }
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NanamiSpotlight');
   end

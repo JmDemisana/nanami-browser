@@ -91,6 +91,7 @@ constexpr UINT WM_APP_ASK_DOWNLOAD_SAVE = WM_APP + 12;
 
 struct PendingSaveAsDownload {
     bool isExternalWebView = false;
+    bool deferralCompleted = false;
     std::wstring url;
     std::wstring suggestedName;
     std::wstring ua;
@@ -101,7 +102,15 @@ struct PendingSaveAsDownload {
     ICoreWebView2DownloadOperation* op = nullptr;
     ICoreWebView2Deferral* deferral = nullptr;
 
+    void CompleteDeferralOnce() {
+        if (deferral && !deferralCompleted) {
+            deferralCompleted = true;
+            deferral->Complete();
+        }
+    }
+
     ~PendingSaveAsDownload() {
+        CompleteDeferralOnce();
         if (deferral) { deferral->Release(); deferral = nullptr; }
         if (op) { op->Release(); op = nullptr; }
         if (args) { args->Release(); args = nullptr; }
@@ -151,6 +160,12 @@ bool PromptSaveDownloadFilePath(HWND owner, const std::wstring& defaultDir, cons
     }
     wcsncpy_s(fileBuf, safeName.c_str(), _TRUNCATE);
 
+    std::wstring defExt;
+    size_t dotPos = safeName.rfind(L'.');
+    if (dotPos != std::wstring::npos && dotPos + 1 < safeName.size() && safeName.size() - dotPos <= 10) {
+        defExt = safeName.substr(dotPos + 1);
+    }
+
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = owner;
@@ -158,11 +173,71 @@ bool PromptSaveDownloadFilePath(HWND owner, const std::wstring& defaultDir, cons
     ofn.lpstrFile = fileBuf;
     ofn.nMaxFile = static_cast<DWORD>(std::size(fileBuf));
     ofn.lpstrInitialDir = defaultDir.empty() ? nullptr : defaultDir.c_str();
+    ofn.lpstrDefExt = defExt.empty() ? nullptr : defExt.c_str();
     ofn.lpstrTitle = L"Save download as";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (!GetSaveFileNameW(&ofn)) return false;
     outPath = fileBuf;
     return !outPath.empty();
+}
+
+void ShowWebView2MissingDialog(HWND owner) {
+    constexpr int kBtnInstallWebView = 1001;
+    constexpr int kBtnDownloadEngine = 1002;
+    const wchar_t* title = L"Nanami Browser — WebView2 Not Available";
+    const wchar_t* heading = L"Could not find or access this device's WebView";
+    const wchar_t* body =
+        L"Nanami Browser could not find or does not have access to Microsoft Edge WebView2 on this device.\n\n"
+        L"You can install Microsoft Edge WebView2 from Microsoft, or download Nanami Browser (with Engine), which includes a lightweight Chromium engine.\n\n"
+        L"Recommended: Unless you need the bundled engine, we recommend using the built-in WebView version to keep the browser lighter and consume fewer resources.";
+
+    using FnTaskDialogIndirect = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
+    HMODULE hComCtl = LoadLibraryW(L"comctl32.dll");
+    auto fnTd = hComCtl ? reinterpret_cast<FnTaskDialogIndirect>(GetProcAddress(hComCtl, "TaskDialogIndirect")) : nullptr;
+    if (fnTd) {
+        TASKDIALOG_BUTTON buttons[2]{};
+        buttons[0].nButtonID = kBtnInstallWebView;
+        buttons[0].pszButtonText = L"Install Microsoft Edge WebView2 (Recommended)\nKeep Nanami Browser lighter with less RAM and disk usage";
+        buttons[1].nButtonID = kBtnDownloadEngine;
+        buttons[1].pszButtonText = L"Download Nanami Browser (with Engine)\nStandalone version with a bundled lightweight Chromium engine";
+
+        TASKDIALOGCONFIG cfg{};
+        cfg.cbSize = sizeof(cfg);
+        cfg.hwndParent = owner;
+        cfg.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+        cfg.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+        cfg.pszWindowTitle = title;
+        cfg.pszMainIcon = TD_WARNING_ICON;
+        cfg.pszMainInstruction = heading;
+        cfg.pszContent = body;
+        cfg.cButtons = 2;
+        cfg.pButtons = buttons;
+        cfg.nDefaultButton = kBtnInstallWebView;
+
+        int clicked = 0;
+        if (SUCCEEDED(fnTd(&cfg, &clicked, nullptr, nullptr))) {
+            if (clicked == kBtnInstallWebView) {
+                ShellExecuteW(owner, L"open", L"https://go.microsoft.com/fwlink/p/?LinkId=2124703", nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (clicked == kBtnDownloadEngine) {
+                ShellExecuteW(owner, L"open", L"https://github.com/JmDemisana/nanami-browser/releases", nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            if (hComCtl) FreeLibrary(hComCtl);
+            return;
+        }
+    }
+    if (hComCtl) FreeLibrary(hComCtl);
+
+    int res = MessageBoxW(
+        owner,
+        (std::wstring(body) + L"\n\nClick Yes to install Microsoft Edge WebView2, No to open the Nanami Browser (with Engine) download page, or Cancel to close.").c_str(),
+        title,
+        MB_YESNOCANCEL | MB_ICONWARNING
+    );
+    if (res == IDYES) {
+        ShellExecuteW(owner, L"open", L"https://go.microsoft.com/fwlink/p/?LinkId=2124703", nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (res == IDNO) {
+        ShellExecuteW(owner, L"open", L"https://github.com/JmDemisana/nanami-browser/releases", nullptr, nullptr, SW_SHOWNORMAL);
+    }
 }
 
 struct UpdateStageResult {
@@ -1255,11 +1330,11 @@ public:
 
         // Load cached official filter lists immediately, then download any missing lists in the background
         HWND targetHwnd = m_hwnd;
-        const CoreBridge* corePtr = &m_core;
-        std::thread([targetHwnd, corePtr]() {
-            LoadCachedFiltersIntoCore(*corePtr);
+        auto coreKeep = m_corePtr;
+        std::thread([targetHwnd, coreKeep]() {
+            LoadCachedFiltersIntoCore(*coreKeep);
             if (!HasCachedFilterFiles()) {
-                DownloadAndReloadOfficialFilters(*corePtr);
+                DownloadAndReloadOfficialFilters(*coreKeep);
             }
             if (IsWindow(targetHwnd)) {
                 PostMessageW(targetHwnd, WM_APP_FILTERS_READY, 0, 0);
@@ -1665,6 +1740,18 @@ private:
         InvalidateRailOnly();
     }
 
+    void ShowDownloadsPanelSynced() {
+        if (!m_downloads) return;
+        m_downloads->SetAskLocation(LoadAskDownloadLocation());
+        if (m_downloadManager) {
+            std::wstring activeDir = m_downloadManager->GetDownloadsFolder();
+            std::wstring customDir = LoadCustomDownloadsFolder();
+            bool hasCustom = !customDir.empty() && _wcsicmp(customDir.c_str(), activeDir.c_str()) == 0;
+            m_downloads->SetDownloadLocationInfo(activeDir, hasCustom);
+        }
+        m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+    }
+
     void AttachExternalWebViewDownload(
         ICoreWebView2DownloadStartingEventArgs* args,
         ICoreWebView2DownloadOperation* op,
@@ -1718,6 +1805,8 @@ private:
         }
         if (!savePath.empty()) {
             args->put_ResultFilePath(savePath.c_str());
+        } else if (!customSavePath.empty()) {
+            args->put_ResultFilePath(customSavePath.c_str());
         }
 
         EventRegistrationToken bTok{}, sTok{};
@@ -1775,7 +1864,7 @@ private:
 
         if (m_downloads && !m_downloads->IsVisible()) {
             HideAllOverlays();
-            m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+            ShowDownloadsPanelSynced();
         }
     }
 
@@ -3275,6 +3364,7 @@ private:
 
     void ToggleShieldForCurrentSite() {
         if (m_isStartPage || m_currentUrl.empty()) return;
+        if (m_currentUrl.rfind(L"http://", 0) != 0 && m_currentUrl.rfind(L"https://", 0) != 0) return;
         std::wstring host = m_core.FormatHost(m_currentUrl);
         if (host.empty()) return;
         bool nowPaused = !m_core.AdblockIsSitePaused(host);
@@ -3296,9 +3386,9 @@ private:
         }
 
         HWND targetHwnd = m_hwnd;
-        const CoreBridge* corePtr = &m_core;
-        std::thread([targetHwnd, corePtr]() {
-            DownloadAndReloadOfficialFilters(*corePtr);
+        auto coreKeep = m_corePtr;
+        std::thread([targetHwnd, coreKeep]() {
+            DownloadAndReloadOfficialFilters(*coreKeep);
             if (IsWindow(targetHwnd)) {
                 PostMessageW(targetHwnd, WM_APP_FILTERS_READY, 0, 0);
             }
@@ -3307,6 +3397,7 @@ private:
 
     void InjectCosmeticCss() {
         if (!m_webview || m_isStartPage || m_currentUrl.empty()) return;
+        if (m_currentUrl.rfind(L"http://", 0) != 0 && m_currentUrl.rfind(L"https://", 0) != 0) return;
         if (IsYouTubeUrl(m_currentUrl) && !ShouldBlockYouTubeNow()) return;
         std::wstring css = m_core.AdblockGetCosmeticCss(m_currentUrl);
         if (css.empty()) return;
@@ -4005,6 +4096,15 @@ private:
         );
         pushCandidate(L"");
 
+        LPWSTR wvVersion = nullptr;
+        if (FAILED(GetAvailableCoreWebView2BrowserVersionString(nullptr, &wvVersion)) || !wvVersion || !*wvVersion) {
+            if (wvVersion) CoTaskMemFree(wvVersion);
+            ShowWebView2MissingDialog(m_hwnd);
+            PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+            return;
+        }
+        CoTaskMemFree(wvVersion);
+
         TryCreateWebView2Environment(userData, std::move(argCandidates), 0);
     }
 
@@ -4014,12 +4114,7 @@ private:
         size_t attemptIdx
     ) {
         if (attemptIdx >= argCandidates.size()) {
-            MessageBoxW(
-                m_hwnd,
-                L"Failed to initialize Microsoft Edge WebView2.",
-                L"Nanami Browser",
-                MB_OK | MB_ICONERROR
-            );
+            ShowWebView2MissingDialog(m_hwnd);
             return;
         }
 
@@ -4039,12 +4134,7 @@ private:
                     TryCreateWebView2Environment(userData, argCandidates, attemptIdx + 1);
                     return S_OK;
                 }
-                MessageBoxW(
-                    m_hwnd,
-                    L"Microsoft Edge WebView2 Runtime is required to run Nanami Browser.",
-                    L"Nanami Browser",
-                    MB_OK | MB_ICONERROR
-                );
+                ShowWebView2MissingDialog(m_hwnd);
                 return result;
             }
             SaveLastWebViewArgs(currentArgs);
@@ -4099,12 +4189,7 @@ private:
                 TryCreateWebView2Environment(userData, std::move(argCandidates), attemptIdx + 1);
                 return;
             }
-            MessageBoxW(
-                m_hwnd,
-                L"Failed to initialize Microsoft Edge WebView2.",
-                L"Nanami Browser",
-                MB_OK | MB_ICONERROR
-            );
+            ShowWebView2MissingDialog(m_hwnd);
         }
     }
 
@@ -5643,24 +5728,33 @@ html:not(.nanami-has-kg) #rhs {
                     args->put_Handled(TRUE);
                     args->put_ResultFilePath(tmpPath.c_str());
                     op->AddRef();
-                    auto tOp = std::shared_ptr<ICoreWebView2DownloadOperation>(op, [](ICoreWebView2DownloadOperation* p) {
-                        if (p) p->Release();
-                    });
-                    EventRegistrationToken stTok{};
+                    struct TorrentDlState {
+                        ICoreWebView2DownloadOperation* op = nullptr;
+                        EventRegistrationToken tok{};
+                        ~TorrentDlState() {
+                            if (op) { op->Release(); op = nullptr; }
+                        }
+                    };
+                    auto tState = std::make_shared<TorrentDlState>();
+                    tState->op = op;
                     auto* stCb = MakeCallback<
                         ICoreWebView2StateChangedEventHandler,
                         ICoreWebView2DownloadOperation*,
                         IUnknown*
-                    >([this, tOp, tmpPath](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
+                    >([this, tState, tmpPath](ICoreWebView2DownloadOperation* sender, IUnknown*) -> HRESULT {
                         if (!sender) return S_OK;
                         COREWEBVIEW2_DOWNLOAD_STATE st{};
                         sender->get_State(&st);
-                        if (st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
-                            StartTorrentFromSource(tmpPath);
+                        if (st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED || st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) {
+                            sender->remove_StateChanged(tState->tok);
+                            if (tState->op) { tState->op->Release(); tState->op = nullptr; }
+                            if (st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED && IsWindow(m_hwnd)) {
+                                StartTorrentFromSource(tmpPath);
+                            }
                         }
                         return S_OK;
                     });
-                    op->add_StateChanged(stCb, &stTok);
+                    op->add_StateChanged(stCb, &tState->tok);
                     stCb->Release();
                     op->Release();
                     return S_OK;
@@ -5672,8 +5766,13 @@ html:not(.nanami-has-kg) #rhs {
                 if (m_recaptureDownloadId > 0 && isHttp && m_downloadManager) {
                     activeRecaptureId = m_recaptureDownloadId;
                     for (const auto& s : m_downloadManager->GetSnapshots()) {
-                        if (s.id == activeRecaptureId && s.downloadedBytes > 0) {
-                            recaptureHasPartial = true;
+                        if (s.id == activeRecaptureId && s.downloadedBytes > 0 && !s.savePath.empty()) {
+                            std::wstring partFile = s.savePath + L".part";
+                            std::wstring stateFile = partFile + L".nstate";
+                            if (GetFileAttributesW(partFile.c_str()) != INVALID_FILE_ATTRIBUTES &&
+                                GetFileAttributesW(stateFile.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                                recaptureHasPartial = true;
+                            }
                             break;
                         }
                     }
@@ -5710,7 +5809,9 @@ html:not(.nanami-has-kg) #rhs {
                             op->AddRef();
                             req->op = op;
                             req->deferral = deferral;
-                            PostMessageW(m_hwnd, WM_APP_ASK_DOWNLOAD_SAVE, 0, reinterpret_cast<LPARAM>(req));
+                            if (!PostMessageW(m_hwnd, WM_APP_ASK_DOWNLOAD_SAVE, 0, reinterpret_cast<LPARAM>(req))) {
+                                delete req;
+                            }
                             op->Release();
                             return S_OK;
                         }
@@ -6171,8 +6272,19 @@ html:not(.nanami-has-kg) #rhs {
                     if (!isHttp) {
                         std::wstring scheme = target.substr(0, target.find(L':'));
                         for (auto& ch : scheme) ch = static_cast<wchar_t>(towlower(ch));
-                        if (scheme == L"chrome-extension" || scheme == L"extension" || scheme == L"file") {
-                            SpawnNewBrowserWindow(target);
+                        std::wstring curLow = m_currentUrl;
+                        for (auto& ch : curLow) ch = static_cast<wchar_t>(towlower(ch));
+                        if (scheme == L"file") {
+                            if (curLow.rfind(L"file://", 0) == 0) {
+                                SpawnNewBrowserWindow(target);
+                            }
+                            return S_OK;
+                        }
+                        if (scheme == L"chrome-extension" || scheme == L"extension") {
+                            if (curLow.rfind(L"chrome-extension://", 0) == 0 ||
+                                curLow.find(L"chromewebstore.google.com") != std::wstring::npos) {
+                                SpawnNewBrowserWindow(target);
+                            }
                             return S_OK;
                         }
                         if (scheme == L"magnet") {
@@ -8289,16 +8401,17 @@ html:not(.nanami-has-kg) #rhs {
                             req->totalBytes, req->sourcePage, 0, chosenPath
                         );
                     } else if (req->args) {
+                        m_lastDownloadCancelTick = GetTickCount64();
                         req->args->put_Cancel(TRUE);
                     }
-                    if (req->deferral) req->deferral->Complete();
+                    req->CompleteDeferralOnce();
                 } else if (picked) {
                     m_downloadManager->StartDownload(
                         req->url, req->suggestedName, req->ua, req->cookieHdr, req->sourcePage, chosenPath
                     );
                     if (m_downloads && !m_downloads->IsVisible()) {
                         HideAllOverlays();
-                        m_downloads->Show(RailWidth(), m_isStartPage ? L"" : m_currentUrl, m_currentTitle);
+                        ShowDownloadsPanelSynced();
                     } else if (m_downloads) {
                         m_downloads->RefreshLive();
                     }
@@ -8417,7 +8530,8 @@ html:not(.nanami-has-kg) #rhs {
     HBRUSH m_accentHoverBrush = nullptr;
     HBRUSH m_blackBrush = nullptr;
 
-    CoreBridge m_core;
+    std::shared_ptr<CoreBridge> m_corePtr = std::make_shared<CoreBridge>();
+    CoreBridge& m_core{ *m_corePtr };
     std::unique_ptr<SpotlightWindow> m_spotlight;
     std::unique_ptr<SettingsPanel> m_settings;
     std::unique_ptr<ShieldPanel> m_shield;
@@ -8967,7 +9081,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 CoUninitialize();
                 return 0;
             }
-            if (!arg.empty() && arg[0] != L'-') {
+            if (!arg.empty() && arg.rfind(L"--", 0) != 0) {
                 positionalArgs.push_back(std::move(arg));
             }
         }

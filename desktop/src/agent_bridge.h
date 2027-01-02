@@ -59,6 +59,7 @@ private:
 
     DispatchCallback m_onDispatch;
     std::atomic<bool> m_running{ false };
+    HANDLE m_stopEvent = nullptr;
     std::thread m_thread;
     std::atomic<uintptr_t> m_listenSock{ static_cast<uintptr_t>(-1) };
     int m_port = 0;

@@ -80,6 +80,11 @@ ScriptsPanel::ScriptsPanel(
       m_onDismiss(std::move(onDismiss)) {}
 
 ScriptsPanel::~ScriptsPanel() {
+    if (m_hwnd) {
+        ResetOneUiTogglesForWindow(m_hwnd);
+        DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
+    }
     if (m_headerFont) DeleteObject(m_headerFont);
     if (m_sectionFont) DeleteObject(m_sectionFont);
     if (m_titleFont) DeleteObject(m_titleFont);
@@ -90,7 +95,6 @@ ScriptsPanel::~ScriptsPanel() {
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_divBrush) DeleteObject(m_divBrush);
-    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 int ScriptsPanel::Scale(int px) const {
@@ -763,6 +767,7 @@ LRESULT ScriptsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     m_suppressDeactivate = false;
                     if (IsVisible()) {
                         SetForegroundWindow(m_hwnd);
+                        SetFocus(m_hwnd);
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                     }
                 }

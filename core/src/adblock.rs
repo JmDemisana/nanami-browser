@@ -452,8 +452,13 @@ impl AdblockEngine {
     }
 
     pub fn cosmetic_css_for_page(&self, page_url: &str) -> String {
+        let is_http = page_url.as_bytes().get(..7).map(|b| b.eq_ignore_ascii_case(b"http://")).unwrap_or(false)
+            || page_url.as_bytes().get(..8).map(|b| b.eq_ignore_ascii_case(b"https://")).unwrap_or(false);
+        if !is_http {
+            return String::new();
+        }
         let page_host = extract_host_lower(page_url);
-        if !page_host.is_empty() && check_host_hierarchy(&page_host, &self.paused_hosts) {
+        if page_host.is_empty() || check_host_hierarchy(&page_host, &self.paused_hosts) {
             return String::new();
         }
 

@@ -54,7 +54,7 @@ private:
     void RebuildResources();
     void ComputeLayout();
     void Paint(HDC hdc);
-    void DrawOneUiSwitch(HDC hdc, RECT trackRc, bool isOn) const;
+    void DrawOneUiSwitch(HDC hdc, uint64_t switchId, RECT trackRc, bool isOn) const;
     HitZone HitTest(int x, int y) const;
     int Scale(int px) const;
 

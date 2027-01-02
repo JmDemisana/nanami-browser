@@ -544,7 +544,8 @@ std::wstring DownloadManager::GetDownloadsFolder() const {
         if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
             return custom;
         }
-        if (CreateDirectoryW(custom.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) {
+        int shRes = SHCreateDirectoryExW(nullptr, custom.c_str(), nullptr);
+        if (shRes == ERROR_SUCCESS || shRes == ERROR_ALREADY_EXISTS || shRes == ERROR_FILE_EXISTS) {
             return custom;
         }
     }
@@ -604,6 +605,7 @@ void DownloadManager::LoadHistory() {
         task->finalUrl = task->url;
         if (parts.size() >= 6) task->ytFormat = Utf8ToWide(parts[5]);
         if (parts.size() >= 7) task->sourcePageUrl = Utf8ToWide(parts[6]);
+        if (parts.size() >= 8) task->hasExplicitSavePath = (parts[7] == "1");
         if (task->ytFormat.empty() &&
             (st == static_cast<int>(DownloadStatus::Paused) || st == static_cast<int>(DownloadStatus::Failed))) {
             LoadSegmentState(task);
@@ -792,7 +794,8 @@ void DownloadManager::SaveHistoryLocked() const {
             << clean(t->savePath) << "\t"
             << clean(t->url) << "\t"
             << clean(t->ytFormat) << "\t"
-            << clean(t->sourcePageUrl) << "\n";
+            << clean(t->sourcePageUrl) << "\t"
+            << (t->hasExplicitSavePath ? "1" : "0") << "\n";
     }
 }
 
@@ -1111,16 +1114,17 @@ void DownloadManager::CompleteExternalDownload(int id, bool success, bool cancel
     target->speedBytesPerSec = 0.0;
     target->activeConnections = 0;
     target->ownerPid = 0;
+    bool effectivelyCanceled = canceled || target->cancelRequested.load();
     {
         std::lock_guard<std::mutex> mlk(target->metaMutex);
         target->externalCancelFn = nullptr;
         target->statusDetail.clear();
-        if (!success && !canceled) {
+        if (!success && !effectivelyCanceled) {
             target->errorMessage = errorMessage.empty() ? L"Download interrupted" : errorMessage;
         }
         completedName = target->filename;
     }
-    if (canceled) {
+    if (effectivelyCanceled) {
         target->status = static_cast<int>(DownloadStatus::Canceled);
     } else if (success) {
         int64_t dl = target->downloadedBytes.load();
@@ -1134,7 +1138,7 @@ void DownloadManager::CompleteExternalDownload(int id, bool success, bool cancel
         SaveHistoryLocked();
     }
     NotifyChanged(true);
-    if (success && !canceled) NotifyCompleted(completedName);
+    if (success && !effectivelyCanceled) NotifyCompleted(completedName);
 }
 
 int DownloadManager::StartYouTubeDownload(
@@ -1317,13 +1321,22 @@ std::wstring FindExistingTool(const std::wstring& exeName) {
 }
 
 bool ExtractFfmpegFromZip(const std::wstring& zipPath, const std::wstring& toolsDir) {
+    auto escPsSingle = [](const std::wstring& s) {
+        std::wstring out;
+        out.reserve(s.size() + 8);
+        for (wchar_t ch : s) {
+            if (ch == L'\'') out += L"''";
+            else out.push_back(ch);
+        }
+        return out;
+    };
     std::wstring ps =
         L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command \""
         L"Add-Type -AssemblyName System.IO.Compression.FileSystem; "
-        L"$z = [System.IO.Compression.ZipFile]::OpenRead('" + zipPath + L"'); "
+        L"$z = [System.IO.Compression.ZipFile]::OpenRead('" + escPsSingle(zipPath) + L"'); "
         L"foreach ($e in $z.Entries) { "
         L"  if ($e.Name -eq 'ffmpeg.exe' -or $e.Name -eq 'ffprobe.exe') { "
-        L"    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path '" + toolsDir + L"' $e.Name), $true) "
+        L"    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path '" + escPsSingle(toolsDir) + L"' $e.Name), $true) "
         L"  } "
         L"}; $z.Dispose()\"";
     STARTUPINFOW si{};
@@ -1385,6 +1398,41 @@ bool IsRetryableYouTubeError(const std::wstring& err) {
            low.find(L"js challenge") != std::wstring::npos;
 }
 
+std::wstring QuoteWinArg(const std::wstring& arg) {
+    std::wstring out;
+    out.reserve(arg.size() + 8);
+    out.push_back(L'"');
+    size_t backslashes = 0;
+    for (wchar_t ch : arg) {
+        if (ch == L'\\') {
+            ++backslashes;
+        } else if (ch == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) {
+                out.append(backslashes, L'\\');
+                backslashes = 0;
+            }
+            out.push_back(ch);
+        }
+    }
+    if (backslashes > 0) out.append(backslashes * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+
+bool IsSafeHttpUrlW(const std::wstring& url) {
+    if (url.size() < 8) return false;
+    bool http = (_wcsnicmp(url.c_str(), L"http://", 7) == 0 || _wcsnicmp(url.c_str(), L"https://", 8) == 0);
+    if (!http) return false;
+    for (wchar_t ch : url) {
+        if (ch < 0x20 || ch == 0x7F) return false;
+    }
+    return true;
+}
+
 std::mutex g_ytToolSetupMutex;
 
 } // namespace
@@ -1400,6 +1448,23 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
         std::lock_guard<std::mutex> mlk(task->metaMutex);
         task->statusDetail = msg;
     };
+
+    std::wstring ytUrl;
+    {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        ytUrl = task->url;
+    }
+    if (!IsSafeHttpUrlW(ytUrl)) {
+        {
+            std::lock_guard<std::mutex> mlk(task->metaMutex);
+            task->errorMessage = L"Invalid YouTube URL";
+            task->statusDetail.clear();
+        }
+        task->status = static_cast<int>(DownloadStatus::Failed);
+        NotifyChanged(true);
+        return;
+    }
+
     setDetail(L"Checking yt-dlp...");
     NotifyChanged();
 
@@ -1408,15 +1473,23 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     std::wstring ytDlpPath = FindExistingTool(L"yt-dlp.exe");
     bool updatedYtDlpThisRun = false;
 
-    auto downloadLatestYtDlp = [&](const std::wstring& label) -> bool {
+    auto downloadLatestYtDlp = [&](const std::wstring& label, bool forceUpdate) -> bool {
         std::lock_guard<std::mutex> tlk(g_ytToolSetupMutex);
+        // Re-check inside lock so concurrent YT tasks don't race to overwrite a fresh or running yt-dlp.exe
+        bool localExists = (GetFileAttributesW(localYtDlp.c_str()) != INVALID_FILE_ATTRIBUTES);
+        if (!forceUpdate && localExists && !IsFileOlderThanHours(localYtDlp, 24)) {
+            ytDlpPath = localYtDlp;
+            updatedYtDlpThisRun = true;
+            return true;
+        }
         setDetail(label);
         task->downloadedBytes = 0;
         task->totalBytes = 0;
         NotifyChanged();
+        std::wstring stagedNew = localYtDlp + L".new." + std::to_wstring(GetCurrentThreadId());
         bool ok = StreamHttpsToFile(
             L"https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe",
-            localYtDlp,
+            stagedNew,
             task->cancelRequested,
             m_shuttingDown,
             [&](int64_t dl, int64_t tot) {
@@ -1427,7 +1500,7 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
         if (!ok && !task->cancelRequested.load() && !m_shuttingDown.load()) {
             ok = StreamHttpsToFile(
                 L"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
-                localYtDlp,
+                stagedNew,
                 task->cancelRequested,
                 m_shuttingDown,
                 [&](int64_t dl, int64_t tot) {
@@ -1437,14 +1510,30 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
             );
         }
         if (ok) {
-            ytDlpPath = localYtDlp;
-            updatedYtDlpThisRun = true;
+            // Windows permits renaming a running .exe out of the way so concurrent yt-dlp tasks keep running safely
+            if (GetFileAttributesW(localYtDlp.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                std::wstring oldBak = localYtDlp + L".old";
+                DeleteFileW(oldBak.c_str());
+                MoveFileExW(localYtDlp.c_str(), oldBak.c_str(), MOVEFILE_REPLACE_EXISTING);
+            }
+            if (MoveFileExW(stagedNew.c_str(), localYtDlp.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+                ytDlpPath = localYtDlp;
+                updatedYtDlpThisRun = true;
+                return true;
+            }
+            DeleteFileW(stagedNew.c_str());
+        } else {
+            DeleteFileW(stagedNew.c_str());
         }
-        return ok;
+        if (GetFileAttributesW(localYtDlp.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            ytDlpPath = localYtDlp;
+            return true;
+        }
+        return false;
     };
 
     if (ytDlpPath.empty()) {
-        bool ok = downloadLatestYtDlp(L"Setting up yt-dlp (first time)...");
+        bool ok = downloadLatestYtDlp(L"Setting up yt-dlp (first time)...", false);
         if (task->cancelRequested.load() || m_shuttingDown.load()) {
             task->status = static_cast<int>(DownloadStatus::Canceled);
             setDetail(L"");
@@ -1463,7 +1552,7 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
         }
     } else if (_wcsicmp(ytDlpPath.c_str(), localYtDlp.c_str()) == 0 && IsFileOlderThanHours(localYtDlp, 24)) {
         // Keep managed yt-dlp fresh so YouTube cipher changes don't cause 403 Forbidden
-        downloadLatestYtDlp(L"Updating yt-dlp...");
+        downloadLatestYtDlp(L"Updating yt-dlp...", false);
         if (task->cancelRequested.load() || m_shuttingDown.load()) {
             task->status = static_cast<int>(DownloadStatus::Canceled);
             setDetail(L"");
@@ -1478,11 +1567,11 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     std::wstring nodePath = denoPath.empty() ? FindExistingTool(L"node.exe") : L"";
     std::wstring bunPath = (denoPath.empty() && nodePath.empty()) ? FindExistingTool(L"bun.exe") : L"";
     if (!denoPath.empty()) {
-        jsRuntimeOpt = L"--js-runtimes \"deno:" + denoPath + L"\" ";
+        jsRuntimeOpt = L"--js-runtimes " + QuoteWinArg(L"deno:" + denoPath) + L" ";
     } else if (!nodePath.empty()) {
-        jsRuntimeOpt = L"--js-runtimes \"node:" + nodePath + L"\" ";
+        jsRuntimeOpt = L"--js-runtimes " + QuoteWinArg(L"node:" + nodePath) + L" ";
     } else if (!bunPath.empty()) {
-        jsRuntimeOpt = L"--js-runtimes \"bun:" + bunPath + L"\" ";
+        jsRuntimeOpt = L"--js-runtimes " + QuoteWinArg(L"bun:" + bunPath) + L" ";
     } else {
         std::wstring qjsPath = FindExistingTool(L"qjs.exe");
         if (qjsPath.empty()) {
@@ -1514,7 +1603,7 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
             return;
         }
         if (!qjsPath.empty()) {
-            jsRuntimeOpt = L"--js-runtimes \"quickjs:" + qjsPath + L"\" ";
+            jsRuntimeOpt = L"--js-runtimes " + QuoteWinArg(L"quickjs:" + qjsPath) + L" ";
         }
     }
 
@@ -1567,18 +1656,15 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     }
 
     std::wstring dlDir = GetDownloadsFolder();
-    std::wstring outTemplate = dlDir + L"\\%(title).120B.%(ext)s";
 
     auto buildCmd = [&](const std::wstring& extraArgs) -> std::wstring {
-        std::wstring cmd = L"\"" + ytDlpPath + L"\" --no-playlist --match-filter \"!is_live\" --newline --windows-filenames --encoding utf-8 --retries 3 --fragment-retries 3 --remote-components ejs:github ";
+        std::wstring cmd = QuoteWinArg(ytDlpPath) + L" --no-playlist --match-filter \"!is_live\" --newline --windows-filenames --encoding utf-8 --retries 3 --fragment-retries 3 --remote-components ejs:github ";
         cmd += jsRuntimeOpt;
         if (!extraArgs.empty()) {
             cmd += extraArgs + L" ";
         }
         if (!ffmpegPath.empty()) {
-            size_t sl = ffmpegPath.find_last_of(L"\\/");
-            std::wstring ffDir = (sl != std::wstring::npos) ? ffmpegPath.substr(0, sl) : toolsDir;
-            cmd += L"--ffmpeg-location \"" + ffDir + L"\" ";
+            cmd += L"--ffmpeg-location " + QuoteWinArg(ffmpegPath) + L" ";
         }
         if (task->ytFormat == L"mp4") {
             if (!ffmpegPath.empty()) {
@@ -1598,7 +1684,7 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
         }
         cmd += L"--progress-template \"download:NANAMI_PROG:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s\" ";
         cmd += L"--print \"after_move:NANAMI_FILE:%(filepath)s\" ";
-        cmd += L"-o \"" + outTemplate + L"\" \"" + task->url + L"\"";
+        cmd += L"-P " + QuoteWinArg(L"home:" + dlDir) + L" -o \"%(title).120B.%(ext)s\" -- " + QuoteWinArg(ytUrl);
         return cmd;
     };
 
@@ -1763,7 +1849,7 @@ void DownloadManager::RunYouTubeTask(std::shared_ptr<DownloadTask> task) {
     // Self-healing retry chain for HTTP 403 Forbidden / cipher / IPv6 blocks
     if (!succeeded && !liveRejected && !task->cancelRequested.load() && !m_shuttingDown.load() && IsRetryableYouTubeError(lastErrLine)) {
         if (!updatedYtDlpThisRun) {
-            downloadLatestYtDlp(L"Updating yt-dlp...");
+            downloadLatestYtDlp(L"Updating yt-dlp...", true);
         }
         if (!task->cancelRequested.load() && !m_shuttingDown.load()) {
             succeeded = runYtAttempt(
@@ -2062,9 +2148,19 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
     });
 
     std::vector<std::thread> workers;
+    std::wstring snapUrl;
+    std::wstring snapUserAgent;
+    std::wstring snapCookieHeader;
+    {
+        std::lock_guard<std::mutex> mlk(task->metaMutex);
+        snapUrl = task->url;
+        snapUserAgent = task->userAgent;
+        snapCookieHeader = task->cookieHeader;
+    }
+
     workers.reserve(static_cast<size_t>(workerCount));
     for (int w = 0; w < workerCount; ++w) {
-        workers.emplace_back([this, task, w, cu, partPath, multiSegment, allowSplit, useSingleFresh, &anyFailed, &rangeRejected]() {
+        workers.emplace_back([this, task, w, cu, partPath, snapUrl, snapUserAgent, snapCookieHeader, multiSegment, allowSplit, useSingleFresh, &anyFailed, &rangeRejected]() {
             // Gentle 60ms ramp stagger per worker so CDNs do not rate-limit an instantaneous 8-socket burst
             if (allowSplit && w > 0) {
                 int staggerMs = w * 60;
@@ -2125,7 +2221,7 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
                     int64_t beforeAttempt = seg->downloaded.load();
                     bool attemptOk = false;
 
-                    std::wstring agent = task->userAgent.empty() ? L"NanamiBrowser/Rotator" : task->userAgent;
+                    std::wstring agent = snapUserAgent.empty() ? L"NanamiBrowser/Rotator" : snapUserAgent;
                     HINTERNET hSession = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
                     if (hSession) {
                         WinHttpSetTimeouts(hSession, 15000, 15000, 20000, 45000);
@@ -2146,10 +2242,10 @@ void DownloadManager::RunTask(std::shared_ptr<DownloadTask> task, bool isResume,
                                     if (curEnd >= seg->start) hdrs += std::to_wstring(curEnd);
                                     hdrs += L"\r\n";
                                 }
-                                if (!task->cookieHeader.empty()) {
-                                    CrackedUrl origParts = CrackUrlW(task->url);
+                                if (!snapCookieHeader.empty()) {
+                                    CrackedUrl origParts = CrackUrlW(snapUrl);
                                     if (cu.https == origParts.https && cu.port == origParts.port && _wcsicmp(cu.host.c_str(), origParts.host.c_str()) == 0) {
-                                        hdrs += L"Cookie: " + task->cookieHeader + L"\r\n";
+                                        hdrs += L"Cookie: " + snapCookieHeader + L"\r\n";
                                     }
                                 }
 
