@@ -253,6 +253,128 @@ void DownloadsPanel::SetRecapturingDownloadId(int id) {
     }
 }
 
+void DownloadsPanel::ShowConfirm(
+    const std::wstring& title,
+    const std::wstring& body,
+    const std::wstring& confirmLabel,
+    std::function<void(bool)> onDecision,
+    bool destructive
+) {
+    if (!m_hwnd) {
+        if (onDecision) onDecision(false);
+        return;
+    }
+    m_confirmTitle = title;
+    m_confirmBody = body;
+    m_confirmPrimary = confirmLabel.empty() ? L"Confirm" : confirmLabel;
+    m_confirmCallback = std::move(onDecision);
+    m_confirmDestructive = destructive;
+    m_confirmOpen = true;
+    m_confirmHover = 0;
+    m_hoveredSpecial = 0;
+    m_hoveredCard = -1;
+    m_hoveredCardBtn = -1;
+    ComputeConfirmLayout();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void DownloadsPanel::DismissConfirm(bool confirmed) {
+    if (!m_confirmOpen) return;
+    auto cb = std::move(m_confirmCallback);
+    m_confirmCallback = nullptr;
+    m_confirmOpen = false;
+    m_confirmHover = 0;
+    m_confirmTitle.clear();
+    m_confirmBody.clear();
+    m_confirmPrimary.clear();
+    if (cb) cb(confirmed);
+    if (IsVisible()) {
+        RefreshLive();
+    }
+}
+
+void DownloadsPanel::ComputeConfirmLayout() {
+    if (!m_hwnd || !m_confirmOpen) return;
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    int margin = Scale(14);
+    int cardW = (std::max)(Scale(220), w - margin * 2);
+    int pad = Scale(16);
+    int btnH = Scale(34);
+    int bodyH = Scale(36);
+
+    if (m_subFont && !m_confirmBody.empty()) {
+        HDC hdc = GetDC(m_hwnd);
+        if (hdc) {
+            HGDIOBJ oldF = SelectObject(hdc, m_subFont);
+            RECT calc{ 0, 0, cardW - pad * 2, 0 };
+            DrawTextW(hdc, m_confirmBody.c_str(), -1, &calc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+            SelectObject(hdc, oldF);
+            ReleaseDC(m_hwnd, hdc);
+            bodyH = (std::clamp)(static_cast<int>(calc.bottom - calc.top) + Scale(4), Scale(22), Scale(150));
+        }
+    }
+
+    int cardH = pad + Scale(22) + Scale(8) + bodyH + Scale(16) + btnH + pad;
+    int cardX = (w - cardW) / 2;
+    int cardY = (std::max)(Scale(52), (h - cardH) / 2);
+    m_confirmCardRect = { cardX, cardY, cardX + cardW, cardY + cardH };
+
+    int gap = Scale(8);
+    int btnW = (cardW - pad * 2 - gap) / 2;
+    int btnY = m_confirmCardRect.bottom - pad - btnH;
+    m_confirmCancelRect = { m_confirmCardRect.left + pad, btnY, m_confirmCardRect.left + pad + btnW, btnY + btnH };
+    m_confirmPrimaryRect = { m_confirmCancelRect.right + gap, btnY, m_confirmCardRect.right - pad, btnY + btnH };
+}
+
+void DownloadsPanel::PaintConfirmOverlay(HDC hdc, int w, int h) {
+    if (!m_confirmOpen) return;
+    ComputeConfirmLayout();
+    FlushNanamiDWrite();
+
+    {
+        Gdiplus::Graphics g(hdc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::SolidBrush scrim(Gdiplus::Color(180, 6, 7, 10));
+        g.FillRectangle(&scrim, 0, 0, w, h);
+    }
+
+    // Card background + subtle border
+    RECT borderRc{ m_confirmCardRect.left - 1, m_confirmCardRect.top - 1, m_confirmCardRect.right + 1, m_confirmCardRect.bottom + 1 };
+    FillSmoothRoundRect(hdc, borderRc, static_cast<float>(Scale(17)), RGB(0x32, 0x37, 0x48));
+    FillSmoothRoundRect(hdc, m_confirmCardRect, static_cast<float>(Scale(16)), RGB(0x16, 0x18, 0x20));
+
+    int pad = Scale(16);
+    SelectObject(hdc, m_titleFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT titleRc{ m_confirmCardRect.left + pad, m_confirmCardRect.top + pad, m_confirmCardRect.right - pad, m_confirmCardRect.top + pad + Scale(22) };
+    DrawTextW(hdc, m_confirmTitle.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    SelectObject(hdc, m_subFont);
+    SetTextColor(hdc, RGB(0xB8, 0xBF, 0xD2));
+    RECT bodyRc{ m_confirmCardRect.left + pad, titleRc.bottom + Scale(8), m_confirmCardRect.right - pad, m_confirmCancelRect.top - Scale(12) };
+    DrawTextW(hdc, m_confirmBody.c_str(), -1, &bodyRc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+
+    COLORREF cancelBg = (m_confirmHover == 1) ? RGB(0x30, 0x35, 0x45) : RGB(0x24, 0x28, 0x35);
+    COLORREF primaryBg = m_confirmDestructive
+        ? ((m_confirmHover == 2) ? RGB(0xEA, 0x4A, 0x4A) : RGB(0xD6, 0x3B, 0x3B))
+        : ((m_confirmHover == 2) ? RGB(0x4E, 0x9C, 0xFF) : kOneUiBlue);
+
+    FillSmoothRoundRect(hdc, m_confirmCancelRect, static_cast<float>(Scale(10)), cancelBg);
+    FillSmoothRoundRect(hdc, m_confirmPrimaryRect, static_cast<float>(Scale(10)), primaryBg);
+
+    SelectObject(hdc, m_btnFont);
+    SetTextColor(hdc, kTextPrimary);
+    RECT cRc = m_confirmCancelRect;
+    DrawTextW(hdc, L"Cancel", -1, &cRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    SetTextColor(hdc, RGB(0xFF, 0xFF, 0xFF));
+    RECT pRc = m_confirmPrimaryRect;
+    DrawTextW(hdc, m_confirmPrimary.c_str(), -1, &pRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+}
+
 void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const std::wstring& currentTitle) {
     if (!m_hwnd) return;
     if (IsWindowVisible(m_hwnd)) {
@@ -279,6 +401,9 @@ void DownloadsPanel::Show(int railWidthPx, const std::wstring& currentUrl, const
     m_hoveredCard = -1;
     m_hoveredCardBtn = -1;
     m_copiedCardId = 0;
+    m_confirmOpen = false;
+    m_confirmCallback = nullptr;
+    m_confirmHover = 0;
     KillTimer(m_hwnd, kCopyResetTimerId);
     m_isHiding = false;
     Reposition(railWidthPx);
@@ -306,7 +431,7 @@ void DownloadsPanel::RefreshLive() {
     m_items = m_manager.GetSnapshots();
     ComputeLayout();
     // Re-hit-test cursor so hover tooltips never stick on wrong buttons after status/order updates
-    if (!m_optionsMode && m_hoveredCard >= 0) {
+    if (!m_confirmOpen && !m_optionsMode && m_hoveredCard >= 0) {
         POINT pt{};
         if (GetCursorPos(&pt) && ScreenToClient(m_hwnd, &pt)) {
             int newCard = -1;
@@ -342,6 +467,9 @@ void DownloadsPanel::Hide() {
     KillTimer(m_hwnd, kLiveRefreshTimerId);
     KillTimer(m_hwnd, kCopyResetTimerId);
     m_copiedCardId = 0;
+    m_confirmOpen = false;
+    m_confirmCallback = nullptr;
+    m_confirmHover = 0;
     m_lastHideTick = GetTickCount64();
     AnimateWindow(m_hwnd, 95, AW_HIDE | AW_SLIDE | (m_rightSide ? AW_HOR_POSITIVE : AW_HOR_NEGATIVE));
     if (IsWindowVisible(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
@@ -739,6 +867,7 @@ void DownloadsPanel::Paint(HDC screenDc) {
         DrawTextW(hdc, L"Clear finished downloads", -1, &cr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         RestoreDC(hdc, savedOpt);
+        PaintConfirmOverlay(hdc, w, h);
         SelectObject(hdc, oldFont);
         SelectObject(hdc, oldPen);
         m_buf.End(screenDc, w, h);
@@ -958,6 +1087,8 @@ void DownloadsPanel::Paint(HDC screenDc) {
     RECT chevRc{ m_optionsEntryRect.right - Scale(26), m_optionsEntryRect.top, m_optionsEntryRect.right - Scale(8), m_optionsEntryRect.bottom };
     DrawTextW(hdc, L"\uE76C", 1, &chevRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
+    PaintConfirmOverlay(hdc, w, h);
+
     SelectObject(hdc, oldFont);
     SelectObject(hdc, oldPen);
     m_buf.End(screenDc, w, h);
@@ -997,6 +1128,17 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
 
         case WM_KEYDOWN:
+            if (m_confirmOpen) {
+                if (wParam == VK_ESCAPE) {
+                    DismissConfirm(false);
+                    return 0;
+                }
+                if (wParam == VK_RETURN) {
+                    DismissConfirm(true);
+                    return 0;
+                }
+                return 0;
+            }
             if (wParam == VK_ESCAPE) {
                 if (m_optionsMode) {
                     m_optionsMode = false;
@@ -1011,6 +1153,7 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             break;
 
         case WM_MOUSEWHEEL: {
+            if (m_confirmOpen) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             int step = MulDiv(delta, Scale(44), WHEEL_DELTA);
             if (step == 0 && delta != 0) step = (delta > 0 ? Scale(12) : -Scale(12));
@@ -1030,6 +1173,22 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
             auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+
+            if (m_confirmOpen) {
+                int newHov = 0;
+                if (inRect(m_confirmCancelRect)) newHov = 1;
+                else if (inRect(m_confirmPrimaryRect)) newHov = 2;
+                if (newHov != m_confirmHover) {
+                    m_confirmHover = newHov;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                if (!m_trackingMouse) {
+                    TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+                    TrackMouseEvent(&tme);
+                    m_trackingMouse = true;
+                }
+                return 0;
+            }
 
             int newSpec = 0;
             int newCard = -1;
@@ -1084,6 +1243,7 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             m_hoveredSpecial = 0;
             m_hoveredCard = -1;
             m_hoveredCardBtn = -1;
+            m_confirmHover = 0;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
 
@@ -1091,6 +1251,15 @@ LRESULT DownloadsPanel::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             int x = static_cast<short>(LOWORD(lParam));
             int y = static_cast<short>(HIWORD(lParam));
             auto inRect = [&](const RECT& r) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+
+            if (m_confirmOpen) {
+                if (inRect(m_confirmPrimaryRect)) {
+                    DismissConfirm(true);
+                } else if (inRect(m_confirmCancelRect) || !inRect(m_confirmCardRect)) {
+                    DismissConfirm(false);
+                }
+                return 0;
+            }
 
             if (inRect(m_closeRect)) {
                 Hide();

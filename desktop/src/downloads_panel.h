@@ -42,6 +42,13 @@ public:
     void SetAskLocation(bool enabled);
     void SetDownloadLocationInfo(const std::wstring& folderPath, bool isCustom);
     void SetRecapturingDownloadId(int id);
+    void ShowConfirm(
+        const std::wstring& title,
+        const std::wstring& body,
+        const std::wstring& confirmLabel,
+        std::function<void(bool)> onDecision,
+        bool destructive = true
+    );
     void Show(int railWidthPx, const std::wstring& currentUrl = L"", const std::wstring& currentTitle = L"");
     void RefreshLive();
     void Reposition(int railWidthPx);
@@ -73,6 +80,9 @@ private:
     int Scale(int px) const;
     void RebuildResources();
     void ComputeLayout();
+    void ComputeConfirmLayout();
+    void PaintConfirmOverlay(HDC hdc, int w, int h);
+    void DismissConfirm(bool confirmed);
     void Paint(HDC hdc);
     void UpdateTimerState();
 
@@ -137,6 +147,17 @@ private:
     int m_hoveredCard = -1;
     int m_hoveredCardBtn = -1; // index into m_cards[m_hoveredCard].actions
     int m_copiedCardId = 0;
+
+    bool m_confirmOpen = false;
+    bool m_confirmDestructive = true;
+    std::wstring m_confirmTitle;
+    std::wstring m_confirmBody;
+    std::wstring m_confirmPrimary;
+    std::function<void(bool)> m_confirmCallback;
+    RECT m_confirmCardRect{};
+    RECT m_confirmCancelRect{};
+    RECT m_confirmPrimaryRect{};
+    int m_confirmHover = 0; // 0=none, 1=cancel, 2=primary
 
     GdiDoubleBuffer m_buf;
     HFONT m_headerFont = nullptr;

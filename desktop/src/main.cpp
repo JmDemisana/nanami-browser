@@ -1227,7 +1227,20 @@ public:
                         }
                     }
                     if (!hasFinished) return;
-                    if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
+                    if (m_downloads && m_downloads->IsVisible()) {
+                        m_downloads->ShowConfirm(
+                            L"Clear finished downloads?",
+                            L"Remove all finished entries from this list? Your files stay on your PC.",
+                            L"Clear",
+                            [this](bool confirmed) {
+                                if (confirmed && m_downloadManager) {
+                                    m_downloadManager->ClearFinished();
+                                }
+                            },
+                            true
+                        );
+                        return;
+                    }
                     if (!m_prompt) {
                         m_downloadManager->ClearFinished();
                         return;
@@ -1662,12 +1675,6 @@ private:
                     break;
                 }
             }
-            if (m_downloads && m_downloads->IsVisible()) m_downloads->Hide();
-            if (!m_prompt) {
-                if (act == 7) m_downloadManager->RemoveDownload(id);
-                else m_downloadManager->DeleteFileAndRemove(id, act == 10);
-                return;
-            }
             std::wstring title;
             std::wstring body;
             std::wstring primary;
@@ -1683,6 +1690,26 @@ private:
                 title = L"Permanently delete file?";
                 body = L"Permanently delete \"" + fname + L"\"? This skips the Recycle Bin and cannot be undone.";
                 primary = L"Delete forever";
+            }
+            if (m_downloads && m_downloads->IsVisible()) {
+                m_downloads->ShowConfirm(
+                    title,
+                    body,
+                    primary,
+                    [this, id, act](bool confirmed) {
+                        if (confirmed && m_downloadManager) {
+                            if (act == 7) m_downloadManager->RemoveDownload(id);
+                            else m_downloadManager->DeleteFileAndRemove(id, act == 10);
+                        }
+                    },
+                    true
+                );
+                return;
+            }
+            if (!m_prompt) {
+                if (act == 7) m_downloadManager->RemoveDownload(id);
+                else m_downloadManager->DeleteFileAndRemove(id, act == 10);
+                return;
             }
             m_prompt->Show(
                 RailWidth(),
